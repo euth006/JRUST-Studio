@@ -1,0 +1,48 @@
+# JRUST Studio
+
+Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
+*Windows studio to open, edit and test Minecraft mods in Java and Rust. The app is in Portuguese and English.*
+
+![JRUST Studio](docs/tela.jpg)
+
+**[Baixar o instalador / Download the installer](https://github.com/euth006/JRUST-Studio/releases/latest)**
+
+## O que já funciona
+
+- Abrir `.jar`, `.hmod`, pastas de código-fonte e scripts soltos, também arrastando do Explorer. O arquivo original nunca é alterado.
+- Ler classes Java compiladas como Java, estrutura ou bytecode.
+- Editar código com cores, pintar texturas e gerar um pacote novo.
+- Ver modelos 3D e animações sem abrir o jogo.
+- Mapa do que depende do quê dentro do mod.
+- Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
+- Plugins locais que mudam a leitura de arquivos e a interface.
+
+## O que ainda não funciona
+
+- As IAs, a compilação de código-fonte e a publicação de mods são exemplos na tela.
+- O login do GitHub está pronto no código, mas depende do registro do JRUST como GitHub App. Sem ele, o app avisa e continua sem login.
+- A conversão de Java para Rust gera um rascunho da estrutura. A lógica é escrita por você.
+
+## Instalar
+
+O instalador não tem assinatura digital, então o Windows pode mostrar um aviso. Escolha **Mais informações** e **Executar assim mesmo**. A instalação é só para o seu usuário.
+
+## Compilar
+
+Precisa de Node.js, Rust (MSVC) e WebView2.
+
+```sh
+cd app
+npm install
+npm run abrir        # abre em desenvolvimento
+npm run instalador   # gera o instalador
+```
+
+`previa.html` é a interface inteira; `app/monta-interface.mjs` a copia para dentro do programa. O lado Rust fica em `app/src-tauri/src`. O plano do projeto está em [docs](docs/2026-12-29-jrust-studio-roteiro.md).
+
+## Créditos
+
+- [Vineflower](https://github.com/Vineflower/vineflower) reconstrói o código Java, com licença Apache 2.0.
+- As três cenas de fundo (Estrada ao entardecer, Lago da manhã e Costa verde) vêm de artes de terceiros usadas como referência. Se você é o autor, abra uma issue para receber o crédito ou pedir a remoção.
+
+Este não é um produto oficial do Minecraft e não tem aprovação nem ligação com a Mojang ou a Microsoft.

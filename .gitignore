@@ -1,0 +1,22 @@
+# dependências e saídas da compilação
+node_modules/
+app/interface/
+app/src-tauri/target/
+app/src-tauri/gen/
+
+# instaladores e vídeos vão nas versões publicadas (Releases)
+instalador/
+divulgacao/
+
+# rascunhos antigos
+previa-v*.html
+docs/roteiro-v*.md
+
+# nunca publicar
+.env*
+*.pem
+*.key
+*.pfx
+*.log
+.claude/
+.vscode/

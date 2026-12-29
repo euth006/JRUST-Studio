@@ -1,0 +1,1 @@
+{ "identifier": "janela", "description": "A interface só usa os comandos de src/github.rs. Não recebe nenhum acesso direto ao computador", "windows": ["main"], "permissions": [] }

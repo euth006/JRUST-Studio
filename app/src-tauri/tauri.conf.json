@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "JRUST Studio",
+  "version": "0.4.2",
+  "identifier": "studio.jrust.desktop",
+  "build": { "frontendDist": "../interface" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "label": "main", "title": "JRUST Studio", "width": 1360, "height": 860, "minWidth": 420, "minHeight": 560, "center": true, "dragDropEnabled": true, "backgroundColor": "#08090b" }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob: ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "dangerousDisableAssetCspModification": ["style-src"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "resources": { "terceiros/vineflower/vineflower.jar": "vineflower/vineflower.jar", "terceiros/vineflower/LICENSE.md": "vineflower/LICENSE.md" },
+    "publisher": "JRUST Studio",
+    "category": "DeveloperTool",
+    "shortDescription": "Estúdio visual para criar mods de Minecraft",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "windows": { "nsis": { "installMode": "currentUser", "languages": ["PortugueseBR"], "startMenuFolder": "JRUST Studio" } }
+  }
+}
