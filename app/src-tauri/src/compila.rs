@@ -177,19 +177,38 @@ fn erros(log: &str, p: &Path) -> Vec<Value> {
     sai
 }
 
+/// Texto da saída sem os códigos de cor do terminal, que algumas ferramentas mandam mesmo para um arquivo.
+fn sem_cor(b: &[u8]) -> String {
+    let t = String::from_utf8_lossy(b);
+    let mut p = t.split("\x1b[");
+    let mut sai = p.next().unwrap_or_default().to_string();
+    for x in p {
+        sai.push_str(x.find(|c: char| ('@'..='~').contains(&c)).map_or("", |i| &x[i + 1..]));
+    }
+    sai
+}
+
 /// O que instalar ou conferir no PC quando o erro não é do código.
-fn dica(log: &str) -> Option<&'static str> {
+fn dica(log: &str) -> Option<String> {
+    // o Gradle diz a versão exata: "requires at least JVM runtime version 25"
+    if let Some(v) = log.split("at least JVM runtime version ").nth(1).map(|t| t.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|v| !v.is_empty()) {
+        return Some(format!("O projeto pede o JDK {v} ou mais novo, e o Java usado é mais antigo. Instale o JDK {v} e compile de novo"));
+    }
+    dica_fixa(log).map(String::from)
+}
+
+fn dica_fixa(log: &str) -> Option<&'static str> {
     let tem = |l: &[&str]| l.iter().any(|x| log.contains(x));
     if tem(&["no such command: `horizon-mod`"]) {
         Some("Falta a ferramenta do Horizon. Instale com: cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod")
-    } else if tem(&["Unsupported class file major version", "UnsupportedClassVersionError", "No matching toolchains", "invalid source release", "at least JVM runtime version"]) || (tem(&["release version"]) && tem(&["not supported"])) {
+    } else if tem(&["Unsupported class file major version", "UnsupportedClassVersionError", "No matching toolchains", "invalid source release"]) || (tem(&["release version"]) && tem(&["not supported"])) {
         Some("O Java deste PC não é o que o projeto pede. Instale o JDK da versão que o loader exige e compile de novo")
     } else if tem(&["linker `link.exe` not found"]) {
         Some("Falta o compilador C++ da Microsoft. Instale as Build Tools do Visual Studio com a opção Desenvolvimento para desktop com C++")
     } else if tem(&["target may not be installed", "can't find crate for `std`", "can't find crate for `core`"]) {
         Some("Falta um alvo do Rust neste PC. O registro mostra o comando rustup target add que instala")
-    } else if tem(&["UnknownHostException", "Connection timed out", "Connection refused", "No route to host", "failed to download", "Could not GET", "Network is unreachable", "failed to query replaced source registry"]) {
-        Some("A ferramenta não conseguiu baixar o que o projeto pede. Confira a internet e compile de novo")
+    } else if tem(&["UnknownHostException", "Connection timed out", "Connection refused", "No route to host", "failed to download", "Could not GET", "Could not HEAD", "Received status code", "Network is unreachable", "failed to query replaced source registry"]) {
+        Some("A ferramenta não conseguiu baixar o que o projeto pede. Confira a internet, espere um pouco e compile de novo")
     } else {
         None
     }
@@ -325,7 +344,7 @@ fn ve(o: &Obras, id: &str, de: u64) -> R<Value> {
     let resta = de + (b.len() as u64) < total;
     // só linhas inteiras enquanto ainda vem mais
     let n = if fim.is_some() && !resta || b.len() as u64 == PARTE && !b.contains(&b'\n') { b.len() } else { b.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1) };
-    let linhas: Vec<_> = String::from_utf8_lossy(&b[..n]).lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
+    let linhas: Vec<_> = sem_cor(&b[..n]).lines().filter(|l| !l.trim().is_empty()).map(String::from).collect();
     let de = de + n as u64;
     let Some(codigo) = fim.filter(|_| !resta) else {
         return Ok(json!({ "aberto": true, "linhas": linhas, "de": de, "segundos": x.ini.elapsed().as_secs() }));
@@ -338,7 +357,7 @@ fn ve(o: &Obras, id: &str, de: u64) -> R<Value> {
         let _ = f.seek(SeekFrom::Start(total.saturating_sub(4 << 20)));
         let _ = f.read_to_end(&mut log);
     }
-    let log = String::from_utf8_lossy(&log);
+    let log = sem_cor(&log);
     let achados = if ok { vec![] } else { erros(&log, &x.pasta) };
     let prontos = if ok { pacotes(&x.pasta, &x.plano) } else { vec![] };
     Ok(json!({ "aberto": false, "codigo": codigo, "parado": x.parado, "linhas": linhas, "de": de, "segundos": levou, "erros": achados, "dica": if ok { None } else { dica(&log) }, "pacotes": prontos }))
@@ -458,9 +477,16 @@ mod testes {
         assert!(dica("Unsupported class file major version 69").unwrap().contains("Java"));
         assert!(dica("error: no such command: `horizon-mod`").unwrap().contains("cargo install"));
         assert!(dica("java.net.UnknownHostException: maven.fabricmc.net").unwrap().contains("internet"));
+        assert!(dica("> Could not HEAD 'https://repo.maven.apache.org/x.pom'. Received status code 429 from server: Too Many Requests").unwrap().contains("baixar"));
         assert!(dica("error: linker `link.exe` not found").unwrap().contains("Visual Studio"));
-        assert!(dica("Dependency requires at least JVM runtime version 25. This build uses a Java 21 JVM.").unwrap().contains("JDK"));
+        assert!(dica("Dependency requires at least JVM runtime version 25. This build uses a Java 21 JVM.").unwrap().contains("JDK 25"));
         assert!(dica("BUILD SUCCESSFUL").is_none());
+    }
+
+    #[test]
+    fn registro_sem_codigos_de_cor() {
+        assert_eq!(sem_cor(b" \x1b[1m\x1b[92mok\x1b[23;0m Completed \x1b[4mmerge\x1b[23;0m em 2s\n"), " ok Completed merge em 2s\n");
+        assert_eq!(sem_cor("Compilação [main] ✓".as_bytes()), "Compilação [main] ✓");
     }
 
     #[test]
