@@ -240,7 +240,10 @@ pub(crate) fn converte(quem: &Value, arqs: &Arquivos) -> R<Saida> {
     s.dados = s.arquivos.keys().filter(|c| c.starts_with("data/")).count();
     let registra = !s.blocos.is_empty() || !s.itens.is_empty();
     for (c, v) in declara {
-        s.arquivos.insert(c, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?);
+        // a declaração que o autor escreveu fica
+        if !s.arquivos.contains_key(&c) {
+            s.arquivos.insert(c, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?);
+        }
     }
 
     // 4. a ficha
