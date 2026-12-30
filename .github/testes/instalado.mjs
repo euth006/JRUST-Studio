@@ -79,7 +79,8 @@ await espera(1000);
 await tela('convertido');
 
 const hm = JSON.parse(await js(`GHI('pr_hmod',{id:PR.a.id}).then(r=>JSON.stringify(r))`));
-console.log('.hmod:', hm.nome, hm.recursos);
+console.log('.hmod:', hm.nome, hm.recursos, hm.fora);
+confere(hm.arquivo && hm.recursos > 0, 'o .hmod foi gerado com os recursos');
 
 // um projeto com Cargo: primeiro com erro, depois certo
 const cr = join(base, 'projeto-cargo');

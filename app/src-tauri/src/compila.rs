@@ -256,8 +256,8 @@ fn pacotes(p: &Path, pl: &Plano) -> Vec<String> {
     l
 }
 
-/// O .jar compilado que serve para o loader do teste. Sem um dele, vale o principal.
-pub(crate) fn jar_para(p: &Path, loader: &str) -> Option<PathBuf> {
+/// O .jar compilado que serve para o loader do teste. Um que não diz o loader também vale; um de outro loader, não.
+pub(crate) fn jar_para(p: &Path, loader: &str) -> R<PathBuf> {
     let marcas: &[&str] = match loader {
         "Fabric" => &["fabric.mod.json"],
         "Quilt" => &["quilt.mod.json", "fabric.mod.json"],
@@ -266,7 +266,12 @@ pub(crate) fn jar_para(p: &Path, loader: &str) -> Option<PathBuf> {
         _ => &[],
     };
     let l: Vec<PathBuf> = pacotes(p, &Plano::Wrapper).iter().map(|c| p.join(c)).collect();
-    marcas.iter().find_map(|m| l.iter().find(|j| tem_dentro(j, &[*m]))).or(l.first()).cloned()
+    if l.is_empty() {
+        return Err("Este projeto é código-fonte e ainda não foi compilado. Aperte Compilar e teste de novo".into());
+    }
+    let serve = marcas.iter().find_map(|m| l.iter().find(|j| tem_dentro(j, &[*m])));
+    let serve = serve.or_else(|| l.iter().find(|j| marcas.is_empty() || !tem_dentro(j, &MARCAS)));
+    serve.cloned().ok_or_else(|| format!("O pacote compilado não é para {loader}. Escolha uma instância com o loader do mod"))
 }
 
 struct Obra {
@@ -500,7 +505,9 @@ mod testes {
         assert_eq!(pacotes(&b, &Plano::Wrapper), ["build/libs/m-1.1.jar", "neoforge/build/libs/n-1.1.jar"]);
         // o teste no jogo leva o .jar do loader da instância, mesmo em um subprojeto
         assert!(jar_para(&b, "NeoForge").unwrap().ends_with("n-1.1.jar") && jar_para(&b, "Fabric").unwrap().ends_with("m-1.1.jar"));
-        assert!(jar_para(&b.join("vazio"), "Fabric").is_none());
+        assert!(jar_para(&b.join("vazio"), "Fabric").unwrap_err().contains("não foi compilado"));
+        assert!(jar_para(&b, "Forge").unwrap_err().contains("não é para Forge"));
+        assert!(jar_para(&b.join("common"), "Forge").unwrap().ends_with("c-1.1.jar"));
         poe(&b, &[("target/horizon-mod/a.hmod", "x")]);
         assert_eq!(pacotes(&b, &Plano::Cargo(&["horizon-mod", "build"])), ["target/horizon-mod/a.hmod"]);
         fs::remove_dir_all(b).unwrap();

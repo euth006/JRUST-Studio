@@ -605,7 +605,10 @@ pub async fn gh_prepara(id: String, repo: String, conta: State<'_, Conta>, raiz:
             if r["falta"] != "" {
                 return Ok(json!({ "falta": r["falta"] }));
             }
-            let Some(mut p) = prepara(&c, &pasta, &repo)? else { return Ok(json!({ "nada": true })) };
+            let mut p = prepara(&c, &pasta, &repo)?;
+            if p.nada() {
+                return Ok(p.liga());
+            }
             let mut d = tranca(&c.dentro);
             d.vez += 1;
             p.vez = d.vez;

@@ -43,7 +43,7 @@ npm run abrir        # abre em desenvolvimento
 npm run instalador   # gera o instalador
 ```
 
-`previa.html` é a interface inteira; `app/monta-interface.mjs` a copia para dentro do programa. O lado Rust fica em `app/src-tauri/src`. O plano do projeto está em [docs](docs/2026-12-29-jrust-studio-roteiro.md).
+`previa.html` é a interface inteira; `app/monta-interface.mjs` a copia para dentro do programa. O lado Rust fica em `app/src-tauri/src`. O que falta fazer está nas [issues](https://github.com/euth006/JRUST-Studio/issues).
 
 ## Licença
 

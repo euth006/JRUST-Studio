@@ -7,7 +7,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,9 @@ struct Marca {
     ramo: String,
     commit: String,
     arquivos: BTreeMap<String, String>,
+    /// Os que o JRUST enviou. Só eles podem sair do GitHub quando somem do projeto.
+    #[serde(default)]
+    enviados: BTreeSet<String>,
 }
 
 struct Mud {
@@ -56,9 +59,30 @@ pub(crate) struct Plano {
     /// Ficam só no computador: segredos, saídas de compilação, pastas de ferramentas e arquivos grandes.
     fora: Vec<String>,
     locais: BTreeMap<String, String>,
+    /// Enviados antes, neste mesmo repositório e ramo.
+    enviados: BTreeSet<String>,
 }
 
 impl Plano {
+    pub(crate) fn nada(&self) -> bool {
+        self.mudancas.is_empty()
+    }
+
+    /// Guarda o repositório do projeto e o que é do JRUST nele. Sem a marca, o próximo salvar só deixa de apagar no GitHub o que sumiu daqui.
+    fn marca(&self, commit: &str) -> bool {
+        let enviados = self.enviados.iter().chain(self.mudancas.keys()).filter(|c| self.locais.contains_key(*c)).cloned().collect();
+        let m = Marca { repo: self.repo.clone(), ramo: self.ramo.clone(), commit: commit.into(), arquivos: self.locais.clone(), enviados };
+        fs::create_dir_all(self.pasta.join(NOSSA)).is_ok() && grava_inteiro(&self.pasta.join(NOSSA).join("github.json"), &serde_json::to_vec(&m).unwrap_or_default()).is_ok()
+    }
+
+    /// Nada a enviar: o projeto passa a apontar para este repositório.
+    pub(crate) fn liga(&self) -> Value {
+        if let Some(c) = &self.cabeca {
+            self.marca(c);
+        }
+        json!({ "nada": true, "fora": self.fora })
+    }
+
     pub(crate) fn resumo(&self) -> Value {
         let m: Vec<_> = self.mudancas.iter().map(|(c, m)| json!({ "c": c, "tipo": m.tipo, "alheia": m.alheia })).collect();
         json!({ "vez": self.vez, "repo": self.repo, "ramo": self.ramo, "privado": self.privado, "vazio": self.cabeca.is_none(), "pacote": self.pacote, "mudancas": m, "fora": self.fora })
@@ -272,8 +296,8 @@ fn arvore_de(f: &dyn Fala, repo: &str, sha: &str) -> Result<BTreeMap<String, (St
     Ok(v["tree"].as_array().into_iter().flatten().map(|e| (t(e, "path"), (t(e, "mode"), t(e, "type"), t(e, "sha")))).collect())
 }
 
-/// Compara o projeto com o repositório. Só lê. `None` quando não há nada para salvar.
-pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Option<Plano>, Falha> {
+/// Compara o projeto com o repositório. Só lê.
+pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Plano, Falha> {
     repo_ok(repo)?;
     let info = certo(f.pede("GET", &format!("/repos/{repo}"), None)?, &[200])?;
     let ramo = texto(&info["default_branch"])?;
@@ -287,7 +311,7 @@ pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Option<P
         None => (None, BTreeMap::new()),
     };
     let (vao, mut fora) = junta(pasta)?;
-    let marca = le_marca(pasta).filter(|m| m.repo == repo).unwrap_or_default();
+    let marca = le_marca(pasta).filter(|m| m.repo == repo && m.ramo == ramo).unwrap_or_default();
     let (mut mudancas, mut locais, mut total) = (BTreeMap::new(), BTreeMap::new(), 0);
     for (c, arq) in vao {
         let b = fs::read(&arq).map_err(|_| outra(format!("Não consegui ler {c}")))?;
@@ -316,7 +340,7 @@ pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Option<P
         mudancas.insert(c, Mud { tipo, alheia, sha, modo, arq });
     }
     // só some do GitHub o que o JRUST salvou, continua igual lá e foi apagado do projeto
-    for (c, sha) in &marca.arquivos {
+    for (c, sha) in marca.arquivos.iter().filter(|x| marca.enviados.contains(x.0)) {
         let Ok(arq) = crate::projeto::dentro(pasta, c) else { continue };
         let igual = remoto.get(c).is_some_and(|(m, t, r)| t == "blob" && r == sha && m != "120000");
         if igual && !locais.contains_key(c) && !existe(pasta, c) {
@@ -327,10 +351,7 @@ pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Option<P
         return Err(outra("É coisa demais para salvar de uma vez. Coloque as pastas grandes no .gitignore do projeto"));
     }
     fora.sort();
-    if mudancas.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Plano { vez: 0, pasta: pasta.into(), repo: repo.into(), ramo, privado: info["private"] != false, pacote: tem_pacote(pasta), cabeca, arvore, mudancas, fora, locais }))
+    Ok(Plano { vez: 0, pasta: pasta.into(), repo: repo.into(), ramo, privado: info["private"] != false, pacote: tem_pacote(pasta), cabeca, arvore, mudancas, fora, locais, enviados: marca.enviados })
 }
 
 /// Envia o que foi conferido. O ramo só anda no último pedido, e só se nada mudou no meio.
@@ -363,7 +384,7 @@ pub(crate) fn salva(f: &dyn Fala, p: &Plano, msg: &str, ja: &mut HashSet<String>
     })
 }
 
-const SEM_CERTEZA: &str = "A conexão caiu no último passo e o GitHub pode ter salvado. Confira de novo para saber";
+const SEM_CERTEZA: &str = "A conexão caiu durante o envio e o GitHub pode ter salvado. Confira de novo para saber";
 
 /// `foi`: o arquivo que abriu um repositório vazio. Fora esse, nada aparece antes do último pedido.
 fn envia(f: &dyn Fala, p: &Plano, msg: &str, bytes: &BTreeMap<&str, Vec<u8>>, ja: &mut HashSet<String>, foi: &mut Option<String>) -> Result<Value, Falha> {
@@ -374,7 +395,8 @@ fn envia(f: &dyn Fala, p: &Plano, msg: &str, bytes: &BTreeMap<&str, Vec<u8>>, ja
         // repositório vazio: o GitHub só aceita o primeiro arquivo por este caminho
         let (c, _) = resta.remove(0);
         let corpo = json!({ "message": msg, "content": B64.encode(&bytes[c.as_str()]), "branch": p.ramo });
-        let v = certo(f.pede("PUT", &format!("/repos/{repo}/contents/{}", url(c)), Some(&corpo))?, &[200, 201])?;
+        let r = f.pede("PUT", &format!("/repos/{repo}/contents/{}", url(c)), Some(&corpo));
+        let v = certo(r.map_err(|e| if matches!(e, Falha::Outra(_)) { outra(SEM_CERTEZA) } else { e })?, &[200, 201])?;
         *foi = Some(c.clone());
         pai = Some(texto(&v["commit"]["sha"])?);
         base = Some(texto(&v["commit"]["tree"]["sha"])?);
@@ -437,9 +459,7 @@ fn envia(f: &dyn Fala, p: &Plano, msg: &str, bytes: &BTreeMap<&str, Vec<u8>>, ja
             (n, v) => return Err(recusa(n, &v)),
         }
     }
-    let marca = Marca { repo: repo.clone(), ramo: p.ramo.clone(), commit: fim.clone(), arquivos: p.locais.clone() };
-    // sem a marca, o próximo salvar só deixa de apagar no GitHub o que sumiu daqui
-    let _ = fs::create_dir_all(p.pasta.join(NOSSA)).map_err(|e| e.to_string()).and_then(|_| grava_inteiro(&p.pasta.join(NOSSA).join("github.json"), &serde_json::to_vec(&marca).unwrap_or_default()));
+    p.marca(&fim);
     Ok(json!({ "n": p.mudancas.len(), "commit": fim, "repo": repo, "ramo": p.ramo }))
 }
 
@@ -604,7 +624,9 @@ mod testes {
     }
 
     fn plano(f: &Falso, p: &Path) -> Plano {
-        prepara(f, p, "eu/mod").unwrap().expect("devia ter mudanças")
+        let v = prepara(f, p, "eu/mod").unwrap();
+        assert!(!v.nada(), "devia ter mudanças");
+        v
     }
 
     fn vai(f: &Falso, p: &Path) -> Value {
@@ -651,7 +673,7 @@ mod testes {
         let (_, pais, msg) = &d.commits[d.cabeca.as_ref().unwrap()];
         assert_eq!((pais, msg.as_str()), (&vec![antes], "Espada nova"));
         drop(d);
-        assert!(prepara(&f, &p, "eu/mod").unwrap().is_none());
+        assert!(prepara(&f, &p, "eu/mod").unwrap().nada());
         assert_eq!(ligado(&p)["repo"], "eu/mod");
     }
 
@@ -672,6 +694,42 @@ mod testes {
         assert_eq!(plano(&f, &p).resumo()["mudancas"], json!([{ "c": "b.txt", "tipo": "apaga", "alheia": false }]));
         vai(&f, &p);
         assert_eq!(f.nomes(), ["LEIA.md", "a.txt"]);
+    }
+
+    #[test]
+    fn nao_apaga_o_que_ja_estava_igual_no_github() {
+        let f = Falso::com(&[("a.txt", "1")]);
+        let p = projeto("ja-estava", &[("a.txt", b"1"), ("b.txt", b"2")]);
+        vai(&f, &p);
+        fs::remove_file(p.join("a.txt")).unwrap();
+        assert!(prepara(&f, &p, "eu/mod").unwrap().nada());
+        fs::remove_file(p.join("b.txt")).unwrap();
+        vai(&f, &p);
+        assert_eq!(f.nomes(), ["a.txt"]);
+    }
+
+    #[test]
+    fn sem_mudancas_liga_o_repositorio_e_conta_o_que_ficou() {
+        let f = Falso::com(&[("a.txt", "1")]);
+        let p = projeto("liga", &[("a.txt", b"1"), (".env", b"x")]);
+        poe(&p, ".jrust/github.json", br#"{"repo":"eu/antigo","ramo":"main","commit":"c0","arquivos":{}}"#);
+        let v = prepara(&f, &p, "eu/mod").unwrap();
+        assert!(v.nada());
+        assert_eq!(v.liga(), json!({ "nada": true, "fora": [".env"] }));
+        assert_eq!(ligado(&p)["repo"], "eu/mod");
+    }
+
+    #[test]
+    fn marca_de_outro_ramo_nao_vale() {
+        let f = Falso::com(&[("x", "x")]);
+        let p = projeto("ramo", &[("a.txt", b"1"), ("b.txt", b"2")]);
+        vai(&f, &p);
+        let arq = p.join(".jrust/github.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&arq).unwrap()).unwrap();
+        m["ramo"] = json!("outro");
+        fs::write(&arq, m.to_string()).unwrap();
+        fs::remove_file(p.join("b.txt")).unwrap();
+        assert!(prepara(&f, &p, "eu/mod").unwrap().nada());
     }
 
     #[test]

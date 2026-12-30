@@ -654,7 +654,7 @@ impl Raiz {
             return Ok(sai);
         }
         // código-fonte: vale o .jar que a compilação deixou para este loader
-        let novo = crate::compila::jar_para(&self.projeto(id)?, loader).ok_or("Este projeto é código-fonte e ainda não foi compilado. Aperte Compilar e teste de novo")?;
+        let novo = crate::compila::jar_para(&self.projeto(id)?, loader)?;
         fs::copy(novo, &sai).map(|_| sai).map_err(|_| "Não consegui copiar o mod para a instância".into())
     }
 

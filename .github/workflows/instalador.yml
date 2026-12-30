@@ -43,6 +43,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app/src-tauri
+          cache-on-failure: true
 
       - name: Montar o instalador
         id: montar
@@ -62,6 +63,7 @@ jobs:
 
       - name: Atualizar a versão publicada e testar o app instalado
         shell: pwsh
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ steps.montar.outputs.versao }}
