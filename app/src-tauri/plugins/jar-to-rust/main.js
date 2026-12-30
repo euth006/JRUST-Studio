@@ -1,6 +1,6 @@
 // jar-to-rust: a análise da skill de mesmo nome, sem IA. Quem converte o código é o Converter do JRUST.
 const fs = require('node:fs'), path = require('node:path');
-const { classe, projeto, acao, html, nomeArq, tabela } = require('./pacote.js');
+const { classe, projeto, acao, html, nomeArq, tabela, arquivoNovo } = require('./pacote.js');
 
 const evento = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 const pasta = process.env.JRUST_PROJETO;
@@ -103,9 +103,7 @@ else if (evento.evento == 'analisar') {
     const a = analisa(), nome = path.basename(pasta);
     if (!a.C.length) tela(`${intro}<p>${a.ruins.length ? 'Nenhuma classe deste projeto pôde ser lida.' : 'Este projeto não tem classes compiladas. Compile o mod e abra o .jar.'}</p>${botoes()}`);
     else {
-      const r = relatorio(a, nome), g = path.join(process.env.JRUST_PASTA, 'Gerados'), arq = path.join(g, nomeArq(nome) + ' - jar-to-rust.md');
-      fs.mkdirSync(g, { recursive: true });
-      fs.writeFileSync(arq, r.md);
+      const r = relatorio(a, nome), arq = arquivoNovo(nomeArq(nome) + ' - jar-to-rust', '.md', r.md);
       tela(`${intro}${botoes('Analisar de novo')}${r.html}<p class="dica">Uma chamada encontrada é um indício. Relatório salvo em ${html(arq)}</p>`);
     }
   } catch (e) { tela(`${intro}<p role="alert">Não consegui analisar: ${html(e.message)}</p>${botoes()}`); }

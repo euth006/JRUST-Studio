@@ -75,6 +75,10 @@ pub fn scripts(p: &Pedido, busca: impl Fn(&str) -> R<String>) -> R<Arquivos> {
             if n < vec![1, 20, 5] {
                 return Err("Os scripts prontos do NeoForge valem do Minecraft 1.20.5 em diante".into());
             }
+            // 1.26.3 não existe, e pareceria o NeoForge 26.3.x
+            if n[0] == 1 && n[1] >= 26 {
+                return Err(sem("NeoForge"));
+            }
             // o 1.21.1 usa o NeoForge 21.1.x; o 26.3 usa o 26.3.0.x
             let (a, b, c) = (n[0], n[1], n.get(2).unwrap_or(&0));
             let ini = if aberto { format!("{a}.{b}.{c}.") } else { format!("{b}.{c}.") };

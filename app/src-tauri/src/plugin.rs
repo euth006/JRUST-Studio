@@ -233,8 +233,20 @@ impl Plugins {
         let p = self.pasta().join(id);
         if !p.exists() {
             self.muda(|e| { e.ligados.remove(*id); })?;
-        } else if self.um(id).is_ok_and(|(_, m)| m.nome != *id) {
-            return Err(format!("Já existe outro plugin na pasta {id}"));
+        } else {
+            // sem o plugin.json não dá para saber de quem é a pasta: nada nela é trocado
+            let (_, m) = self.um(id).map_err(|e| format!("{e}, na pasta {id}. Corrija esse arquivo ou renomeie a pasta e tente de novo"))?;
+            if m.nome != *id {
+                return Err(format!("Já existe outro plugin na pasta {id}"));
+            }
+            // o programa que o plugin baixou também volta ao original: ele é baixado de novo quando a pessoa pedir
+            let dados = p.join("dados");
+            for i in fs::read_dir(&dados).into_iter().flatten().flatten() {
+                let n = i.file_name().to_string_lossy().into_owned();
+                if n.starts_with("rea-") || n == "baixando" {
+                    fs::remove_dir_all(i.path()).map_err(|_| "Pare o plugin e tente de novo: há arquivos dele em uso")?;
+                }
+            }
         }
         for (n, t) in arq {
             grava_inteiro(&dentro(&p, n)?, t.as_bytes())?;
@@ -407,7 +419,7 @@ mod testes {
             assert!(p.roda(id, &json!({}), None).is_err(), "{id} entrou ligado");
         }
         let rea = p.pasta().join("REA");
-        fs::create_dir_all(rea.join("dados")).unwrap();
+        fs::create_dir_all(rea.join("dados/rea-7.2.0")).unwrap();
         fs::write(rea.join("dados/x"), "guardado").unwrap();
         fs::write(rea.join("main.js"), "// mudei").unwrap();
         p.muda(|e| { e.ligados.insert("REA".into()); }).unwrap();
@@ -416,6 +428,11 @@ mod testes {
         assert_eq!(estado("REA"), "igual");
         assert_eq!(fs::read_to_string(rea.join("dados/x")).unwrap(), "guardado");
         assert!(p.estado().ligados.contains("REA"));
+        assert!(!rea.join("dados/rea-7.2.0").exists());
+        fs::write(rea.join("plugin.json"), "{").unwrap();
+        fs::write(rea.join("main.js"), "// de alguém").unwrap();
+        assert!(p.instala_pronto("REA").unwrap_err().contains("plugin.json"));
+        assert_eq!(fs::read_to_string(rea.join("main.js")).unwrap(), "// de alguém");
         fs::write(rea.join("plugin.json"), r#"{"nome":"De outra pessoa","linguagem":"Python"}"#).unwrap();
         assert!(p.instala_pronto("REA").is_err());
         assert!(p.instala_pronto("../fora").is_err());

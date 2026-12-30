@@ -2,7 +2,7 @@
 // A REA não vem com o JRUST. Ela é baixada do npm quando a pessoa pede, para a pasta "dados" deste plugin.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { leZip, classe, simbolos, projeto, acao, html, nomeArq, tabela } = require('./pacote.js');
+const { leZip, classe, simbolos, projeto, acao, html, nomeArq, tabela, pastaNova } = require('./pacote.js');
 
 const VERSAO = '7.2.0', DADOS = path.join(__dirname, 'dados'), CASA = path.join(DADOS, 'rea-' + VERSAO);
 const REA = path.join(CASA, 'node_modules/rea-agents/scripts/rea.mjs');
@@ -113,10 +113,7 @@ async function analisa() {
     const fila = libs.map((l, i) => () => le(l, i));
     await Promise.all([0, 1, 2, 3].map(async () => { while (fila.length) await fila.shift()(); }));
 
-    const g = path.join(process.env.JRUST_PASTA, 'Gerados', nomeArq(nome) + ' - REA');
-    fs.mkdirSync(g, { recursive: true });
-    // só as respostas da análise anterior saem: a pasta pode ter anotações da pessoa
-    for (const f of fs.readdirSync(g)) if (/^(exports|dependencias)-\d+\.json$/.test(f)) fs.rmSync(path.join(g, f));
+    const g = pastaNova(nomeArq(nome) + ' - REA');
     let tsv = 'biblioteca\tclasse\tmetodo\tdescritor\texport\tendereco\n';
     libs.forEach((l, i) => {
       for (const [k, s, e] of l.liga ?? []) tsv += [l.n[0], k.c, k.m, k.desc, s ?? '-', e || '-'].join('\t') + '\n';

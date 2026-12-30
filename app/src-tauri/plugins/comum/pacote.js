@@ -45,11 +45,12 @@ function classe(b) {
     p += tam[t];
     if (t == 5 || t == 6) i++;
   }
-  const txt = i => c[i]?.[1] ?? '', cls = i => i ? txt(txt(i)) : '';
+  const tipos = d => [...d.matchAll(/L([^;]+);/g)].map(m => m[1]), txt = i => c[i]?.[1] ?? '', cls = i => i ? txt(txt(i)) : '';
   const flags = u2();
-  const nome = cls(u2()), mae = cls(u2()), interfaces = Array.from({ length: u2() }, () => cls(u2())), nativos = [];
+  const nome = cls(u2()), mae = cls(u2()), interfaces = Array.from({ length: u2() }, () => cls(u2())), nativos = [], descs = [];
   for (const metodo of [0, 1]) for (let q = u2(); q > 0; q--) {
     const f = u2(), m = txt(u2()), d = txt(u2());
+    descs.push(d);
     for (let a = u2(); a > 0; a--) { p += 2; p += 4 + b.readUInt32BE(p); }
     if (metodo && f & 0x100) nativos.push([m, d]);
   }
@@ -57,7 +58,8 @@ function classe(b) {
     nome, mae, interfaces, nativos, contrato: !!(flags & 0x200), java: b.readUInt16BE(6) - 44,
     textos: c.filter(x => x?.[0] == 8).map(x => txt(x[1])),
     refs: c.filter(x => x?.[0] == 10 || x?.[0] == 11).map(x => cls(x[1]) + '.' + txt(txt(x[2]))),
-    citadas: c.filter(x => x?.[0] == 7).map(x => txt(x[1])),
+    // um tipo pode aparecer só num campo ou na assinatura de um método, sem entrada própria de classe
+    citadas: [...new Set([...c.filter(x => x?.[0] == 7).map(x => txt(x[1])).flatMap(n => n[0] == '[' ? tipos(n) : [n]), ...[...descs, ...c.filter(x => x?.[0] == 12).map(x => txt(x[2])), ...c.filter(x => x?.[0] == 16).map(x => txt(x[1]))].flatMap(tipos)])],
   };
 }
 
@@ -72,7 +74,8 @@ function simbolos(cl, metodo, desc) {
 function projeto(pasta) {
   const m = new Map();
   let ficha = null;
-  try { ficha = JSON.parse(fs.readFileSync(path.join(pasta, '.jrust/projeto.json'), 'utf8')); } catch {}
+  // sem ficha é código-fonte; com ficha estragada, o pacote sumiria da análise sem aviso
+  try { ficha = JSON.parse(fs.readFileSync(path.join(pasta, '.jrust/projeto.json'), 'utf8')); } catch (e) { if (e.code != 'ENOENT') throw new Error('o arquivo .jrust/projeto.json não abre'); }
   if (ficha?.pacote && path.basename(ficha.pacote) == ficha.pacote) {
     const saiu = new Set(ficha.extraidos);
     for (const e of leZip(fs.readFileSync(path.join(pasta, '.jrust', ficha.pacote)))) if (!saiu.has(e.n)) m.set(e.n, e);
@@ -94,6 +97,18 @@ const acao = a => process.stdout.write(JSON.stringify(a) + '\n');
 const html = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`.replace('&#60;', '&lt;').replace('&#62;', '&gt;').replace('&#38;', '&amp;'));
 /** Nome de arquivo que o Windows aceita. */
 const nomeArq = s => s.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '') || 'mod';
+/** Cria em Gerados uma pasta que ainda não existe: a análise anterior e as anotações nela ficam como estão. */
+function pastaNova(nome) {
+  const g = path.join(process.env.JRUST_PASTA, 'Gerados');
+  fs.mkdirSync(g, { recursive: true });
+  for (let i = 1; ; i++) try { const p = path.join(g, nome + (i > 1 ? ' ' + i : '')); fs.mkdirSync(p); return p; } catch (e) { if (e.code != 'EEXIST') throw e; }
+}
+/** Grava um relatório em Gerados sem trocar um que já existe. */
+function arquivoNovo(nome, fim, texto) {
+  const g = path.join(process.env.JRUST_PASTA, 'Gerados');
+  fs.mkdirSync(g, { recursive: true });
+  for (let i = 1; ; i++) try { const p = path.join(g, nome + (i > 1 ? ' ' + i : '') + fim); fs.writeFileSync(p, texto, { flag: 'wx' }); return p; } catch (e) { if (e.code != 'EEXIST') throw e; }
+}
 const tabela = (cab, linhas) => `<table class="cmp"><thead><tr>${cab.map(c => `<th>${html(c)}</th>`).join('')}</tr></thead><tbody>${linhas.map(l => `<tr>${l.map(c => `<td style="overflow-wrap:anywhere">${html(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 
-module.exports = { leZip, classe, simbolos, projeto, acao, html, nomeArq, tabela };
+module.exports = { leZip, classe, simbolos, projeto, acao, html, nomeArq, tabela, pastaNova, arquivoNovo };

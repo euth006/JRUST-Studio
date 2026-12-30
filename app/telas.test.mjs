@@ -108,7 +108,7 @@ before(async () => {
   let alvo;
   for (let i = 0; i < 60 && !alvo; i++) {
     await espera(1000);
-    alvo = await fetch('http://127.0.0.1:9222/json').then(r => r.json()).then(l => l.find(t => t.type == 'page' && !t.url.startsWith('about:'))).catch(() => null);
+    alvo = await fetch('http://127.0.0.1:9222/json').then(r => r.json()).then(l => l.find(t => t.type == 'page' && /^(https?:\/\/tauri\.localhost|tauri:)/.test(t.url))).catch(() => null);
   }
   assert.ok(alvo, 'A janela do app não abriu');
   ws = new WebSocket(alvo.webSocketDebuggerUrl);

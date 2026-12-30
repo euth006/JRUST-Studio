@@ -68,6 +68,32 @@ test('uma interface não entra em "Comece por estas"', () => {
   assert.ok(h.includes('ex.Conta') && !h.includes('ex.Contrato'));
 });
 
+test('conta a dependência que só aparece no tipo de um campo ou de um método', () => {
+  const p = projeto({ 'ex/Base.java': 'package ex; public class Base { int d(int a) { return a * 2; } }', 'ex/Campo.java': 'package ex; public class Campo { Base b; int d(int a) { return a * 3; } }', 'ex/Metodo.java': 'package ex; public class Metodo { Base[] d(Base a) { return null; } }' });
+  const h = tela(roda(instala('jar-to-rust'), 'analisar', p)).split('Comece por estas')[1];
+  assert.equal(h.match(/1 classe do mod/g).length, 2);
+  assert.equal(h.match(/nenhuma outra do mod/g).length, 1);
+});
+
+test('avisa quando a ficha do projeto não abre, em vez de dizer que não há classes', () => {
+  const p = exemplo();
+  writeFileSync(join(p, '.jrust/projeto.json'), '{');
+  const h = tela(roda(instala('jar-to-rust'), 'analisar', p));
+  assert.match(h, /projeto\.json não abre/);
+});
+
+test('analisar de novo não troca os relatórios anteriores', () => {
+  const p = exemplo(), raiz = nova();
+  for (const pl of [instala('jar-to-rust'), comRea(instala('rea'), `console.log(JSON.stringify({normalized_result:{exports:[],imports:[]}}))`)]) {
+    roda(pl, 'analisar', p, raiz);
+    const g = join(raiz, 'Gerados'), n = readdirSync(g).at(-1), a = existsSync(join(g, n, 'exports-1.json')) ? join(g, n, 'exports-1.json') : join(g, n);
+    writeFileSync(a, 'minha anotação');
+    roda(pl, 'analisar', p, raiz);
+    assert.equal(readFileSync(a, 'utf8'), 'minha anotação');
+  }
+  assert.equal(readdirSync(join(raiz, 'Gerados')).length, 4);
+});
+
 test('os símbolos seguem a regra de nomes do JNI', () => {
   assert.deepEqual(simbolos('ex/Nativa', 'le_a', '(Ljava/lang/String;[I)I'), ['Java_ex_Nativa_le_1a', 'Java_ex_Nativa_le_1a__Ljava_lang_String_2_3I']);
   assert.equal(simbolos('a/Ação', 'x', '()V')[0], 'Java_a_A_000e7_000e3o_x');
