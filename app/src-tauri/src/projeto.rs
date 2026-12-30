@@ -558,19 +558,15 @@ impl Raiz {
     }
 
     /// Pacote do estado atual, pronto para a pasta de teste `para`.
-    pub(crate) fn pacote_de_teste(&self, id: &str, para: &Path) -> R<PathBuf> {
+    pub(crate) fn pacote_de_teste(&self, id: &str, para: &Path, loader: &str) -> R<PathBuf> {
         let sai = para.join("em-teste.tmp");
         if self.ficha(id)?.1.is_some() {
             let g = self.gera(id)?;
             fs::rename(g["arquivo"].as_str().unwrap_or_default(), &sai).map_err(|_| "Não consegui copiar o mod para a instância")?;
             return Ok(sai);
         }
-        // código-fonte: vale o .jar mais novo que o Gradle deixou
-        let novo = fs::read_dir(self.projeto(id)?.join("build/libs")).into_iter().flatten().flatten().map(|a| a.path()).filter(|a| {
-            let n = a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            n.ends_with(".jar") && !["-sources.jar", "-dev.jar", "-javadoc.jar"].iter().any(|x| n.ends_with(x))
-        });
-        let novo = novo.max_by_key(|a| fs::metadata(a).and_then(|m| m.modified()).ok()).ok_or("Este projeto é código-fonte e ainda não foi compilado. Aperte Compilar e teste de novo")?;
+        // código-fonte: vale o .jar que a compilação deixou para este loader
+        let novo = crate::compila::jar_para(&self.projeto(id)?, loader).ok_or("Este projeto é código-fonte e ainda não foi compilado. Aperte Compilar e teste de novo")?;
         fs::copy(novo, &sai).map(|_| sai).map_err(|_| "Não consegui copiar o mod para a instância".into())
     }
 
@@ -767,7 +763,8 @@ pub(crate) fn do_java(nome: &str) -> Option<PathBuf> {
 }
 
 fn detalhe(r: &Raiz, id: &str) -> R<Value> {
-    Ok(json!({ "id": id, "pasta": r.projeto(id)?.to_string_lossy(), "quem": r.quem(id), "pacote": r.ficha(id)?.1.map(|f| f.pacote), "itens": r.itens(id)?, "vscode": vscode().is_some() }))
+    // "fonte" muda a cada importação e continua igual ao renomear: a tela guarda com ele a permissão de compilar
+    Ok(json!({ "id": id, "fonte": marca(&r.projeto(id)?.join(FONTE)), "pasta": r.projeto(id)?.to_string_lossy(), "quem": r.quem(id), "pacote": r.ficha(id)?.1.map(|f| f.pacote), "itens": r.itens(id)?, "vscode": vscode().is_some() }))
 }
 
 #[tauri::command]

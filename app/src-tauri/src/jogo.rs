@@ -232,7 +232,7 @@ fn abre(r: &Raiz, j: &Jogos, nome: &str, loader: &str, v: &str, ram: u32, projet
     fs::create_dir_all(pasta.join("mods")).map_err(|_| "Não consegui criar a pasta da instância")?;
     // só o pacote que o próprio JRUST pôs ali é trocado; os outros mods ficam como estão
     let meu = pasta.join("mods").join("jrust-em-teste.jar");
-    let pronto = projeto.map(|p| r.pacote_de_teste(p, &pasta)).transpose()?;
+    let pronto = projeto.map(|p| r.pacote_de_teste(p, &pasta, loader)).transpose()?;
     if meu.exists() {
         fs::remove_file(&meu).map_err(|_| "O mod do teste anterior está em uso. Feche o jogo e tente de novo")?;
     }

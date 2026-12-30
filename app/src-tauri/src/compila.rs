@@ -197,8 +197,8 @@ fn novos(pasta: &Path, serve: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     l
 }
 
-fn eh_mod(j: &Path) -> bool {
-    File::open(j).ok().and_then(|f| zip::ZipArchive::new(f).ok()).is_some_and(|mut z| MARCAS.iter().any(|m| z.by_name(m).is_ok()))
+fn tem_dentro(j: &Path, marcas: &[&str]) -> bool {
+    File::open(j).ok().and_then(|f| zip::ZipArchive::new(f).ok()).is_some_and(|mut z| marcas.iter().any(|m| z.by_name(m).is_ok()))
 }
 
 /// Pastas build/libs do projeto e dos subprojetos, como em mods para vários loaders.
@@ -223,13 +223,26 @@ fn pacotes(p: &Path, pl: &Plano) -> Vec<String> {
             let mut pastas = vec![];
             libs(p, 2, &mut pastas);
             let jar = |d: &Path| novos(d, |n| n.ends_with(".jar") && !["-sources.jar", "-dev.jar", "-javadoc.jar", "-dev-shadow.jar", "-slim.jar"].iter().any(|x| n.ends_with(x)));
-            let mods: Vec<_> = pastas.iter().filter_map(|d| jar(d).into_iter().find(|j| eh_mod(j))).collect();
+            let mods: Vec<_> = pastas.iter().filter_map(|d| jar(d).into_iter().find(|j| tem_dentro(j, &MARCAS))).collect();
             if mods.is_empty() { jar(&p.join("build/libs")).into_iter().take(1).collect() } else { mods }
         }
     };
     let mut l: Vec<String> = l.iter().map(|c| rel(&c.to_string_lossy(), p)).collect();
     l.sort_by_key(|c| (c.matches('/').count(), c.clone()));
     l
+}
+
+/// O .jar compilado que serve para o loader do teste. Sem um dele, vale o principal.
+pub(crate) fn jar_para(p: &Path, loader: &str) -> Option<PathBuf> {
+    let marcas: &[&str] = match loader {
+        "Fabric" => &["fabric.mod.json"],
+        "Quilt" => &["quilt.mod.json", "fabric.mod.json"],
+        "NeoForge" => &["META-INF/neoforge.mods.toml", "META-INF/mods.toml"],
+        "Forge" => &["META-INF/mods.toml", "mcmod.info"],
+        _ => &[],
+    };
+    let l: Vec<PathBuf> = pacotes(p, &Plano::Wrapper).iter().map(|c| p.join(c)).collect();
+    marcas.iter().find_map(|m| l.iter().find(|j| tem_dentro(j, &[*m]))).or(l.first()).cloned()
 }
 
 struct Obra {
@@ -454,6 +467,9 @@ mod testes {
         jar(&b.join("neoforge/build/libs/n-1.1.jar"), "META-INF/neoforge.mods.toml");
         jar(&b.join("common/build/libs/c-1.1.jar"), "dev/A.class");
         assert_eq!(pacotes(&b, &Plano::Wrapper), ["build/libs/m-1.1.jar", "neoforge/build/libs/n-1.1.jar"]);
+        // o teste no jogo leva o .jar do loader da instância, mesmo em um subprojeto
+        assert!(jar_para(&b, "NeoForge").unwrap().ends_with("n-1.1.jar") && jar_para(&b, "Fabric").unwrap().ends_with("m-1.1.jar"));
+        assert!(jar_para(&b.join("vazio"), "Fabric").is_none());
         poe(&b, &[("target/horizon-mod/a.hmod", "x")]);
         assert_eq!(pacotes(&b, &Plano::Cargo(&["horizon-mod", "build"])), ["target/horizon-mod/a.hmod"]);
         fs::remove_dir_all(b).unwrap();

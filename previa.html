@@ -1076,7 +1076,7 @@ document.onclick=e=>{const b=e.target.closest('button');if(document.body.classLi
  if(has('prsv'))return void salvaPR();
  if(has('prg'))return void geraPR();
  if(has('cpl'))return void compilaPR();
- if(has('cpk')){poe('jrust-cp-ok',[...le('jrust-cp-ok',[]),PR.a.id]);$('#dlg').close();return void compilaPR()}
+ if(has('cpk')){poe('jrust-cp-ok',[...le('jrust-cp-ok',[]),PR.a.fonte].slice(-200));$('#dlg').close();return void compilaPR()}
  if(has('cpx'))return void GHI('cp_para',{id:PR.a.id}).catch(e=>toast(msgE(e)));
  if(has('cpt')){cpA().tab=d.cpt;pintaCp();return $(`[data-cpt="${d.cpt}"]`)?.focus()}
  if(has('cpf')){cpA().ve=0;return pintaCp()}
@@ -1515,7 +1515,7 @@ const painelC=()=>{const c=cpA();if(!c?.ve)return'';const E=c.er,on=c.st=='on',t
 /* troca so o painel: o editor ao lado nao perde o cursor nem a rolagem */
 const pintaCp=()=>{const e=$('#cpn');if(cur!='modr'||!e)return;const a=document.activeElement,d=e.contains(a)?a.dataset:null,k=d&&Object.keys(d)[0],eraP=e.contains(a)&&a.tagName=='PRE',p=e.querySelector('pre'),y=p?.scrollTop,fim=!p||p.scrollTop+p.clientHeight>p.scrollHeight-8,h=painelC();e.hidden=!h;e.innerHTML=h;const n=e.querySelector('pre');if(n)n.scrollTop=fim?n.scrollHeight:y;if(eraP)n?.focus();else if(k)(e.querySelector(`[data-${k}="${CSS.escape(d[k])}"]`)||e.querySelector('[data-cpl],[data-cpx]'))?.focus()};
 const confiaC=()=>{show(`${xis}<div class="mid" style="margin-top:14px"><h2>Compilar ${ev(PR.a.quem?.nome||PR.a.id)}?</h2><p>Compilar executa os scripts deste projeto, com o mesmo poder de qualquer programa do PC. Continue se você confia em quem escreveu.</p><p class="dica">Na primeira vez, o Gradle ou o Cargo baixa o que o projeto pede e pode demorar vários minutos. O JRUST pergunta só uma vez por projeto.</p></div><div class="ft"><button class="btn" data-dx>Cancelar</button><button class="btn w" data-cpk>Compilar</button></div>`);$('.ft .btn.w').focus()};
-async function compilaPR(){const a=PR.a;if(!a)return;if(a.pacote)return toast('Este projeto veio de um pacote. Use Gerar');if(!GHI)return toast('Só no app instalado');if(CPS[a.id]?.st=='on'){CPS[a.id].ve=1;return pintaCp()}if(!le('jrust-cp-ok',[]).includes(a.id))return confiaC();if(PR.suja&&!await salvaPR())return;
+async function compilaPR(){const a=PR.a;if(!a)return;if(a.pacote)return toast('Este projeto veio de um pacote. Use Gerar');if(!GHI)return toast('Só no app instalado');if(CPS[a.id]?.st=='on'){CPS[a.id].ve=1;return pintaCp()}if(!le('jrust-cp-ok',[]).includes(a.fonte))return confiaC();if(PR.suja&&!await salvaPR())return;if(PR.a?.id!=a.id||CPS[a.id]?.st=='on')return;
  const c=CPS[a.id]={st:'on',lg:[],er:[],pc:[],dica:'',seg:0,com:'',ve:1,tab:'lg',pasta:a.pasta};topo();pintaCp();
  try{c.com=(await GHI('cp_abre',{id:a.id})).com}catch(e){Object.assign(c,{st:'erro',er:[{texto:msgE(e)}],tab:'er'});if(PR.a?.id==a.id){topo();pintaCp()}return}
  if(PR.a?.id==a.id)pintaCp();void segueC(a.id,c)}
