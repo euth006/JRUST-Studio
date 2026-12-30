@@ -36,6 +36,8 @@ pub enum E {
     Cond(Box<E>, Box<E>, Box<E>),
     Cast(TipoJ, Box<E>),
     Eh(Box<E>, TipoJ, Option<String>),
+    /// `x instanceof Ponto(double a, var b)`
+    Abre(Box<E>, TipoJ, Vec<(TipoJ, String)>),
     Lambda(Vec<String>, Box<S>),
     Ref(Box<E>, String),
     Switch(Box<E>, Vec<Caso>),
@@ -128,6 +130,8 @@ pub struct Classe {
     pub metodos: Vec<Metodo>,
     pub internas: Vec<Classe>,
     pub bloco_estatico: bool,
+    /// Quantos campos vêm antes do bloco `static`.
+    pub campos_antes: usize,
     pub abstrata: bool,
     /// Classe de dentro sem `static`: guarda o objeto de fora.
     pub interna: bool,
@@ -280,6 +284,30 @@ fn fichas(t: &str) -> R<Vec<(T, usize)>> {
 
 /// Chamada que não existe no Java: confere que o objeto de um `synchronized` não é `null`.
 pub const TRANCA: &str = "synchronized$";
+/// O nome do bloco `static { }`, que o tradutor trata como um método que a classe chama ao carregar.
+pub const BLOCO: &str = "static$";
+/// Junta os métodos próprios das constantes num só, que escolhe pela constante. `false` se não dá no mesmo.
+fn junta_proprios(c: &mut Classe, proprios: Vec<(String, Metodo)>) -> bool {
+    for (k, m) in proprios {
+        let tipos = |m: &Metodo| m.params.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+        let Some(base) = c.metodos.iter_mut().find(|b| b.nome == m.nome && tipos(b) == tipos(&m) && !b.estatico && !b.privado) else { return false };
+        if base.params != m.params || base.volta != m.volta {
+            return false;
+        }
+        let feito = matches!(base.corpo.as_deref(), Some([S::Escolhe(E::Este, _)]));
+        if !feito {
+            let comum = base.corpo.take().map(|b| Caso { rotulos: vec![], padrao: true, seta: true, corpo: b });
+            base.corpo = Some(vec![S::Escolhe(E::Este, comum.into_iter().collect())]);
+        }
+        let Some([S::Escolhe(_, cs)]) = base.corpo.as_deref_mut() else { return false };
+        cs.insert(0, Caso { rotulos: vec![E::Nome(k)], padrao: false, seta: true, corpo: m.corpo.unwrap_or_default() });
+    }
+    true
+}
+/// O que todo objeto tem.
+const OBJECT: &[&str] = &["toString", "equals", "hashCode"];
+/// O valor do `switch`, no `case` que testa o tipo.
+pub const DO_SWITCH: &str = "switch$";
 const MODS: &[&str] = &["public", "protected", "private", "static", "final", "abstract", "native", "synchronized", "transient", "volatile", "strictfp", "default", "sealed", "non"];
 pub const PRIMS: &[&str] = &["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"];
 
@@ -548,7 +576,7 @@ impl P {
             }
             self.quer(">")?;
         }
-        let mut c = Classe { nome, especie, generica, parametros, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
+        let mut c = Classe { nome, especie, generica, parametros, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
         if especie == Especie::Record {
             c.partes = self.params()?.0;
         }
@@ -562,14 +590,23 @@ impl P {
             self.tipos()?;
         }
         self.quer("{")?;
+        let mut proprios: Vec<(String, Metodo)> = vec![];
         if especie == Especie::Enum {
             while matches!(self.ve(), T::Id(_)) || self.eh_op(0, "@") {
                 self.mods()?;
                 let n = self.nome()?;
                 let args = if self.eh_op(0, "(") { self.args()? } else { vec![] };
-                let corpo = self.eh_op(0, "{");
+                let onde = self.i;
+                let mut corpo = self.eh_op(0, "{");
                 if corpo {
-                    self.pula("{", "}")?;
+                    let ms = self.metodos_da_constante();
+                    if let Some(ms) = ms {
+                        corpo = false;
+                        proprios.extend(ms.into_iter().map(|m| (n.clone(), m)));
+                    } else {
+                        self.i = onde;
+                        self.pula("{", "}")?;
+                    }
                 }
                 c.constantes.push(Constante { nome: n, args, corpo });
                 if !self.op(",") {
@@ -585,6 +622,18 @@ impl P {
                 continue;
             }
             self.membro(&mut c)?;
+        }
+        if !junta_proprios(&mut c, proprios) {
+            c.constantes.iter_mut().for_each(|k| k.corpo = true);
+        }
+        if let Some(k) = c.metodos.iter().position(|m| m.nome == BLOCO) {
+            let d = format!("{:?}", c.metodos[k].corpo);
+            let usa = |n: &str| d.contains(&format!("{n:?})")) || d.contains(&format!("{n:?}, "));
+            // o campo que só o bloco preenche começa vazio, como no Java
+            c.campos.iter_mut().filter(|f| f.estatico && f.fim && f.valor.is_none()).for_each(|f| f.fim = false);
+            if c.campos.iter().skip(c.campos_antes).any(|f| f.estatico && usa(&f.nome)) {
+                c.metodos[k].corpo = Some(vec![S::Fora("bloco static que usa um campo escrito depois dele".into())]);
+            }
         }
         Ok(Some(c))
     }
@@ -620,8 +669,19 @@ impl P {
             if !tem("static") {
                 return self.erro("bloco de inicialização da instância");
             }
-            c.bloco_estatico = true;
-            return self.pula("{", "}");
+            let b = self.bloco()?;
+            let antes = c.campos.len();
+            match c.metodos.iter_mut().find(|x| x.nome == BLOCO) {
+                None => {
+                    c.bloco_estatico = true;
+                    c.campos_antes = antes;
+                    let volta = TipoJ { nome: "void".into(), args: vec![], dims: 0 };
+                    c.metodos.push(Metodo { nome: BLOCO.into(), generico: false, volta, params: vec![], estatico: true, privado: true, varia: false, corpo: Some(b) });
+                }
+                Some(m) if c.campos_antes == antes => m.corpo.get_or_insert_default().extend(b),
+                Some(m) => m.corpo = Some(vec![S::Fora("mais de um bloco static, com campos no meio".into())]),
+            }
+            return Ok(());
         }
         if let Some(mut i) = self.classe(&m)? {
             i.interna &= c.especie != Especie::Interface;
@@ -907,6 +967,64 @@ impl P {
         self.quer(")")?;
         Ok(v)
     }
+    /// Os métodos que uma constante de enum tem só para ela: `AZUL { int v() { return 2; } }`.
+    fn metodos_da_constante(&mut self) -> Option<Vec<Metodo>> {
+        self.i += 1;
+        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false };
+        while !self.op("}") {
+            if !self.op(";") {
+                self.membro(&mut c).ok()?;
+            }
+        }
+        let serve = c.campos.is_empty() && c.internas.is_empty() && !c.bloco_estatico && !format!("{:?}", c.metodos).contains("Nome(\"super\")");
+        serve.then_some(c.metodos)
+    }
+    /// `new X() { ... }` com um método só, sem campos e sem falar dele mesmo, é o mesmo que uma função. Quem
+    /// recebe a função é que confere se `X` é uma interface de um método só.
+    fn vira_lambda(&mut self) -> Option<E> {
+        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false };
+        while !self.eh_op(0, "}") {
+            if !self.op(";") {
+                self.membro(&mut c).ok()?;
+            }
+        }
+        let m = c.metodos.pop()?;
+        if !c.metodos.is_empty() || !c.campos.is_empty() || !c.internas.is_empty() || c.bloco_estatico || m.estatico || m.generico || m.varia {
+            return None;
+        }
+        let corpo = m.corpo?;
+        let d = format!("{corpo:?}");
+        // `this` ali é o próprio objeto; e uma chamada solta pode ser a dele mesmo, ou uma que veio da interface
+        if d.contains("Este") || d.contains("Nome(\"super\")") || d.contains(&format!("Chama(None, {:?}", m.nome)) || OBJECT.contains(&m.nome.as_str()) {
+            return None;
+        }
+        Some(E::Lambda(m.params.into_iter().map(|p| p.1).collect(), Box::new(S::Bloco(corpo))))
+    }
+    /// `Tipo nome` ou `Tipo(Tipo a, Tipo b)` depois de um `case`, ou o segundo depois de um `instanceof`.
+    fn padrao(&mut self, alvo: E) -> R<E> {
+        self.mods()?;
+        let t = self.tipo()?;
+        if !self.op("(") {
+            return Ok(E::Eh(Box::new(alvo), t, Some(self.nome()?)));
+        }
+        let mut v = vec![];
+        while !self.op(")") {
+            self.mods()?;
+            let t = self.tipo()?;
+            if self.eh_op(0, "(") {
+                return self.erro("record aberto dentro de outro");
+            }
+            v.push((t, self.nome()?));
+            if !self.eh_op(0, ")") {
+                self.quer(",")?;
+            }
+        }
+        // o Vineflower pode dar um nome ao record inteiro
+        if matches!(self.ve(), T::Id(x) if x != "when") {
+            return self.erro("record aberto com nome");
+        }
+        Ok(E::Abre(Box::new(alvo), t, v))
+    }
     fn casos(&mut self) -> R<Vec<Caso>> {
         self.quer("{")?;
         let mut v: Vec<Caso> = vec![];
@@ -917,7 +1035,21 @@ impl P {
                     c.padrao = true;
                 } else if self.id("case") {
                     loop {
-                        if self.id("default") { c.padrao = true } else { c.rotulos.push(self.binaria(0)?) }
+                        if self.id("default") { c.padrao = true } else {
+                            let i = self.i;
+                            let tipo = self.prova(|p| {
+                                p.mods()?;
+                                p.tipo()?;
+                                Ok((matches!(p.ve(), T::Id(_)) || p.eh_op(0, "(")).then_some(()))
+                            }).is_some();
+                            self.i = i;
+                            if tipo {
+                                let e = self.padrao(E::Nome(DO_SWITCH.into()))?;
+                                c.rotulos.push(if self.id("when") { E::Bin("&&".into(), Box::new(e), Box::new(self.binaria(0)?)) } else { e });
+                            } else {
+                                c.rotulos.push(self.binaria(0)?);
+                            }
+                        }
                         if !self.op(",") {
                             break;
                         }
@@ -1038,9 +1170,12 @@ impl P {
             self.i += n;
             if o == "instanceof" {
                 self.mods()?;
+                let onde = self.i;
                 let t = self.tipo()?;
                 if self.eh_op(0, "(") {
-                    return self.erro("instanceof que abre um record");
+                    self.i = onde;
+                    a = self.padrao(a)?;
+                    continue;
                 }
                 let n = if matches!(self.ve(), T::Id(_)) { Some(self.nome()?) } else { None };
                 a = E::Eh(Box::new(a), t, n);
@@ -1189,11 +1324,16 @@ impl P {
                         return Ok(E::NovoVetor(t, d, None));
                     }
                     let a = self.args()?;
-                    let corpo = self.eh_op(0, "{");
-                    if corpo {
-                        self.pula("{", "}")?;
+                    if !self.eh_op(0, "{") {
+                        return Ok(E::Novo(t, a, false));
                     }
-                    Ok(E::Novo(t, a, corpo))
+                    let onde = self.i;
+                    self.pula("{", "}")?;
+                    let fim = self.i;
+                    self.i = onde + 1;
+                    let f = if a.is_empty() { self.vira_lambda() } else { None };
+                    self.i = fim;
+                    Ok(f.map_or_else(|| E::Novo(t.clone(), a, true), |f| E::Cast(t.clone(), Box::new(f))))
                 }
                 _ => {
                     // tipo antes de "::" ou ".class": int[]::new, List<X>::new

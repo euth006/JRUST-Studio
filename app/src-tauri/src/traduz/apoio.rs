@@ -635,6 +635,15 @@ pub fn sem_caixa(a: &str, b: &str) -> Ordering {
     };
     a.chars().map(um).cmp(b.chars().map(um))
 }
+/// A largura de `%5d`, `%-5s` ou `%05d`.
+pub fn completa(t: String, largura: usize, esquerda: bool, zero: bool) -> String {
+    let falta = largura.saturating_sub(tamanho(&t) as usize);
+    if esquerda {
+        return t + &" ".repeat(falta);
+    }
+    let (sinal, n) = if zero && t.starts_with('-') { t.split_at(1) } else { ("", t.as_str()) };
+    format!("{sinal}{}{n}", if zero && n.starts_with(|c: char| c.is_ascii_hexdigit()) { "0" } else { " " }.repeat(falta))
+}
 /// `%.nf` do `String.format`: arredonda os algarismos que o Java mostra, com 5 para cima.
 pub fn decimal(v: f64, n: usize) -> String {
     if !v.is_finite() {
@@ -943,6 +952,27 @@ impl Montador {
         self.0.borrow_mut().extend(s.encode_utf16());
         self.clone()
     }
+    pub fn poe_no_comeco(&self, s: String) -> Montador {
+        self.0.borrow_mut().splice(0..0, s.encode_utf16());
+        self.clone()
+    }
+    /// `reverse`: os pares, como os de um emoji, continuam na ordem.
+    pub fn vira(&self) -> Montador {
+        let mut v = self.0.borrow_mut();
+        v.reverse();
+        for i in 1..v.len() {
+            if (0xDC00..0xE000).contains(&v[i - 1]) && (0xD800..0xDC00).contains(&v[i]) {
+                v.swap(i - 1, i);
+            }
+        }
+        drop(v);
+        self.clone()
+    }
+    pub fn corta(&self, n: i32) -> J<()> {
+        let n = usize::try_from(n).map_err(|_| Ex::nova("java.lang.IndexOutOfBoundsException", None))?;
+        self.0.borrow_mut().resize(n, 0);
+        Ok(())
+    }
     pub fn poe_letra(&self, c: u16) -> Montador {
         self.0.borrow_mut().push(c);
         self.clone()
@@ -983,6 +1013,13 @@ impl<T> Texto for Vetor<T> {
 impl<T: Clone> Vetor<T> {
     pub fn de(v: Vec<T>) -> Self {
         Vetor(Rc::new(RefCell::new(v)))
+    }
+    /// `new int[a][b]`.
+    pub fn tabela(a: i32, b: i32, x: T) -> J<Vetor<Vetor<T>>> {
+        let um = Vetor::cheio(b, x.clone())?;
+        let v = Vetor::cheio(a, um)?;
+        v.0.borrow_mut().iter_mut().for_each(|l| *l = Vetor::cheio(b, x.clone()).unwrap_or_else(|_| l.clone()));
+        Ok(v)
     }
     pub fn cheio(n: i32, x: T) -> J<Self> {
         if n < 0 {
@@ -2075,5 +2112,90 @@ impl Sha256 {
         f.extend(bits.to_be_bytes());
         self.poe(&f);
         self.h.iter().flat_map(|x| x.to_be_bytes()).collect()
+    }
+}
+
+pub fn agora_em_nanos() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as i64)
+}
+/// `java.util.Random`: a mesma semente dá a mesma sequência do Java.
+#[derive(Clone, Debug)]
+pub struct Sorte(Rc<RefCell<(i64, Option<f64>)>>);
+impl Sorte {
+    pub fn nova(semente: i64) -> Sorte {
+        let s = Sorte(Rc::new(RefCell::new((0, None))));
+        s.semeia(semente);
+        s
+    }
+    pub fn semeia(&self, x: i64) {
+        self.0.replace(((x ^ 0x5DEECE66D) & ((1 << 48) - 1), None));
+    }
+    pub fn bits(&self, n: u32) -> i32 {
+        let mut s = self.0.borrow_mut();
+        s.0 = s.0.wrapping_mul(0x5DEECE66D).wrapping_add(0xB) & ((1 << 48) - 1);
+        (s.0 >> (48 - n)) as i32
+    }
+    pub fn ate(&self, n: i32) -> J<i32> {
+        if n <= 0 {
+            return Err(Ex::nova("java.lang.IllegalArgumentException", Some("bound must be positive".into())));
+        }
+        let mut r = self.bits(31);
+        if n & (n - 1) == 0 {
+            return Ok(((n as i64 * r as i64) >> 31) as i32);
+        }
+        let mut u = r;
+        loop {
+            r = u % n;
+            if u.wrapping_sub(r).wrapping_add(n - 1) >= 0 {
+                return Ok(r);
+            }
+            u = self.bits(31);
+        }
+    }
+    pub fn entre(&self, a: i32, b: i32) -> J<i32> {
+        if a >= b {
+            return Err(Ex::nova("java.lang.IllegalArgumentException", Some("bound must be greater than origin".into())));
+        }
+        let (mut r, n) = (self.bits(32), b.wrapping_sub(a));
+        let m = n.wrapping_sub(1);
+        if n & m == 0 {
+            return Ok((r & m).wrapping_add(a));
+        }
+        if n > 0 {
+            let mut u = (r as u32 >> 1) as i32;
+            loop {
+                r = u % n;
+                if u.wrapping_add(m).wrapping_sub(r) >= 0 {
+                    return Ok(r + a);
+                }
+                u = (self.bits(32) as u32 >> 1) as i32;
+            }
+        }
+        while r < a || r >= b {
+            r = self.bits(32);
+        }
+        Ok(r)
+    }
+    pub fn longo(&self) -> i64 {
+        let a = self.bits(32) as i64;
+        (a << 32).wrapping_add(self.bits(32) as i64)
+    }
+    pub fn real(&self) -> f64 {
+        let a = self.bits(26) as i64;
+        ((a << 27) + self.bits(27) as i64) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+    pub fn sino(&self) -> f64 {
+        if let Some(x) = self.0.borrow_mut().1.take() {
+            return x;
+        }
+        loop {
+            let (a, b) = (2.0 * self.real() - 1.0, 2.0 * self.real() - 1.0);
+            let s = a * a + b * b;
+            if s < 1.0 && s != 0.0 {
+                let m = (-2.0 * s.ln() / s).sqrt();
+                self.0.borrow_mut().1 = Some(b * m);
+                return a * m;
+            }
+        }
     }
 }

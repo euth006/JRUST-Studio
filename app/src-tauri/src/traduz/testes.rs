@@ -1191,3 +1191,12 @@ fn arquivo_do_mod_e_anotacao_escritos_de_outro_jeito() {
     let e = |a: &str| java::le(&format!("package m; {a}(\"m\") public class A {{}}")).unwrap().classes[0].entrada;
     assert!(e("@Mod") && e("@net.neoforged.fml.common.Mod") && !e("@Mod.EventBusSubscriber"));
 }
+#[test]
+fn java_comum_de_mods_como_no_java() {
+    let (s, c) = roda("geral", &[("m.Geral", include_str!("casos/Geral.java"))], "teste::geral::Geral::main(Vetor::de(vec![])).unwrap();");
+    // geral.txt é o que o Java 21 escreve
+    let quer = include_str!("casos/geral.txt").replace('\r', "");
+    let difere: Vec<_> = s.lines().zip(quer.lines()).filter(|(a, b)| a != b).collect();
+    let falta: Vec<String> = c.iter().filter(|c| c["estado"] != "toda").map(|c| format!("{} {} {:?} {}", c["nome"], c["motivo"], motivos(std::slice::from_ref(c)), c["avisos"])).collect();
+    assert!(difere.is_empty() && falta.is_empty() && s == quer, "{difere:#?}\n{falta:#?}");
+}
