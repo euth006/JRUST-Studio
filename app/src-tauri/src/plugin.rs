@@ -44,6 +44,20 @@ pub struct Plugins {
     sem: bool,
 }
 
+/// Plugins que vêm com o JRUST: pasta de cada um e os arquivos dela. Só vão para o disco quando a pessoa instala.
+const PRONTOS: [(&str, [(&str, &str); 3]); 2] = [
+    ("REA", [
+        ("plugin.json", include_str!("../plugins/rea/plugin.json")),
+        ("main.js", include_str!("../plugins/rea/main.js")),
+        ("pacote.js", include_str!("../plugins/comum/pacote.js")),
+    ]),
+    ("jar-to-rust", [
+        ("plugin.json", include_str!("../plugins/jar-to-rust/plugin.json")),
+        ("main.js", include_str!("../plugins/jar-to-rust/main.js")),
+        ("pacote.js", include_str!("../plugins/comum/pacote.js")),
+    ]),
+];
+
 /// Programa e argumentos de cada linguagem.
 fn comando(l: &str) -> Option<(&'static str, &'static [&'static str])> {
     Some(match l {
@@ -201,6 +215,44 @@ impl Plugins {
         }
         Ok(id)
     }
+
+    /// Os que vêm com o JRUST: "novo", "igual" ao desta versão ou "mudado" (de outra versão, ou editado pela pessoa).
+    fn prontos(&self) -> Vec<Value> {
+        PRONTOS.iter().filter_map(|(id, arq)| {
+            let m: Manifesto = serde_json::from_str(arq[0].1).ok()?;
+            let p = self.pasta().join(id);
+            let igual = arq.iter().all(|(n, t)| fs::read(p.join(n)).is_ok_and(|b| b == t.as_bytes()));
+            let estado = if !p.exists() { "novo" } else if igual { "igual" } else { "mudado" };
+            Some(json!({ "id": id, "n": m.nome, "l": m.linguagem, "d": m.descricao, "pt": m.partes, "estado": estado }))
+        }).collect()
+    }
+
+    /// Grava um plugin pronto. Um novo entra desligado; repor troca só os arquivos do JRUST e guarda a pasta "dados".
+    fn instala_pronto(&self, id: &str) -> R<String> {
+        let (id, arq) = PRONTOS.iter().find(|p| p.0 == id).ok_or("Este plugin não vem com o JRUST")?;
+        let p = self.pasta().join(id);
+        if !p.exists() {
+            self.muda(|e| { e.ligados.remove(*id); })?;
+        } else if self.um(id).is_ok_and(|(_, m)| m.nome != *id) {
+            return Err(format!("Já existe outro plugin na pasta {id}"));
+        }
+        for (n, t) in arq {
+            grava_inteiro(&dentro(&p, n)?, t.as_bytes())?;
+        }
+        Ok(id.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn pl_prontos(pl: State<'_, Plugins>) -> R<Vec<Value>> {
+    let p = pl.inner().clone();
+    fora(move || Ok(p.prontos())).await
+}
+
+#[tauri::command]
+pub async fn pl_pronto(id: String, pl: State<'_, Plugins>) -> R<String> {
+    let p = pl.inner().clone();
+    fora(move || p.instala_pronto(&id)).await
 }
 
 /// Copia uma pasta de plugin para a do JRUST. Ela entra desligada.
@@ -339,6 +391,36 @@ pub async fn pl_abre_em(id: String, com: String, pl: State<'_, Plugins>) -> R<()
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn prontos_entram_desligados_e_repor_guarda_os_dados() {
+        let b = std::env::temp_dir().join(format!("jrust-pr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&b);
+        let p = Plugins::novo(Raiz(b.join("raiz")), b.join("config"));
+        let estado = |id: &str| p.prontos().iter().find(|x| x["id"] == id).unwrap()["estado"].as_str().unwrap().to_string();
+        assert_eq!(p.prontos().len(), 2);
+        for (id, _) in PRONTOS {
+            assert_eq!(estado(id), "novo");
+            assert_eq!(p.instala_pronto(id).unwrap(), id);
+            assert_eq!(estado(id), "igual");
+            assert_eq!(p.um(id).unwrap().1.nome, id);
+            assert!(p.roda(id, &json!({}), None).is_err(), "{id} entrou ligado");
+        }
+        let rea = p.pasta().join("REA");
+        fs::create_dir_all(rea.join("dados")).unwrap();
+        fs::write(rea.join("dados/x"), "guardado").unwrap();
+        fs::write(rea.join("main.js"), "// mudei").unwrap();
+        p.muda(|e| { e.ligados.insert("REA".into()); }).unwrap();
+        assert_eq!(estado("REA"), "mudado");
+        p.instala_pronto("REA").unwrap();
+        assert_eq!(estado("REA"), "igual");
+        assert_eq!(fs::read_to_string(rea.join("dados/x")).unwrap(), "guardado");
+        assert!(p.estado().ligados.contains("REA"));
+        fs::write(rea.join("plugin.json"), r#"{"nome":"De outra pessoa","linguagem":"Python"}"#).unwrap();
+        assert!(p.instala_pronto("REA").is_err());
+        assert!(p.instala_pronto("../fora").is_err());
+        let _ = fs::remove_dir_all(&b);
+    }
 
     /// Roda de verdade o modelo de cada linguagem que a tela oferece.
     /// `modelos.json` sai da própria interface.

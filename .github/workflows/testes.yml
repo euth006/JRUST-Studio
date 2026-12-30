@@ -41,6 +41,9 @@ jobs:
         working-directory: app
         run: npm run interface
 
+      - name: Testar os plugins que vêm com o app
+        run: node --test app/plugins.test.mjs
+
       # Os testes com #[ignore] ficam de fora: dependem da internet ou de programas instalados no PC.
       - name: Rodar os testes
         working-directory: app/src-tauri
