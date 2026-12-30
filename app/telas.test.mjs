@@ -34,7 +34,7 @@ const ate = async (oque, expression, seg = 20) => {
 /* o ponto de um elemento, só quando está à vista, ligado e sem nada por cima */
 const ponto = (sel, texto) => `(()=>{for(const e of document.querySelectorAll(${s(sel)})){
   if(!e.offsetWidth||e.disabled||${s(texto ?? '')}&&!e.textContent.includes(${s(texto ?? '')}))continue;
-  e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,q=document.elementFromPoint(x,y);
+  e.scrollIntoView({block:'center',inline:'nearest'});const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,q=document.elementFromPoint(x,y);
   if(q&&e.contains(q))return{x,y}}return null})()`;
 /* o que estava no caminho do clique */
 const porque = async sel => '\n' + await js(`(()=>{const E=[...document.querySelectorAll(${s(sel)})],d=document.querySelector('#dlg');return 'Tela: '+cur+', janela '+innerWidth+'x'+innerHeight+(d.open?', caixa aberta: '+d.innerText.slice(0,200):'')+E.slice(0,3).map(e=>{const r=e.getBoundingClientRect(),q=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return '\\n'+e.outerHTML.slice(0,150)+' em '+[r.x,r.y,r.width,r.height].map(Math.round)+(e.disabled?', desligado':'')+', por cima: '+(q?.outerHTML.slice(0,150)??'nada')}).join('')})()`);
@@ -129,7 +129,7 @@ after(() => {
 
 afterEach(async t => {
   if (ws) {
-    const { data } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 60 });
+    const { data } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 40 });
     // o endereço dos artefatos nem sempre abre: a tela da falha vai também no registro
     if (!t.passed) console.log('TELA ' + t.name + ' ' + data);
     writeFileSync(join('telas', t.name.replace(/[^\p{L}\d]+/gu, '-') + '.jpg'), Buffer.from(data, 'base64'));
@@ -203,7 +203,7 @@ test('GitHub pede login e não finge que entrou', async () => {
 
 test('troca o idioma em todas as telas e volta', async () => {
   const troca = async v => {
-    await js(`(()=>{const e=document.querySelector('#idi');e.value=${s(v)};e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await js(`(()=>{const e=document.querySelector('#idi');e.value=${s(v)};for(const q of['input','change'])e.dispatchEvent(new Event(q,{bubbles:true}))})()`);
   };
   await menu('ajustes');
   await troca('en');
