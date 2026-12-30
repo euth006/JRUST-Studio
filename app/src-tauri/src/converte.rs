@@ -32,7 +32,7 @@ impl Saida {
 
 /// Limites do Horizon para o conteúdo de um mod.
 pub(crate) const MAX_ARQ: u64 = 16 << 20;
-const MAX_TUDO: usize = 512 << 20;
+pub(crate) const MAX_TUDO: usize = 512 << 20;
 /// Primeira versão do jogo com os formatos de dados que o Horizon lê hoje.
 const DADOS_DE: (u32, u32) = (26, 3);
 const JAVA: &str = "Depende de código Java";

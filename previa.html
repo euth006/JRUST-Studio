@@ -1638,7 +1638,7 @@ const reposReal=q=>{if(GR.lendo)return'<p role="status">Lendo os seus repositór
  q=q.toLowerCase();return(GR.repos.filter(r=>(r.nome+' '+r.sobre+' '+r.lingua).toLowerCase().includes(q)).map(r=>`<div class="ghr"><div><b>${esc(r.nome)}</b>${r.sobre?`<span>${esc(r.sobre)}</span>`:''}<small>${r.privado?'Privado':'Público'}${r.lingua?', '+esc(r.lingua):''}${quandoR(r.quando)}</small></div><button class="btn" data-ghabre="repo" data-repo="${esc(r.nome)}" aria-label="Ver ${esc(r.nome)} no GitHub">Ver no GitHub</button></div>`).join('')||'<p>Nenhum repositório com este nome.</p>')+(GR.cortou?'<p class="dica">A lista é grande e foi cortada. Escolha menos projetos no GitHub para ver todos.</p>':'')};
 
 /* ---------- projetos: um lugar só para abrir, criar e gerenciar; o menu segue o projeto aberto ---------- */
-const TIPN={jar:'.jar',hmod:'.hmod',hnmod:'.hnmod',zip:'.zip',fonte:'Código-fonte',exemplo:'Exemplo'},tipN=t=>TIPN[t]||'.'+t;
+const TIPN={jar:'.jar',hmod:'.hmod',hnmod:'.hnmod',zip:'.zip',fonte:'Código-fonte',exemplo:'Exemplo'},tipN=t=>TIPN[t]||ev('.'+t);
 let exAt=!GHI,ordP='quando',ordD=-1,filP='',filT='',selP='';const semEx=()=>le('jrust-sem-ex',0);
 const SEX=['projeto','programar','criar','recursos','animacoes','mapa','converter'],SOX=['projeto','programar','recursos'],FIL=[['tudo','Arquivos','folder'],['cod','Código','code'],['img','Texturas','img'],['mod','Modelos','cube'],['som','Sons','run'],['dad','Dados','letra']];
 /* telas do exemplo levam ao equivalente quando há um projeto de verdade aberto */
