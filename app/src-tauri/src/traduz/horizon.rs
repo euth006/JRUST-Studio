@@ -4,7 +4,7 @@
 
 use crate::apoio::Texto;
 use crate::jogo::{self, Id, Motor, Traco};
-use mod_api::{ClientHost, CursorShape, DrawContext, Flow, Identifier, InstanceDirectory, KeyRegistration, LoadedMods, ModToast, Registrar, RegistrationContext, ScreenView, SoundPlay, Text};
+use mod_api::{ClientHost, CursorShape, DrawContext, Flow, Identifier, InstanceDirectory, KeyRegistration, LoadedMods, ModToast, Narration, Registrar, RegistrationContext, ScreenView, SoundPlay, Text};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -187,6 +187,10 @@ pub fn tique(host: &mut dyn ClientHost) {
     texturas(host);
     for (t, m) in jogo::avisos() {
         let _ = host.add_toast(ModToast::new(Text::literal(t)).description(Text::literal(m)));
+    }
+    // com o narrador desligado, o jogo recusa e nada é dito
+    for t in jogo::falas() {
+        let _ = host.narrate(&Text::literal(t), Narration::Now);
     }
     if jogo::troca_pedida() && !troca(host) {
         eprintln!("[{}] o jogo não deixou a tela do mod abrir depois de {ESPERA} tentativas; está aberta: {:?}", crate::ID, host.current_screen().map(|s| s.id));

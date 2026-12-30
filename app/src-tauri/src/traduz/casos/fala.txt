@@ -1,0 +1,12 @@
+0: Tela. aviso. narrator.screen.usage
+800: 
+2001: gui.narrate.button[A]. narrator.position.screen[1, 3]. dica. narration.button.usage.hovered
+3200: 
+3201: narration.component_list.usage. narration.button.usage.focused
+4200: 
+4201: gui.narrate.editBox[campo, ]. narrator.position.screen[2, 3]
+5200: 
+5201: gui.narrate.button[x]. narrator.position.screen[3, 3]. narrator.position.list[1, 2]. narrator.position.object_list[1, 2]. narration.button.usage.focused
+6200: 
+6201: gui.narrate.button[y]. narrator.position.object_list[2, 2]. do mod
+9000: 

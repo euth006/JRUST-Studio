@@ -940,6 +940,14 @@ fn destaque_e_texturas_da_26_4_1() {
     assert_eq!(["m.Quadro", "m.TelaMae", "m.BotaoMae"].map(|n| estado(&c, n)), ["toda"; 3], "{c:#?}");
 }
 #[test]
+fn narrador_le_a_tela_como_no_minecraft() {
+    let (s, c) = roda("fala", &[("m.Fala", include_str!("casos/Fala.java"))], include_str!("casos/fala.rs"));
+    // feito à mão, lendo Screen, ScreenNarrationCollector, AbstractWidget e ContainerObjectSelectionList da 26.4.1
+    assert_eq!(s, include_str!("casos/fala.txt").replace('\r', ""), "{:#?}", motivos(&c));
+    assert_eq!(["m.Fala", "m.Fala$Botao", "m.Fala$Linha"].map(|n| estado(&c, n)), ["toda"; 3], "{c:#?}");
+    assert!(!format!("{c:?}").contains("ainda não chama"), "{c:#?}");
+}
+#[test]
 fn campos_cliques_e_trabalhos_como_no_minecraft() {
     let (s, _) = roda("campos", &[("m.Meu", MOD), ("m.Botao", BOTAO), ("m.Cor", COR), ("m.Fundo", FUNDO), ("m.Lista", LISTA)], include_str!("casos/campos.rs"));
     // conferido lendo MouseHandler e EditBox da 26.4.1; a ordem dos trabalhos, no Java 21

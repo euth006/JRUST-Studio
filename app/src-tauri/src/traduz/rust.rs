@@ -2017,9 +2017,11 @@ const TROCAS: &[(&str, &[Troca])] = &[
         ("extractContent", "conteudo", &[PINCEL, I32, I32, Bool, F32], Nada),
         ("mouseClicked", "clica", &[CLIQUE, Bool], Bool),
         ("children", "filhos", &[], PECAS),
+        ("narratables", "faladas", &[], PECAS),
     ]),
     ("Tela", &[
         ("init", "init", &[], Nada),
+        ("getNarrationMessage", "falado", &[], L("Componente", vec![])),
         ("extractRenderState", "desenha", &[PINCEL, I32, I32, F32], Nada),
         ("extractBackground", "fundo", &[PINCEL, I32, I32, F32], Nada),
         ("mouseScrolled", "rola", &[F64, F64, F64, F64], Bool),
@@ -2030,6 +2032,7 @@ const TROCAS: &[(&str, &[Troca])] = &[
     ]),
     ("Peca", &[
         ("onPress", "aperta", &[L("Modos", vec![])], Nada),
+        ("updateWidgetNarration", "fala", &[L("Narracao", vec![])], Nada),
         ("extractContents", "conteudo", &[PINCEL, I32, I32, F32], Nada),
     ]),
 ];
@@ -3794,7 +3797,7 @@ impl<'a> Gera<'a> {
             ("isHovered", []) => v(format!("valor_de(&{b}.isHovered)"), Bool),
             ("isHoveredOrFocused", []) => v(format!("(valor_de(&{b}.isHovered) || valor_de(&{b}.focused))"), Bool),
             ("isHighlighted", []) => v(format!("{b}.destacada()"), Bool),
-            ("defaultButtonNarrationText", [_]) => v("()", Nada),
+            ("defaultButtonNarrationText", [o]) => v(format!("{b}.fala_de_botao(&{})", self.como(o, &L("Narracao", vec![]))?), Nada),
             _ => return Err(format!("usa AbstractWidget.{n}, do Minecraft")),
         })
     }
@@ -3819,6 +3822,17 @@ impl<'a> Gera<'a> {
             ("Peca", _, _) => return self.peca(&format!("{c}.base()"), n, args),
             ("Campo", _, _) => return self.escreve(c, n, args),
             ("Clique", "x" | "y", []) => v(format!("{c}.{n}"), F64),
+            ("Narracao", "add", [E::Campo(tipo, k), a]) if self.nome_tipo(tipo).is_some_and(|t| self.p.fqn_lib(self.i, &t) == "net.minecraft.client.gui.narration.NarratedElementType") => {
+                let k = ["TITLE", "POSITION", "HINT", "USAGE"].iter().position(|x| x == k).ok_or_else(|| format!("não achei {k}"))?;
+                let a = self.expr(a, None)?;
+                let a = self.cheio(a);
+                let a = match a.t {
+                    Str => self.dono(a),
+                    L("Componente", _) => format!("{}.puro()", a.c),
+                    _ => return Err("narra algo que não é texto".into()),
+                };
+                v(format!("{{ let dito = {a}; {c}.poe({k}, dito) }}"), Nada)
+            }
             ("Clique", "button", []) if self.p.atual => v(format!("{c}.numero()"), I32),
             ("Clique", "modifiers", []) if self.p.atual => v(format!("{c}.teclas()"), I32),
             ("Clique", "button" | "modifiers", []) => v(format!("{c}.{}", if n == "button" { "botao" } else { "modos" }), I32),
@@ -4521,7 +4535,7 @@ impl<'a> Gera<'a> {
         let s = if x.lit { c.clone() } else { format!("&{c}") };
         let nao = |g: &Self| format!("usa {}.{n}", g.p.nome(t));
         if let L(j, _) = t {
-            if ["Jogo", "Gui", "Hud", "Fonte", "Pincel", "Tela", "Peca", "Componente", "Frase", "Id", "Atalho", "Eventos", "EvTela", "EvTique", "EvTeclas", "Fila", "Campo", "Clique", "Avisos", "Texturas", "Pose"].contains(j) {
+            if ["Jogo", "Gui", "Hud", "Fonte", "Pincel", "Tela", "Peca", "Componente", "Frase", "Id", "Atalho", "Eventos", "EvTela", "EvTique", "EvTeclas", "Fila", "Campo", "Clique", "Avisos", "Texturas", "Pose", "Narracao"].contains(j) {
                 return self.do_jogo(&x, j, n, args);
             }
         }
