@@ -34,8 +34,9 @@ const ate = async (oque, expression, s = 60) => {
   throw new Error('Não aconteceu: ' + oque);
 };
 const tela = async nome => {
-  const { result } = await cdp('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join('telas', nome + '.png'), Buffer.from(result.data, 'base64'));
+  const { result } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 60 });
+  writeFileSync(join('telas', nome + '.jpg'), Buffer.from(result.data, 'base64'));
+  console.log('TELA ' + nome + ' ' + result.data);
 };
 await cdp('Runtime.enable');
 await ate('a interface carregou', `typeof GHI == 'function' && typeof V == 'object'`);

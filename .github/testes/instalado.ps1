@@ -11,6 +11,15 @@ function Espera($oque, $segundos, $teste) {
 # o WebView2 antigo precisa sair também: um processo aberto ignora os argumentos do próximo
 function Fecha { Get-Process jrust-studio, msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 3 }
 
+function Foto($nome) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+  $i.Save("$PWD\telas\$nome.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+  "TELA $nome " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\telas\$nome.jpg"))
+}
+
 gh release download --repo $env:GITHUB_REPOSITORY --pattern '*_x64-setup.exe' --dir $env:RUNNER_TEMP/antes
 if ($LASTEXITCODE) { throw 'Não baixei a versão publicada' }
 Start-Process (Get-Item $env:RUNNER_TEMP/antes/*.exe) -ArgumentList '/S' -Wait
@@ -29,18 +38,22 @@ Fecha
 $pasta = (Get-ItemProperty $chave).InstallLocation.Trim('"')
 $env:JRUST_RAIZ = "$env:RUNNER_TEMP\JRUST teste"
 $env:WEBVIEW2_USER_DATA_FOLDER = "$env:RUNNER_TEMP\webview"
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+
+# o programa que vai ser publicado: abre a janela?
+Start-Process "$pasta\jrust-studio.exe"
+Espera 'a janela abrir' 60 { (Get-Process jrust-studio -ErrorAction SilentlyContinue).MainWindowTitle -eq 'JRUST Studio' } | Out-Null
+Start-Sleep 8
+Foto 'aberto'
+if (-not (Get-Process jrust-studio -ErrorAction SilentlyContinue)) { throw 'O app fechou sozinho' }
+Fecha
+'O app instalado abre'
+
+# a mesma instalação, com a cópia que deixa o teste usar a tela
+Copy-Item app/teste/jrust-studio.exe "$pasta\jrust-studio.exe" -Force
 Start-Process "$pasta\jrust-studio.exe"
 node .github/testes/instalado.mjs
 $falhou = $LASTEXITCODE
-if ($falhou) {
-  Get-CimInstance Win32_Process -Filter "Name='jrust-studio.exe' or Name='msedgewebview2.exe'" | Select-Object Name, CommandLine | Format-List | Out-String -Width 600
-  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-  $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-  [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
-  $i.Save("$PWD/telas/area-de-trabalho.png")
-}
+if ($falhou) { Foto 'falha-area-de-trabalho' }
 Fecha
 if ($falhou) { exit 1 }
 

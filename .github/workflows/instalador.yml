@@ -61,6 +61,26 @@ jobs:
           Get-FileHash pronto/*.exe | Format-List
           "versao=$v" >> $env:GITHUB_OUTPUT
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instalador
+          path: app/pronto/*.exe
+          if-no-files-found: error
+
+      # A tela só pode ser testada de fora com a porta de depuração, que o app publicado não abre.
+      # Este programa é igual, só com a porta, e nunca vai para o instalador.
+      - name: Montar a cópia de teste
+        shell: pwsh
+        working-directory: app
+        run: |
+          $c = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $c.app.windows[0] | Add-Member additionalBrowserArgs '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 --remote-allow-origins=*'
+          @{ app = @{ windows = $c.app.windows } } | ConvertTo-Json -Depth 9 | Set-Content $env:RUNNER_TEMP/teste.json
+          npx tauri build --no-bundle --config $env:RUNNER_TEMP/teste.json
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory teste | Out-Null
+          Copy-Item src-tauri/target/release/jrust-studio.exe teste/
+
       - name: Atualizar a versão publicada e testar o app instalado
         shell: pwsh
         timeout-minutes: 15
@@ -68,12 +88,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ steps.montar.outputs.versao }}
         run: ./.github/testes/instalado.ps1
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: instalador
-          path: app/pronto/*.exe
-          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         if: always()
