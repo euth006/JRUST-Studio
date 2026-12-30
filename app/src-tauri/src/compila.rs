@@ -514,6 +514,10 @@ mod testes {
     }
 
     fn espera(o: &Obras, id: &str) -> (Value, Vec<String>) {
+        espera_ate(o, id, 240)
+    }
+
+    fn espera_ate(o: &Obras, id: &str, segundos: u64) -> (Value, Vec<String>) {
         let (mut de, mut l, ini) = (0, vec![], Instant::now());
         loop {
             let v = ve(o, id, de).unwrap();
@@ -522,7 +526,7 @@ mod testes {
             if v["aberto"] == false {
                 return (v, l);
             }
-            assert!(ini.elapsed() < Duration::from_secs(240), "{l:?}");
+            assert!(ini.elapsed() < Duration::from_secs(segundos), "{l:?}");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -581,6 +585,27 @@ mod testes {
         if acha("gradle").is_some() && do_java("javac").is_some() {
             com_gradle("wrapper", true);
         }
+    }
+
+    /// Baixa o Minecraft e o loader. Recebe em JRUST_NOVO o que .github/testes/novo.mjs tirou do formulário.
+    #[test]
+    #[ignore]
+    fn projeto_novo_compila_de_verdade() {
+        let v: Value = serde_json::from_slice(&fs::read(std::env::var("JRUST_NOVO").unwrap()).unwrap()).unwrap();
+        let b = base("novo");
+        let r = Raiz(b.clone());
+        let pedido = serde_json::from_value(v["modelo"].clone()).unwrap();
+        let arquivos = serde_json::from_value(v["arquivos"].clone()).unwrap();
+        let n = crate::projeto::novo_com_scripts(&r, "meu mod", &arquivos, Some(crate::modelo::scripts(&pedido, crate::modelo::busca))).unwrap();
+        assert!(n["aviso"].is_null(), "{}", n["aviso"]);
+        println!("{}", fs::read_to_string(b.join("Projetos/meu mod/gradle.properties")).unwrap());
+        let o = Obras::default();
+        abre(&r, &o, "meu mod").unwrap();
+        let (v, l) = espera_ate(&o, "meu mod", 2400);
+        println!("{}", l.join("\n"));
+        assert_eq!((v["codigo"].as_i64(), v["pacotes"][0].as_str()), (Some(0), Some("build/libs/projeto_de_teste-1.0.0.jar")), "{v:#}");
+        assert!(tem_dentro(&b.join("Projetos/meu mod/build/libs/projeto_de_teste-1.0.0.jar"), &MARCAS));
+        let _ = fs::remove_dir_all(b);
     }
 
     fn com_gradle(n: &str, wrapper: bool) {

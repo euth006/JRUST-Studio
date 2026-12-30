@@ -5,6 +5,7 @@ mod compila;
 mod converte;
 mod github;
 mod jogo;
+mod modelo;
 mod plugin;
 mod projeto;
 mod salvar;

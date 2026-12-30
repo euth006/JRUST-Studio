@@ -15,6 +15,7 @@ A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases
 - Ler classes Java compiladas como Java, estrutura ou bytecode.
 - Editar código com cores, pintar texturas e gerar um pacote novo.
 - Ver modelos 3D e animações sem abrir o jogo.
+- Criar um projeto novo de Fabric, NeoForge ou Forge que já compila, com os scripts do Gradle e a versão mais nova do loader. No Horizon, cria um mod de conteúdo.
 - Compilar o código-fonte de um mod com o Gradle ou o Cargo do próprio projeto, sem terminal. O progresso aparece na tela, e cada erro abre o arquivo na linha certa.
 - Converter para Rust a parte do código Java que não depende do jogo, com regras fixas e sem IA. Só conta como convertido o que compila, e um relatório mostra o que ficou por fazer. Precisa do Java 17 e do Rust 1.89, ou mais novos.
 - Gerar um `.hmod` com texturas, modelos, idiomas e blocos e itens simples de um mod Java, sem o código.
@@ -52,10 +53,11 @@ npm run instalador   # gera o instalador
 
 O código do JRUST Studio usa a [licença MIT](LICENSE): você pode usar, mudar e distribuir, desde que mantenha o aviso de autoria.
 
-Ela não cobre o que é de outras pessoas: o Vineflower, com licença própria, e as três cenas de fundo citadas abaixo. Os componentes usados na compilação também seguem as próprias licenças.
+Ela não cobre o que é de outras pessoas: o Vineflower e o Gradle Wrapper, com licença própria, e as três cenas de fundo citadas abaixo. Os componentes usados na compilação também seguem as próprias licenças.
 
 ## Créditos
 
+- Projetos novos levam o [Gradle Wrapper](https://docs.gradle.org/current/userguide/gradle_wrapper.html), com licença Apache 2.0. Os scripts seguem os modelos oficiais do [Fabric](https://github.com/FabricMC/fabric-example-mod) (CC0), do [NeoForge](https://github.com/NeoForgeMDKs) (MIT) e do [Forge](https://github.com/MinecraftForge/MinecraftForge).
 - [Vineflower](https://github.com/Vineflower/vineflower) reconstrói o código Java, com licença Apache 2.0.
 - As três cenas de fundo (Estrada ao entardecer, Lago da manhã e Costa verde) vêm de artes de terceiros usadas como referência. Se você é o autor, abra uma issue para receber o crédito ou pedir a remoção.
 
