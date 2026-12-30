@@ -7,6 +7,8 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 
 **[Baixar o instalador / Download the installer](https://github.com/euth006/JRUST-Studio/releases/latest)**
 
+A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases](https://github.com/euth006/JRUST-Studio/releases), marcada como *Pre-release*.
+
 ## O que já funciona
 
 - Abrir `.jar`, `.hmod`, pastas de código-fonte e scripts soltos, também arrastando do Explorer. O arquivo original nunca é alterado.

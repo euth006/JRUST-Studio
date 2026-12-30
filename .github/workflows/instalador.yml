@@ -112,5 +112,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ needs.montar.outputs.versao }}
         run: |
+          PREVIA=; case "$VERSAO" in *-*) PREVIA=--prerelease;; esac
           gh run download "$GITHUB_RUN_ID" -n instalador -D pronto
-          gh release create "v$VERSAO" pronto/*.exe --draft --target "$GITHUB_SHA" --title "JRUST Studio $VERSAO" --notes-file "docs/versoes/$VERSAO.md"
+          gh release create "v$VERSAO" pronto/*.exe --draft $PREVIA --target "$GITHUB_SHA" --title "JRUST Studio $VERSAO" --notes-file "docs/versoes/$VERSAO.md"
