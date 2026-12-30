@@ -1460,7 +1460,7 @@ fn confere_rust(cargo: &Path, pasta: &Path) -> R<Vec<(String, usize, String)>> {
 /// A versão mais nova do Horizon, e do Minecraft que ela roda.
 fn alvo() -> converte::Alvo {
     let u = "https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json";
-    let v = crate::github::agente(15).get(u).call().ok().filter(|r| r.status().as_u16() == 200).and_then(|mut r| r.body_mut().read_json::<Value>().ok());
+    let v = ureq::http::Request::get(u).body(()).ok().and_then(|p| crate::github::manda(15, p).ok()).filter(|r| r.status().as_u16() == 200).and_then(|mut r| r.body_mut().read_json::<Value>().ok());
     v.and_then(|v| converte::Alvo::le(&v)).unwrap_or_else(converte::Alvo::de_reserva)
 }
 
