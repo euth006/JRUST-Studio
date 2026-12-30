@@ -426,7 +426,7 @@ impl P {
         }
         let mut nome = self.nome()?;
         let mut args = self.args_tipo()?;
-        while self.eh_op(0, ".") && (matches!(self.ve_em(1), T::Id(_)) || self.eh_op(1, "@")) {
+        while self.eh_op(0, ".") && !self.eh_id(1, "class") && (matches!(self.ve_em(1), T::Id(_)) || self.eh_op(1, "@")) {
             self.i += 1;
             // A.@Nullable B
             self.mods()?;

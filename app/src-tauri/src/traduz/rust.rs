@@ -76,7 +76,7 @@ pub struct Info {
     imports: Vec<String>,
     fora: Option<usize>,
     excecao: bool,
-    /// O que a classe estende do jogo: `Tela` ou `Peca`.
+    /// O que a classe estende do jogo: `Tela`, `Peca`, `Rolo` ou `Linha`.
     pub raiz: Option<&'static str>,
     /// Classes abstratas copiadas para dentro desta. O que elas têm de estático continua nelas.
     herda: Vec<usize>,
@@ -94,6 +94,8 @@ pub struct Projeto {
     pub barrados: HashMap<String, String>,
     /// O código usa algo do Minecraft, e precisa de `jogo.rs`.
     pub jogo: std::cell::Cell<bool>,
+    /// O código lê .jar, TOML, JSON ou PNG, e precisa de `pacotes.rs`.
+    pub pacotes: std::cell::Cell<bool>,
     /// O mod é para o Minecraft 26.3 ou mais novo.
     pub atual: bool,
     /// Campos `final` que só recebem valor depois de o objeto existir.
@@ -121,7 +123,19 @@ pub struct Pronta {
 
 const RESERVADAS: &[&str] = &["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield"];
 
+/// Métodos que `jogo.rs`, `apoio.rs` e o próprio Rust dão às classes convertidas. Um método do mod com
+/// o mesmo nome ganha outro, porque o Rust poderia chamar um no lugar do outro sem avisar.
+const DO_APOIO: &[&str] = &[
+    "aperta", "arrasta", "barra", "base", "clica", "conteiner", "conteudo", "dentro_dela", "desenha", "digita", "divisas", "esquerda_da_linha", "fecha", "filhos", "focou", "fundo", "fundo_da_lista", "largura_da_linha", "linha",
+    "mostra", "nativa", "ponteiro", "qualquer", "rola", "rolo", "sai_com_esc", "saiu", "solta", "tecla", "tique", "x_da_barra", "texto", "escrito", "cor", "clone", "eq", "ne", "hash", "cmp", "partial_cmp", "into", "try_into",
+    "borrow", "borrow_mut", "as_ref", "as_mut", "deref", "type_id", "downcast", "to_owned", "to_string",
+];
+
 pub fn cobra(n: &str) -> String {
+    let s = cobra_so(n);
+    if DO_APOIO.contains(&s.as_str()) { format!("{s}_") } else { s }
+}
+fn cobra_so(n: &str) -> String {
     let c: Vec<char> = n.chars().collect();
     let mut s = String::new();
     for (i, x) in c.iter().enumerate() {
@@ -142,8 +156,8 @@ pub fn cobra(n: &str) -> String {
 
 /// Nome de módulo. Alguns o projeto gerado já usa.
 fn modulo(n: &str) -> String {
-    let s = cobra(n);
-    if ["lib", "main", "apoio", "jogo", "horizon", "r#mod"].contains(&s.as_str()) { format!("{}_", s.trim_start_matches("r#")) } else { s }
+    let s = cobra_so(n);
+    if ["lib", "main", "apoio", "jogo", "pacotes", "horizon", "r#mod"].contains(&s.as_str()) { format!("{}_", s.trim_start_matches("r#")) } else { s }
 }
 /// Nome em Rust de uma variável: `fooBar` e `foo_bar` dariam o mesmo, e uma taparia a outra.
 fn nome_livre(n: &str, usado: impl Fn(&str) -> bool) -> String {
@@ -184,10 +198,10 @@ fn excecao(fqn: &str) -> bool {
     fqn == "java.lang.Throwable" || include_str!("apoio.rs").contains(&format!("(\"{fqn}\", \""))
 }
 
-/// Se `jogo.rs` já usa este nome.
+/// Se `jogo.rs` ou `pacotes.rs` já usa este nome.
 fn do_apoio_das_telas(n: &str) -> bool {
     let nome = |l: &str| l.split(|c: char| !c.is_alphanumeric() && c != '_').next() == Some(n);
-    super::JOGO.lines().any(|l| ["pub struct ", "pub enum ", "pub trait ", "pub type "].iter().any(|p| l.strip_prefix(p).is_some_and(nome)))
+    super::JOGO.lines().chain(super::PACOTES.lines()).any(|l| ["pub struct ", "pub enum ", "pub trait ", "pub type "].iter().any(|p| l.strip_prefix(p).is_some_and(nome)))
 }
 
 /// Uma classe interna guarda o objeto de fora num campo, que chega pelo construtor.
@@ -218,6 +232,8 @@ fn raiz_de(fqn: &str) -> Option<&'static str> {
     Some(match fqn {
         "net.minecraft.client.gui.screens.Screen" => "Tela",
         "net.minecraft.client.gui.components.AbstractButton" => "Peca",
+        "net.minecraft.client.gui.components.ContainerObjectSelectionList" => "Rolo",
+        "net.minecraft.client.gui.components.ContainerObjectSelectionList.Entry" => "Linha",
         _ => return None,
     })
 }
@@ -475,6 +491,15 @@ impl Projeto {
             }
             t.args.iter().map(|x| self.tipo(de, x)).collect()
         };
+        // o que sai de um arquivo TOML é um `Object`, e aqui um `Valor`
+        if t.args.is_empty() && self.cs[de].imports.iter().any(|x| x.starts_with("com.electronwill.nightconfig.")) {
+            let valor = L("Valor", vec![]);
+            match f.as_str() {
+                "java.lang.Object" => return Ok(valor),
+                "java.util.List" | "java.util.Collection" => return Ok(L("Lista", vec![valor])),
+                _ => {}
+            }
+        }
         Ok(match f.strip_prefix("java.").unwrap_or(&f) {
             "lang.void" | "lang.Void" => Nada,
             "lang.boolean" | "lang.Boolean" => Bool,
@@ -509,7 +534,16 @@ impl Projeto {
                 let r = a.remove(1);
                 Func(a, Box::new(r), "apply")
             }
+            "util.concurrent.CompletableFuture" => {
+                self.jogo.set(true);
+                L("Futuro", args(1)?)
+            }
+            _ if f == "org.slf4j.Logger" => L("Registro", vec![]),
             _ if excecao(&f) => Ex(f),
+            _ if do_pacote(&f).is_some() => {
+                self.pacotes.set(true);
+                L(do_pacote(&f).unwrap(), vec![])
+            }
             _ => match do_jogo(&f) {
                 Some(n) => {
                     self.jogo.set(true);
@@ -540,7 +574,12 @@ impl Projeto {
             L("Atalho", _) => "Rc<Atalho>".into(),
             L("Dica", _) => "Componente".into(),
             L("Categoria", _) => "Id".into(),
-            L("Hud" | "Fila", _) => "()".into(),
+            L("Hud" | "Fila" | "Registro" | "Hexa" | "Linha_" | "LeitorToml" | "Mods" | "Texturas" | "Avisos" | "IdAviso", _) => "()".into(),
+            L("Leitor" | "Versao", _) => "String".into(),
+            L("Arquivo", _) => "Caminho".into(),
+            L("Textura", _) => "Imagem".into(),
+            L("Pose", _) => "Pincel".into(),
+            L("Campo", _) => "Rc<Campo>".into(),
             L("Fluxo", a) => format!("Fluxo<'static, {}>", self.rs(&a[0])),
             L("Par", a) => format!("({}, {})", self.rs(&a[0]), self.rs(&a[1])),
             L(n, a) if a.is_empty() => n.to_string(),
@@ -619,7 +658,7 @@ impl Projeto {
                 self.campos(*i).iter().all(|c| self.campo_ty(*i, c).is_ok_and(|t| self.tem_texto_(&t, vistos)))
             }),
             Fun(_) | Func(..) | Nada | Vet(_) => false,
-            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Caminho" | "Montador") && a.iter().all(|x| self.tem_texto_(x, vistos)),
+            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Caminho" | "Montador" | "Valor" | "Versao") && a.iter().all(|x| self.tem_texto_(x, vistos)),
             Opt(x) => self.tem_texto_(x, vistos),
             _ => true,
         }
@@ -773,14 +812,27 @@ impl Projeto {
     /// Liga os métodos que o mod trocou aos que o jogo chama.
     fn ligacao(&self, i: usize, raiz: &str, ms: &[Saida], avisos: &mut Vec<String>) -> String {
         let n = &self.cs[i].rust;
-        let mut o = format!("impl {raiz}V for {n} {{\n    fn base(&self) -> &{raiz}Base {{\n        &self.mae_\n    }}\n");
+        let base = match raiz {
+            "Rolo" => "rolo",
+            "Linha" => "linha",
+            _ => "base",
+        };
+        let mut o = format!("impl {raiz}V for {n} {{\n    fn {base}(&self) -> &{raiz}Base {{\n        &self.mae_\n    }}\n");
+        if raiz == "Tela" {
+            o += "    fn qualquer(self: Rc<Self>) -> Rc<dyn std::any::Any> {\n        self\n    }\n";
+        }
+        if raiz == "Rolo" && ["extractListBackground", "extractListSeparators", "extractScrollbar"].iter().any(|m| !self.cs[i].c.metodos.iter().any(|x| x.nome == *m)) {
+            avisos.push("a lista usa o fundo ou a barra do Minecraft, que aqui têm um desenho mais simples".into());
+        }
         let lista = TROCAS.iter().find(|x| x.0 == raiz).map_or(&[][..], |x| x.1);
         for (m, me) in self.cs[i].c.metodos.iter().enumerate().filter(|x| !x.1.estatico) {
-            if SEM_CHAMADA.contains(&me.nome.as_str()) {
-                avisos.push(format!("{}: o código foi lido, mas o jogo ainda não chama esse método no Horizon", me.nome));
+            let Some((_, r, ps, volta)) = lista.iter().find(|x| x.0 == me.nome && x.2.len() == me.params.len()) else {
+                if SEM_CHAMADA.contains(&me.nome.as_str()) {
+                    avisos.push(format!("{}: o código foi lido, mas o jogo ainda não chama esse método no Horizon", me.nome));
+                }
                 continue;
-            }
-            let Some((_, r, ps, volta)) = lista.iter().find(|x| x.0 == me.nome && x.2.len() == me.params.len()) else { continue };
+            };
+            let volta = &if *volta == PECAS { L("Lista", vec![L("Peca", vec![])]) } else { volta.clone() };
             if self.params(i, m).ok().as_deref() != Some(*ps) || self.volta(i, m).ok().as_ref() != Some(volta) || !ms.iter().any(|s| s.chave == format!("{i}#{m}")) {
                 avisos.push(format!("{}: o jogo não consegue chamar esta versão do método", me.nome));
                 continue;
@@ -974,11 +1026,30 @@ fn do_jogo(fqn: &str) -> Option<&'static str> {
         "network.chat.Component" | "network.chat.MutableComponent" => "Componente",
         "resources.Identifier" => "Id",
         "util.FormattedCharSequence" => "Frase",
+        "client.gui.components.EditBox" => "Campo",
+        "client.gui.components.events.GuiEventListener" | "client.gui.narration.NarratableEntry" => "Peca",
+        "client.gui.components.toasts.SystemToast.SystemToastId" => "IdAviso",
+        "client.input.MouseButtonEvent" => "Clique",
         "bus.api.IEventBus" => "Eventos",
         "neoforge.client.event.ScreenEvent.Init.Post" => "EvTela",
         "neoforge.client.event.ClientTickEvent.Post" => "EvTique",
         "neoforge.client.event.RegisterKeyMappingsEvent" => "EvTeclas",
         _ => return None,
+    })
+}
+/// Nome em `pacotes.rs` de um tipo das bibliotecas que vêm com o Java e com o Minecraft.
+fn do_pacote(fqn: &str) -> Option<&'static str> {
+    Some(match fqn {
+        "java.util.zip.ZipFile" => "Zip",
+        "java.util.zip.ZipEntry" => "ZipItem",
+        "java.util.zip.ZipInputStream" => "ZipFluxo",
+        "java.util.jar.Manifest" | "java.util.jar.Attributes" => "Manifesto",
+        "com.google.gson.Gson" | "com.google.gson.GsonBuilder" => "Gson",
+        "com.mojang.blaze3d.platform.NativeImage" => "Imagem",
+        _ => match fqn.strip_prefix("com.electronwill.nightconfig.")? {
+            "core.Config" | "core.UnmodifiableConfig" | "core.CommentedConfig" | "core.UnmodifiableCommentedConfig" => "Config",
+            _ => return None,
+        },
     })
 }
 /// Tela do próprio jogo, pelo nome que o Horizon dá a ela.
@@ -992,7 +1063,23 @@ fn tela_nativa(fqn: &str) -> Option<&'static str> {
 /// Os métodos que o jogo chama: nome no Java, nome em `jogo.rs`, parâmetros e volta.
 type Troca = (&'static str, &'static str, &'static [Ty], Ty);
 const PINCEL: Ty = L("Pincel", vec![]);
+const CLIQUE: Ty = L("Clique", vec![]);
+/// `List<GuiEventListener>`: uma constante do Rust não guarda o tipo inteiro.
+const PECAS: Ty = L("Pecas", vec![]);
 const TROCAS: &[(&str, &[Troca])] = &[
+    ("Rolo", &[
+        ("getRowWidth", "largura_da_linha", &[], I32),
+        ("getRowLeft", "esquerda_da_linha", &[], I32),
+        ("scrollBarX", "x_da_barra", &[], I32),
+        ("extractListBackground", "fundo_da_lista", &[PINCEL], Nada),
+        ("extractListSeparators", "divisas", &[PINCEL], Nada),
+        ("extractScrollbar", "barra", &[PINCEL, I32, I32], Nada),
+    ]),
+    ("Linha", &[
+        ("extractContent", "conteudo", &[PINCEL, I32, I32, Bool, F32], Nada),
+        ("mouseClicked", "clica", &[CLIQUE, Bool], Bool),
+        ("children", "filhos", &[], PECAS),
+    ]),
     ("Tela", &[
         ("init", "init", &[], Nada),
         ("extractRenderState", "desenha", &[PINCEL, I32, I32, F32], Nada),
@@ -1009,7 +1096,7 @@ const TROCAS: &[(&str, &[Troca])] = &[
     ]),
 ];
 /// Métodos do Minecraft que o mod pode trocar e que ninguém chama do lado de cá.
-const SEM_CHAMADA: &[&str] = &["getNarrationMessage", "updateWidgetNarration", "isPauseScreen", "mouseClicked", "mouseReleased", "mouseDragged", "mouseMoved", "keyPressed", "keyReleased", "charTyped", "repositionElements", "added", "resize", "extractWidgetRenderState", "extractTooltip"];
+const SEM_CHAMADA: &[&str] = &["getNarrationMessage", "narratables", "updateWidgetNarration", "isPauseScreen", "mouseClicked", "mouseReleased", "mouseDragged", "mouseMoved", "keyPressed", "keyReleased", "charTyped", "repositionElements", "added", "resize", "extractWidgetRenderState", "extractTooltip"];
 /// Se o código só lê a coleção `n`: percorre ou chama um método de leitura, sem guardar nem passar adiante.
 fn so_lida(d: &str, n: &str) -> bool {
     let alvo = format!("Nome({n:?})");
@@ -1222,10 +1309,11 @@ impl<'a> Gera<'a> {
                 }
                 _ => Err("null onde o tradutor não esperava".into()),
             },
-            (Opt(a), Opt(b)) if matches!((&**a, &**b), (Cls(_), L(..))) => {
+            (Opt(a), Opt(b)) if matches!((&**a, &**b), (Cls(_) | L("Campo", _), L(..))) => {
                 let c = self.conv(v("x", (**a).clone()), b, None)?;
                 Ok(format!("{}.map(|x| {c})", self.dono(x)))
             }
+            (Opt(a), Opt(b)) if matches!((&**a, &**b), (Ex(_), Ex(_))) => Ok(self.dono(x)),
             (Opt(a), Opt(b)) => Err(format!("não sei passar {} para {}", self.p.nome(a), self.p.nome(b))),
             (_, Opt(b)) => Ok(format!("Some({})", self.conv(x, b, None)?)),
             (Opt(_), _) => {
@@ -1252,7 +1340,12 @@ impl<'a> Gera<'a> {
             (Ex(_), Ex(_)) => Ok(self.dono(x)),
             (L("Lista", a), L("Colecao", b)) if a == b => Ok(format!("Colecao::L({})", self.dono(x))),
             (L("Conjunto", a), L("Colecao", b)) if a == b => Ok(format!("Colecao::C({})", self.dono(x))),
-            (Cls(i), L(r, _)) if self.p.cs[*i].raiz == Some(*r) => Ok(format!("({} as {r})", self.dono(x))),
+            (L("Campo", _), L("Peca", _)) => Ok(format!("({} as Peca)", self.dono(x))),
+            (L("Lista", a), L("Colecao", b)) if matches!((&a[0], &b[0]), (Cls(_), L(..))) => {
+                let c = self.conv(v("x", a[0].clone()), &b[0], None)?;
+                Ok(format!("Colecao::L(Lista::fixa({}.itens().into_iter().map(|x| {c}).collect()))", x.c))
+            }
+            (Cls(i), L(r, _)) if self.p.cs[*i].raiz == Some(*r) || (*r == "Peca" && self.p.cs[*i].raiz == Some("Rolo")) => Ok(format!("({} as {r})", self.dono(x))),
             (a, b) => Err(format!("não sei passar {} para {}", self.p.nome(a), self.p.nome(b))),
         }
     }
@@ -1359,8 +1452,10 @@ impl<'a> Gera<'a> {
         let r = self.p.cs[i].raiz?;
         let c = format!("{alvo}.mae_.{n}");
         Some(match (r, n) {
+            ("Linha", _) => return None,
+            ("Rolo", "minecraft") => v("Jogo", L("Jogo", vec![])),
             (_, "width" | "height") => v(format!("valor_de(&{c})"), I32),
-            ("Peca", "active" | "visible") => v(format!("valor_de(&{c})"), Bool),
+            ("Peca" | "Rolo", "active" | "visible") => v(format!("valor_de(&{c})"), Bool),
             ("Tela", "title") => V { lugar: true, ..v(c, L("Componente", vec![])) },
             ("Tela", "font") => v("Fonte", L("Fonte", vec![])),
             ("Tela", "minecraft") => v("Jogo", L("Jogo", vec![])),
@@ -1496,6 +1591,8 @@ impl<'a> Gera<'a> {
                             };
                             v(format!("Componente::chave({k:?}, vec![])"), L("Componente", vec![]))
                         }
+                        ("FMLPaths", "GAMEDIR") => v("pasta_do_jogo()", L("PastaFml", vec![])),
+                        ("FMLPaths", "CONFIGDIR") => v("pasta_do_jogo().junta_caminho(&Caminho::de(\"config\").unwrap())", L("PastaFml", vec![])),
                         ("File", "separatorChar") => v("(std::path::MAIN_SEPARATOR as u16)", U16),
                         _ => return Err(format!("usa {t}.{n}{}", self.p.origem(self.i, &t))),
                     });
@@ -1593,6 +1690,22 @@ impl<'a> Gera<'a> {
                 if x.t == t || x.t.sem_opt() == &t {
                     return Ok(x);
                 }
+                if x.t.sem_opt() == &L("Valor", vec![]) {
+                    let m = match &t {
+                        Str => "como_texto",
+                        L("Config", _) => "como_config",
+                        L("Lista" | "Colecao", a) => match &a[0] {
+                            Str => "como_textos",
+                            L("Config", _) => "como_configs",
+                            L("Valor", _) => "como_lista",
+                            _ => return Err(format!("troca de tipo para {}", self.p.nome(&t))),
+                        },
+                        _ => return Err(format!("troca de tipo para {}", self.p.nome(&t))),
+                    };
+                    let f = if matches!(t, L("Colecao", _)) { format!("|x: Valor| x.{m}().map(Colecao::L)") } else { format!("|x: Valor| x.{m}()") };
+                    let c = self.conv(x, &L("Valor", vec![]).com_opt(), None)?;
+                    return Ok(v(self.falha(format!("{c}.map({f}).transpose()")), t.com_opt()));
+                }
                 if matches!((x.t.sem_opt(), &t), (Ex(_), Ex(_)) | (Cls(_), _) | (L(..), _)) {
                     return Err(format!("troca de tipo para {}", self.p.nome(&t)));
                 }
@@ -1620,6 +1733,31 @@ impl<'a> Gera<'a> {
                             return Ok(v(format!("{}.eh({f:?})", x.c), Bool));
                         }
                         let c = format!("{}.filter(|x| x.eh({f:?}))", self.conv(x, &Ex(String::new()).com_opt(), None)?);
+                        return self.achou(c, u, n);
+                    }
+                    (L("Valor", _), _) => {
+                        let u = self.p.tipo(self.i, t)?;
+                        let m = match &u {
+                            Str => "eh_texto",
+                            L("Config", _) => "eh_config",
+                            L("Lista" | "Colecao", a) if a[0] == L("Valor", vec![]) => "eh_lista",
+                            _ => return Err(format!("instanceof {}", t.nome)),
+                        };
+                        let c = self.conv(x, &L("Valor", vec![]).com_opt(), None)?;
+                        let u = if m == "eh_lista" { L("Lista", vec![L("Valor", vec![])]) } else { u };
+                        return self.achou(format!("{c}.and_then(|x| x.{m}())"), u, n);
+                    }
+                    (y, _) if y == tela => {
+                        let u = self.p.tipo(self.i, t)?;
+                        let Cls(i) = u else { return Err(format!("instanceof {}", t.nome)) };
+                        self.tem(i)?;
+                        // a filha é uma cópia, e não seria reconhecida como a mãe
+                        if self.p.cs[i].raiz != Some("Tela") || self.p.cs.iter().any(|c| c.herda.contains(&i)) {
+                            return Err(format!("instanceof {}", t.nome));
+                        }
+                        self.usa.insert(i);
+                        let c = self.conv(x, &tela.com_opt(), None)?;
+                        let c = format!("vira::<{}>({c})", self.p.cs[i].rust);
                         return self.achou(c, u, n);
                     }
                     _ => return Err(format!("instanceof {}", t.nome)),
@@ -2038,9 +2176,6 @@ impl<'a> Gera<'a> {
                         return self.do_mod(h, None, n, args);
                     }
                 }
-                if let Some(h) = self.p.cs[i].herda.iter().copied().find(|h| self.p.cs[*h].c.metodos.iter().any(|m| m.nome == n && m.estatico)) {
-                    return self.do_mod(h, None, n, args);
-                }
                 if i == self.i && self.p.cs[i].raiz.is_some() && !self.estatico {
                     let x = V { lugar: true, ..v(self.este()?, Cls(i)) };
                     return self.metodo_da_mae(i, x, n, args);
@@ -2103,10 +2238,26 @@ impl<'a> Gera<'a> {
     fn metodo_da_mae(&mut self, i: usize, x: V, n: &str, args: Args) -> R<V> {
         let r = self.p.cs[i].raiz.ok_or_else(|| format!("não achei o método {n}"))?;
         let b = format!("{}.mae_", x.c);
-        if r == "Peca" {
-            return self.peca(&b, n, args);
-        }
         let g = || L("Pincel", vec![]);
+        if let ("Peca" | "Rolo", "extractRenderState", [a, x_, y, p]) = (r, n, args) {
+            let c = [self.como(a, &g())?, self.como(x_, &I32)?, self.como(y, &I32)?, self.como(p, &F32)?].join(", ");
+            return Ok(v(self.falha(format!("({}.clone() as Peca).desenha({c})", x.c)), Nada));
+        }
+        match r {
+            "Peca" => return self.peca(&b, n, args),
+            "Rolo" => return self.rolo(i, &x.c, n, args),
+            "Linha" => {
+                return Ok(match (n, args) {
+                    ("getX" | "getY" | "getWidth" | "getHeight", []) => v(format!("valor_de(&{b}.{})", n[3..].to_lowercase()), I32),
+                    ("mouseClicked", [a, d]) => {
+                        let c = [self.como(a, &CLIQUE)?, self.como(d, &Bool)?].join(", ");
+                        v(self.falha(format!("clica_filhos(&{}, {c})", x.c)), Bool)
+                    }
+                    _ => return Err(format!("usa ContainerObjectSelectionList.Entry.{n}, do Minecraft")),
+                });
+            }
+            _ => {}
+        }
         Ok(match (n, args) {
             ("init" | "removed" | "tick", []) => v("()", Nada),
             ("addRenderableWidget", [a]) => {
@@ -2129,6 +2280,69 @@ impl<'a> Gera<'a> {
                 v(self.falha(format!("{b}.{}({c})", if n == "extractBackground" { "fundo" } else { "desenha" })), Nada)
             }
             _ => return Err(format!("usa Screen.{n}, do Minecraft")),
+        })
+    }
+    /// Métodos de `ContainerObjectSelectionList`; `x` é a lista do mod.
+    fn rolo(&mut self, i: usize, x: &str, n: &str, args: Args) -> R<V> {
+        let b = format!("{x}.mae_");
+        let eu = format!("({x}.clone() as Rolo)");
+        Ok(match (n, args) {
+            ("replaceEntries", [a]) => {
+                let (c, t) = self.itens(a)?;
+                let Cls(k) = t else { return Err("replaceEntries com linhas de outro tipo".into()) };
+                if self.p.cs[k].raiz != Some("Linha") {
+                    return Err("replaceEntries com linhas de outro tipo".into());
+                }
+                v(format!("{b}.troca_linhas({c}.into_iter().map(|x| x as Linha).collect())"), Nada)
+            }
+            ("clearEntries", []) => v(format!("{b}.troca_linhas(vec![])"), Nada),
+            ("refreshScrollAmount", []) => v(format!("{b}.rola_ate({b}.rolado())"), Nada),
+            ("scrollAmount", []) => v(format!("{b}.rolado()"), F64),
+            ("setScrollAmount", [a]) => v(format!("{b}.rola_ate({})", self.como(a, &F64)?), Nada),
+            ("scrollable", []) => v(format!("({b}.maximo() > 0)"), Bool),
+            ("maxScrollAmount", []) => v(format!("{b}.maximo()"), I32),
+            ("scrollBarY", []) => v(format!("{b}.y_da_barra()"), I32),
+            ("scrollerHeight", []) => v(format!("{b}.altura_da_barra()"), I32),
+            ("isOverScrollbar", [a, c]) => {
+                let c = [self.como(a, &F64)?, self.como(c, &F64)?].join(", ");
+                v(self.falha(format!("na_barra(&{eu}, {c})")), Bool)
+            }
+            ("getRowWidth" | "getRowLeft" | "scrollBarX", []) => {
+                let m = match n {
+                    "getRowWidth" => "largura_da_linha",
+                    "getRowLeft" => "esquerda_da_linha",
+                    _ => "x_da_barra",
+                };
+                // `super.x()` de um método que o mod trocou
+                if self.p.cs[i].c.metodos.iter().any(|m| m.nome == n) {
+                    return Err(format!("usa super.{n}, do Minecraft"));
+                }
+                v(self.falha(format!("{eu}.{m}()")), I32)
+            }
+            _ => return self.peca(&b, n, args),
+        })
+    }
+    /// Métodos de `EditBox`.
+    fn escreve(&mut self, c: &str, n: &str, args: Args) -> R<V> {
+        Ok(match (n, args) {
+            ("getValue", []) => v(format!("{c}.valor()"), Str),
+            ("setValue", [a]) => {
+                let a = self.txt(a)?;
+                v(self.falha(format!("{c}.troca({a})")), Nada)
+            }
+            ("setMaxLength", [a]) => {
+                let a = self.como(a, &I32)?;
+                v(self.falha(format!("{c}.limita({a})")), Nada)
+            }
+            ("setBordered", [a]) => v(format!("{c}.borda.set({})", self.como(a, &Bool)?), Nada),
+            ("setTextColor", [a]) => v(format!("{c}.cor.set({})", self.como(a, &I32)?), Nada),
+            ("setHint", [a]) => v(format!("{{ let novo = {}; *{c}.sugestao.borrow_mut() = Some(novo); }}", self.como(a, &L("Componente", vec![]))?), Nada),
+            ("setResponder", [f]) => {
+                let f = self.como(f, &Func(vec![Str], Box::new(Nada), "accept"))?;
+                v(format!("{{ let novo = {f}; *{c}.avisa.borrow_mut() = Some(novo); }}"), Nada)
+            }
+            ("setFocused", _) => return Err("usa EditBox.setFocused, do Minecraft".into()),
+            _ => return self.peca(&format!("{c}.base()"), n, args),
         })
     }
     /// Métodos de `AbstractWidget`; `b` é um `PecaBase`.
@@ -2168,7 +2382,31 @@ impl<'a> Gera<'a> {
         let l = |n| L(n, vec![]);
         let c = &x.c;
         Ok(match (t, n, args) {
+            ("Peca", "extractRenderState", [a, p, q, r]) => {
+                let a = [self.como(a, &l("Pincel"))?, self.como(p, &I32)?, self.como(q, &I32)?, self.como(r, &F32)?].join(", ");
+                v(self.falha(format!("{c}.clone().desenha({a})")), Nada)
+            }
             ("Peca", _, _) => return self.peca(&format!("{c}.base()"), n, args),
+            ("Campo", _, _) => return self.escreve(c, n, args),
+            ("Clique", "x" | "y", []) => v(format!("{c}.{n}"), F64),
+            ("Clique", "button" | "modifiers", []) => v(format!("{c}.{}", if n == "button" { "botao" } else { "modos" }), I32),
+            ("Gui", "toastManager", []) | ("Jogo", "getToastManager", []) => v("()", l("Avisos")),
+            ("Jogo", "getTextureManager", []) => v("()", l("Texturas")),
+            ("Texturas", "register", [a, b]) => v(format!("textura({}, {})", self.como(a, &l("Id"))?, self.como(b, &l("Textura"))?), Nada),
+            ("Pincel", "pose", []) => V { lugar: true, ..v(c.clone(), l("Pose")) },
+            ("Pose", "pushMatrix", []) => v(format!("{c}.guarda_pose()"), Nada),
+            ("Pose", "popMatrix", []) => v(self.falha(format!("{c}.volta_pose()")), Nada),
+            ("Pose", "translate" | "scale", [a, b]) => {
+                let (a, b) = (self.como(a, &F32)?, self.como(b, &F32)?);
+                v(format!("{c}.{}({a}, {b})", if n == "scale" { "aumenta" } else { "anda" }), Nada)
+            }
+            ("Pincel", "blit", [id, x0, y0, x1, y1, u0, u1, v0, v1]) => {
+                let id = self.como(id, &l("Id"))?;
+                let p = [x0, y0, x1, y1].into_iter().map(|e| self.como(e, &I32)).collect::<R<Vec<_>>>()?.join(", ");
+                let u = [u0, v0, u1, v1].into_iter().map(|e| self.como(e, &F32)).collect::<R<Vec<_>>>()?.join(", ");
+                v(format!("{c}.imagem({id}, [{p}], [{u}])"), Nada)
+            }
+            ("Componente", "withColor", [a]) => v(format!("Componente::Cor({}, Rc::new({}))", self.como(a, &I32)?, self.dono(x.clone())), l("Componente")),
             // na tela de pausa do Horizon, o menu sempre aparece
             ("Tela", "showsPauseMenu", []) => v(format!("{c}.nativa().is_some()"), Bool),
             ("Tela", "getTitle", []) => v(format!("{c}.base().title.clone()"), l("Componente")),
@@ -2327,6 +2565,7 @@ impl<'a> Gera<'a> {
                         self.utf8(r)?;
                         (format!("arquivos::le_linhas({c})"), L("Lista", vec![Str]))
                     }
+                    ("readString", [E::Campo(_, k)]) if k == "ISO_8859_1" => (format!("arquivos::le_bytes({c}).map(latin1)"), Str),
                     ("readString", r) => {
                         self.utf8(r)?;
                         (format!("arquivos::le_texto({c})"), Str)
@@ -2365,9 +2604,14 @@ impl<'a> Gera<'a> {
                 }
                 v(self.falha(format!("arquivos::abre({c}, {}, {}, {})", tem("CREATE"), tem("WRITE"), tem("TRUNCATE_EXISTING"))), L("Canal", vec![]))
             }
-            ("nio.file.Path", "of", [p]) | ("nio.file.Paths", "get", [p]) => {
+            ("nio.file.Path", "of", [p, resto @ ..]) | ("nio.file.Paths", "get", [p, resto @ ..]) => {
                 let p = self.txt(p)?;
-                v(self.falha(format!("Caminho::de({p})")), cam)
+                let mut c = self.falha(format!("Caminho::de({p})"));
+                for r in resto {
+                    let r = self.txt(r)?;
+                    c = self.falha(format!("{c}.junta({r})"));
+                }
+                v(c, cam)
             }
             ("util.List" | "util.Set", "copyOf", [c]) => {
                 let (c, x) = self.itens(c)?;
@@ -2376,7 +2620,10 @@ impl<'a> Gera<'a> {
             ("util.List" | "util.Set", "of", _) => {
                 let x = match (item(0), args.first()) {
                     (_, Some(a)) => {
-                        let t = self.expr(a, item(0).as_ref())?.t;
+                        let t = match item(0) {
+                            Some(t @ L("Peca" | "Tela", _)) => t,
+                            _ => self.expr(a, item(0).as_ref())?.t,
+                        };
                         if t == Nulo { return Err("null numa lista fixa".into()) } else { t.sem_opt().clone() }
                     }
                     (Some(t), None) => t,
@@ -2486,6 +2733,31 @@ impl<'a> Gera<'a> {
                     _ => return Err("Math.round de número inteiro".into()),
                 }
             }
+            ("lang.System", "getProperty", [E::Txt(k)]) if k == "java.home" => v("java_home()", Str),
+            ("com.mojang.logging.LogUtils", "getLogger", []) => v("()", L("Registro", vec![])),
+            ("org.slf4j.LoggerFactory", "getLogger", [E::Txt(_) | E::ClasseDe(_)]) => v("()", L("Registro", vec![])),
+            ("util.concurrent.CompletableFuture", "supplyAsync", [f, r @ ..]) if r.len() < 2 => {
+                self.p.jogo.set(true);
+                let t = self.anonima(f, &[], None, None)?.2;
+                let f = self.funcao(f, &Func(vec![], Box::new(t.clone()), "get"))?;
+                v(format!("Futuro::novo({})", f.c), L("Futuro", vec![t]))
+            }
+            ("com.mojang.blaze3d.platform.NativeImage", "read", [a]) => {
+                self.p.pacotes.set(true);
+                let a = self.como(a, &Vet(Box::new(I8)))?;
+                v(self.falha(format!("Imagem::le(&u8s(&{a}))")), L("Imagem", vec![]))
+            }
+            ("net.neoforged.fml.ModList", "get", []) => v("()", L("Mods", vec![])),
+            // os mods do Horizon não têm tela de configuração que outro mod possa abrir
+            ("net.neoforged.neoforge.client.gui.IConfigScreenFactory", "getForMod", [a]) => {
+                let a = self.como(a, &L("Carregado", vec![]))?;
+                v(format!("{{ let _ = {a}; None::<Fabrica> }}"), L("Option", vec![L("Fabrica", vec![])]))
+            }
+            ("net.minecraft.client.gui.components.toasts.SystemToast", "add", [a, i, t, m]) => {
+                let c = L("Componente", vec![]);
+                let (_, _) = (self.como(a, &L("Avisos", vec![]))?, self.como(i, &L("IdAviso", vec![]))?);
+                v(format!("aviso(&{}, &{})", self.como(t, &c)?, self.como(m, &c.com_opt())?), Nada)
+            }
             ("net.minecraft.client.Minecraft", "getInstance", []) => v("Jogo", L("Jogo", vec![])),
             ("net.minecraft.client.gui.components.Tooltip", "create", [a]) => v(self.como(a, &L("Componente", vec![]))?, L("Dica", vec![])),
             ("net.minecraft.resources.Identifier", "fromNamespaceAndPath", [a, b]) => {
@@ -2541,7 +2813,7 @@ impl<'a> Gera<'a> {
                 let a = self.como(a, &I64)?;
                 v(self.falha(format!("dorme({a})")), Nada)
             }
-            ("lang.Thread", "currentThread", []) => v("()", L("Linha", vec![])),
+            ("lang.Thread", "currentThread", []) => v("()", L("Linha_", vec![])),
             ("lang.System", "currentTimeMillis", []) => v("(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))", I64),
             _ => return Err(format!("usa {t}.{n}{}", self.p.origem(self.i, t))),
         })
@@ -2560,11 +2832,92 @@ impl<'a> Gera<'a> {
         let s = if x.lit { c.clone() } else { format!("&{c}") };
         let nao = |g: &Self| format!("usa {}.{n}", g.p.nome(t));
         if let L(j, _) = t {
-            if ["Jogo", "Gui", "Hud", "Fonte", "Pincel", "Tela", "Peca", "Componente", "Frase", "Id", "Atalho", "Eventos", "EvTela", "EvTique", "EvTeclas", "Fila"].contains(j) {
+            if ["Jogo", "Gui", "Hud", "Fonte", "Pincel", "Tela", "Peca", "Componente", "Frase", "Id", "Atalho", "Eventos", "EvTela", "EvTique", "EvTeclas", "Fila", "Campo", "Clique", "Avisos", "Texturas", "Pose"].contains(j) {
                 return self.do_jogo(&x, j, n, args);
             }
         }
         Ok(match (t, n, args) {
+            (L("Registro", _), "info" | "warn" | "error" | "debug" | "trace", [m, r @ ..]) => {
+                let c = self.registro(m, r)?;
+                v(if matches!(n, "debug" | "trace") { format!("drop({c})") } else { format!("eprintln!(\"[{}] {{}}\", {c})", n.to_uppercase()) }, Nada)
+            }
+            (L("PastaFml", _), "get", []) => v(c, cam()),
+            (L("Caminho", _), "toFile", []) => v(c, L("Arquivo", vec![])),
+            (L("Zip" | "ZipFluxo" | "Imagem", _), "close", []) => v("()", Nada),
+            (L("Zip", _), "stream", []) => v(format!("{c}.itens()"), L("Fluxo", vec![L("ZipItem", vec![])])),
+            (L("Zip", _), "getEntry", [a]) => v(format!("{c}.item({})", self.txt(a)?), L("ZipItem", vec![]).com_opt()),
+            (L("Zip", _), "getInputStream", [a]) => {
+                let a = self.como(a, &L("ZipItem", vec![]))?;
+                v(self.falha(format!("{c}.le(&{a})")), L("Entrada", vec![]))
+            }
+            (L("ZipItem", _), "getName", []) => v(format!("{c}.nome.clone()"), Str),
+            (L("ZipItem", _), "getSize", []) => v(format!("{c}.tam"), I64),
+            (L("ZipItem", _), "isDirectory", []) => v(format!("{c}.eh_pasta()"), Bool),
+            (L("ZipFluxo", _), "getNextEntry", []) => v(self.falha(format!("{c}.proximo()")), L("ZipItem", vec![]).com_opt()),
+            (L("ZipFluxo", _), "readAllBytes", []) => v(self.falha(format!("{c}.tudo().map(i8s)")), Vet(Box::new(I8))),
+            (L("Manifesto", _), "getMainAttributes", []) => x,
+            (L("Manifesto", _), "getValue", [a]) => {
+                let a = match a {
+                    // Attributes.Name.IMPLEMENTATION_VERSION é "Implementation-Version"
+                    E::Campo(k, n) if self.nome_tipo(k).is_some_and(|t| t.ends_with("Name")) => format!("{:?}", n.replace('_', "-")),
+                    _ => self.txt(a)?,
+                };
+                v(format!("{c}.valor({a})"), Str.com_opt())
+            }
+            (L("LeitorToml", _), "parse", [a]) => {
+                let y = self.expr(a, None)?;
+                if !matches!(y.t, Str | L("Leitor", _)) {
+                    return Err("TOML que não vem de um texto".into());
+                }
+                let y = self.refe(y);
+                v(self.falha(format!("le_toml({y})")), L("Config", vec![]))
+            }
+            (L("Config", _), "get", [a]) => {
+                let y = self.expr(a, Some(&L("Lista", vec![Str])))?;
+                let y = self.cheio(y);
+                match &y.t {
+                    Str => v(format!("{c}.ponto({})", self.refe(y)), L("Valor", vec![]).com_opt()),
+                    L("Lista", a) if a[0] == Str => v(format!("{c}.em(&{}.itens())", y.c), L("Valor", vec![]).com_opt()),
+                    _ => return Err(nao(self)),
+                }
+            }
+            (L("Gson", _), "setPrettyPrinting", []) => v("Gson { bonito: true }", t.clone()),
+            (L("Gson", _), "create", []) => x,
+            (L("Gson", _), "toJson", [a]) => {
+                let y = self.expr(a, None)?;
+                let y = self.cheio(y);
+                let Cls(i) = y.t else { return Err("Gson de algo que não é uma classe do mod".into()) };
+                let k = self.do_gson(i)?.iter().map(|(n, _)| format!("({n:?}.to_string(), valor_de(&eu.{}).para_json())", cobra(n))).collect::<Vec<_>>().join(", ");
+                v(format!("{{ let eu = {}; {c}.escreve(&Json::Obj(vec![{k}])) }}", self.dono(y)), Str)
+            }
+            (L("Gson", _), "fromJson", [a, E::ClasseDe(k)]) => {
+                let Ty::Cls(i) = self.p.tipo(self.i, k)? else { return Err("Gson de algo que não é uma classe do mod".into()) };
+                let cs = self.do_gson(i)?;
+                let a = self.txt(a)?;
+                let novo = self.do_mod(i, None, "", &[])?.c;
+                let mut o = String::new();
+                for (n, t) in &cs {
+                    // o JSON pode trazer null no lugar de qualquer texto ou lista
+                    if !t.copia() {
+                        self.p.anula(&format!("{i}.{n}"));
+                    }
+                    let l = self.falha(format!("campo_json::<{}>(&campos, {n:?})", self.p.rs(t)));
+                    let n = cobra(n);
+                    o += &format!(" if let Some(x) = {l} {{ *eu.{n}.borrow_mut() = x; }}");
+                }
+                let l = self.falha(format!("{c}.le({a})"));
+                v(format!("match {l} {{ None => None, Some(campos) => {{ let eu = {novo};{o} Some(eu) }} }}"), Cls(i).com_opt())
+            }
+            (L("Futuro", a), "whenComplete" | "whenCompleteAsync", [f, r @ ..]) if r.len() < 2 => {
+                let f = self.funcao(f, &Func(vec![a[0].clone().com_opt(), Ex("java.lang.Throwable".into()).com_opt()], Box::new(Nada), "accept"))?;
+                v(format!("{c}.quando({})", f.c), Nada)
+            }
+            (L("Imagem", _), "getWidth" | "getHeight", []) => v(format!("{c}.{}()", if n == "getWidth" { "largura" } else { "altura" }), I32),
+            (L("Mods", _), "getModContainerById", [a]) => v(format!("mod_carregado({})", self.txt(a)?), L("Option", vec![L("Carregado", vec![])])),
+            (L("Mods", _), "isLoaded", [a]) => v(format!("mod_carregado({}).is_some()", self.txt(a)?), Bool),
+            (L("Carregado", _), "getModInfo", []) => x,
+            (L("Carregado", _), "getVersion", []) => v(format!("{c}.versao.clone()"), L("Versao", vec![])),
+            (L("Fabrica", _), "createScreen", [_, _]) => v(format!("{c}.cria()"), L("Tela", vec![])),
             (Str, "length", []) => v(format!("tamanho({s})"), I32),
             (Str, "isEmpty", []) => v(format!("{c}.is_empty()"), Bool),
             (Str, "isBlank", []) => v(format!("em_branco({s})"), Bool),
@@ -2605,6 +2958,7 @@ impl<'a> Gera<'a> {
                 let mut p = vec![];
                 for e in [a, b] {
                     let y = self.expr(e, Some(&Str))?;
+                    let y = self.cheio(y);
                     p.push(if y.t == U16 { format!("&({}).texto()", y.c) } else { self.refe(y) });
                 }
                 v(format!("{c}.replace({}, {})", p[0].replacen('&', "&*", 1).as_str(), p[1]), Str)
@@ -2645,7 +2999,7 @@ impl<'a> Gera<'a> {
             }
             (L("Montador", _), "length", []) => v(format!("tamanho(&{c}.texto())"), I32),
             (L("Tempo", _), "toMillis", []) => v(c, I64),
-            (L("Linha", _), "interrupt", []) => v("()", Nada),
+            (L("Linha_", _), "interrupt", []) => v("()", Nada),
             (L("Hexa", _), "formatHex", [a]) => v(format!("hexa(&{})", self.como(a, &Vet(Box::new(I8)))?), Str),
             (L("Soma", _), "digest", []) => v(format!("{c}.fecha()"), Vet(Box::new(I8))),
             (L("Soma", _), "update", [a]) => v(format!("{c}.poe(&{})", self.como(a, &Vet(Box::new(I8)))?), Nada),
@@ -2791,6 +3145,65 @@ impl<'a> Gera<'a> {
         })
     }
 
+    /// Os campos que o Gson lê e escreve numa classe do mod.
+    fn do_gson(&mut self, i: usize) -> R<Vec<(String, Ty)>> {
+        self.tem(i)?;
+        self.p.pacotes.set(true);
+        self.usa.insert(i);
+        let c = &self.p.cs[i].c;
+        if c.especie != Especie::Classe || c.mae.is_some() || self.p.ligada(i) || !c.metodos.iter().filter(|m| m.nome.is_empty()).any(|m| m.params.is_empty()) {
+            return Err(format!("Gson da classe {}", c.nome));
+        }
+        let cabe = |t: &Ty| matches!(t.sem_opt(), Str | Bool | I32 | I64) || matches!(t.sem_opt(), L("Lista" | "Conjunto", a) if matches!(a[0], Str | Bool | I32 | I64));
+        self.p.campos(i).into_iter().map(|f| {
+            let t = self.p.campo_ty(i, &f)?;
+            // o Gson decide pela classe escrita no campo, e um número pode estar na caixa e ser null
+            if f.fim || f.fora_do_json || !cabe(&t) || ["TreeSet", "HashSet", "LinkedHashSet", "ArrayList", "Integer", "Long", "Boolean"].contains(&f.tipo.nome.as_str()) {
+                return Err(format!("Gson do campo {}", f.nome));
+            }
+            Ok((f.nome, t))
+        }).collect()
+    }
+    /// Uma linha do registro do SLF4J: cada `{}` recebe um valor, e a exceção que sobra vem inteira.
+    fn registro(&mut self, m: &E, r: Args) -> R<String> {
+        let r = match r {
+            [E::NovoVetor(_, _, Some(x))] => x,
+            _ => r,
+        };
+        let mut r = r.iter();
+        let (mut o, mut a) = (String::new(), vec![]);
+        if let E::Txt(m) = m {
+            let mut ps = m.split("{}").peekable();
+            while let Some(p) = ps.next() {
+                o += &p.replace('{', "{{").replace('}', "}}");
+                if ps.peek().is_none() {
+                    break;
+                }
+                match r.next() {
+                    Some(e) => {
+                        let x = self.expr(e, None)?;
+                        let p = self.parte(x)?;
+                        o += &p.0;
+                        a.extend(p.1);
+                    }
+                    None => o += "{{}}",
+                }
+            }
+        } else {
+            let x = self.expr(m, None)?;
+            let p = self.parte(x)?;
+            o += &p.0;
+            a.extend(p.1);
+        }
+        if let Some(e) = r.next() {
+            let x = self.expr(e, None)?;
+            if matches!(x.t.sem_opt(), Ex(_)) {
+                o += "{}";
+                a.push(format!("pilha(&{})", self.conv(x, &Ex(String::new()).com_opt(), None)?));
+            }
+        }
+        Ok(self.dono(V { fmt: Some((o, a)), ..v("", Str) }))
+    }
     /// Um `Comparator`, como a conta que compara `a` e `b`.
     fn compara(&mut self, f: &E, t: &Ty) -> R<String> {
         let nao = || Err("Comparator que o tradutor não conhece".to_string());
@@ -2981,6 +3394,40 @@ impl<'a> Gera<'a> {
                 let (a, b) = a.zip(b).ok_or_else(|| format!("new {} sem dizer o tipo", t.nome))?;
                 v(format!("Mapa::<{}, {}>::novo(vec![])", self.p.rs(&a), self.p.rs(&b)), L("Mapa", vec![a, b]))
             }
+            ("util.zip.ZipFile", [a]) => {
+                self.p.pacotes.set(true);
+                let y = self.expr(a, None)?;
+                let y = self.cheio(y);
+                if !matches!(y.t, L("Arquivo", _)) {
+                    return Err("new ZipFile com esses argumentos".into());
+                }
+                let y = self.refe(y);
+                v(self.falha(format!("Zip::abre({y})")), L("Zip", vec![]))
+            }
+            ("io.ByteArrayInputStream", [a]) => v(format!("Entrada::de(u8s(&{}))", self.como(a, &Vet(Box::new(I8)))?), L("Entrada", vec![])),
+            ("util.zip.ZipInputStream" | "util.jar.Manifest", [a]) => {
+                self.p.pacotes.set(true);
+                let a = self.como(a, &L("Entrada", vec![]))?;
+                let (m, t) = if f.ends_with("Manifest") { ("Manifesto::le", "Manifesto") } else { ("ZipFluxo::novo", "ZipFluxo") };
+                v(self.falha(format!("{m}(&{a})")), L(t, vec![]))
+            }
+            ("com.electronwill.nightconfig.toml.TomlParser", []) => {
+                self.p.pacotes.set(true);
+                v("()", L("LeitorToml", vec![]))
+            }
+            ("io.StringReader", [a]) => v(self.como(a, &Str)?, L("Leitor", vec![])),
+            ("com.google.gson.Gson" | "com.google.gson.GsonBuilder", []) => {
+                self.p.pacotes.set(true);
+                v("Gson { bonito: false }", L("Gson", vec![]))
+            }
+            // o nome da textura só aparece no registro do jogo
+            ("net.minecraft.client.renderer.texture.DynamicTexture", [E::Lambda(..) | E::Ref(..), a]) => v(self.como(a, &L("Imagem", vec![]))?, L("Textura", vec![])),
+            ("net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId", []) => v("()", L("IdAviso", vec![])),
+            ("net.minecraft.client.gui.components.EditBox", [_, r @ .., m]) if r.len() == 4 => {
+                self.p.jogo.set(true);
+                let (r, m) = (self.inteiros(r)?, self.como(m, &L("Componente", vec![]))?);
+                v(format!("Campo::novo({r}, {m})"), L("Campo", vec![]))
+            }
             ("lang.StringBuilder", []) => v("Montador::default()", L("Montador", vec![])),
             ("lang.StringBuilder", [a]) if !matches!(a, E::Int(_)) => v(format!("Montador::novo({})", self.txt(a)?), L("Montador", vec![])),
             ("lang.String", [a, c]) => {
@@ -3062,6 +3509,11 @@ impl<'a> Gera<'a> {
             (Some("Peca"), [r @ .., t]) if r.len() == 4 => {
                 let (r, t) = (self.inteiros(r)?, self.como(t, &L("Componente", vec![]))?);
                 self.l(format!("let mae_ = PecaBase::nova({r}, {t});"));
+            }
+            (Some("Linha"), []) => self.l("let mae_ = LinhaBase::default();"),
+            (Some("Rolo"), [_, r @ ..]) if r.len() == 4 => {
+                let r = self.inteiros(r)?;
+                self.l(format!("let mae_ = RoloBase::nova({r});"));
             }
             (None, []) => {}
             _ => return Err("super com argumentos".into()),

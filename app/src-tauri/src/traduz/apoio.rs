@@ -120,6 +120,23 @@ pub fn valor_de<T: Clone>(c: &RefCell<T>) -> T {
 pub fn ou<T>(x: Option<T>, outro: T) -> T {
     x.unwrap_or(outro)
 }
+/// A pasta do Java do computador, ou texto vazio quando não há uma.
+pub fn java_home() -> String {
+    std::env::var("JAVA_HOME").unwrap_or_default()
+}
+pub fn latin1(b: Vec<u8>) -> String {
+    b.into_iter().map(char::from).collect()
+}
+/// Uma exceção e as causas dela, uma por linha, para o registro.
+pub fn pilha(e: &Option<Ex>) -> String {
+    let (mut o, mut e) = (String::new(), e.as_ref());
+    let mut antes = "\n";
+    while let Some(x) = e {
+        o += &format!("{antes}{}", x.texto());
+        (antes, e) = ("\nCaused by: ", x.causa.as_deref());
+    }
+    o
+}
 /// `==` entre objetos: olha se é o mesmo, e não se é igual.
 pub fn mesmo<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
     match (a, b) {

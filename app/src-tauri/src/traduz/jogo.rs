@@ -3,6 +3,7 @@
 #![allow(dead_code, non_snake_case, clippy::all)]
 
 use crate::apoio::*;
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -19,6 +20,23 @@ pub trait Motor {
     fn no_mundo(&self) -> bool;
     /// Se algo cobre a tela, como o carregamento.
     fn coberto(&self) -> bool;
+    /// A pasta do jogo.
+    fn pasta(&self) -> String {
+        std::env::current_dir().map_or(".".into(), |p| p.to_string_lossy().into())
+    }
+    /// A versão de um mod carregado.
+    fn versao_do_mod(&self, _id: &str) -> Option<String> {
+        None
+    }
+    /// Milésimos de segundo de um relógio que só anda para a frente.
+    fn agora(&self) -> i64 {
+        thread_local!(static INI: std::time::Instant = std::time::Instant::now());
+        INI.with(|i| i.elapsed().as_millis() as i64)
+    }
+    fn copia(&self, _texto: &str) {}
+    fn cola(&self) -> String {
+        String::new()
+    }
 }
 /// Sem jogo por perto: letras de 6 pixels e textos sem tradução. Serve para testar.
 pub struct SemJogo;
@@ -64,11 +82,20 @@ struct Estado {
     em_tique: Vec<Rc<dyn Fn(EvTique) -> J<()>>>,
     em_teclas: Vec<Rc<dyn Fn(EvTeclas) -> J<()>>>,
     cliques: u32,
+    texturas: Vec<(Id, i32, i32, Vec<u8>)>,
+    avisos: Vec<(String, String)>,
+    /// Quem recebeu o último clique e passa a ter o foco.
+    clicada: Option<Peca>,
+    /// A peça que o ponteiro está arrastando.
+    presa: Option<Peca>,
+    /// Quando e com que botão foi o último clique.
+    ultimo: Option<(i64, i32)>,
 }
 thread_local! {
     static JOGO: RefCell<Estado> = RefCell::new(Estado {
         motor: Rc::new(SemJogo), tela: None, tamanho: (0, 0), trocou: false, fila: vec![], erros: vec![], atalhos: vec![],
         em_tela: vec![], em_tique: vec![], em_teclas: vec![], cliques: 0,
+        texturas: vec![], avisos: vec![], clicada: None, presa: None, ultimo: None,
     });
 }
 fn com<X>(f: impl FnOnce(&mut Estado) -> X) -> X {
@@ -133,7 +160,7 @@ impl Gui {
         }
         // fora de um mundo, sem tela é a tela inicial
         let t = t.or_else(|| (!motor().no_mundo()).then(|| Nativa::nova("title") as Tela));
-        com(|e| (e.tela, e.trocou) = (t.clone(), true));
+        com(|e| (e.tela, e.trocou, e.presa, e.ultimo) = (t.clone(), true, None, None));
         match t {
             Some(t) if t.nativa().is_none() => prepara(&t),
             _ => Ok(()),
@@ -152,19 +179,94 @@ fn prepara(t: &Tela) -> J<()> {
 pub fn em_segundo_plano(a: Acao) {
     com(|e| e.fila.push(a));
 }
+/// `CompletableFuture`: o trabalho entra na fila do próximo tique, porque o código convertido roda
+/// numa linha de execução só.
+pub struct Futuro<T>(Rc<RefCell<(Option<Result<T, Ex>>, Vec<Rc<dyn Fn(Option<T>, Option<Ex>) -> J<()>>>)>>);
+impl<T: Clone + 'static> Futuro<T> {
+    pub fn novo(f: Rc<dyn Fn() -> J<T>>) -> Self {
+        let eu = Futuro(Rc::new(RefCell::new((None, vec![]))));
+        let e = eu.0.clone();
+        em_segundo_plano(Rc::new(move || {
+            let r = f();
+            if let Err(x) = &r {
+                // o que o tradutor não levou não é um erro que o mod saiba tratar
+                if x.eh(NAO_CONVERTIDO) {
+                    return Err(x.clone());
+                }
+            }
+            let r = r.map_err(|x| Ex::por("java.util.concurrent.CompletionException", x));
+            let v = {
+                let mut e = e.borrow_mut();
+                e.0 = Some(r.clone());
+                std::mem::take(&mut e.1)
+            };
+            v.iter().try_for_each(|g| g(r.clone().ok(), r.clone().err()))
+        }));
+        eu
+    }
+    /// `whenComplete`.
+    pub fn quando(&self, g: Rc<dyn Fn(Option<T>, Option<Ex>) -> J<()>>) {
+        let pronto = self.0.borrow().0.clone();
+        match pronto {
+            Some(r) => em_segundo_plano(Rc::new(move || g(r.clone().ok(), r.clone().err()))),
+            None => self.0.borrow_mut().1.push(g),
+        }
+    }
+}
+/// `FMLPaths.GAMEDIR`.
+pub fn pasta_do_jogo() -> Caminho {
+    Caminho::de(&motor().pasta()).unwrap_or_else(|_| Caminho::de("").unwrap())
+}
+/// Um mod carregado, visto por outro.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carregado {
+    pub versao: String,
+}
+pub fn mod_carregado(id: &str) -> Option<Carregado> {
+    motor().versao_do_mod(id).map(|versao| Carregado { versao })
+}
+/// `IConfigScreenFactory`: no Horizon nenhum mod oferece uma.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fabrica {}
+impl Fabrica {
+    pub fn cria(&self) -> Tela {
+        match *self {}
+    }
+}
+/// `TextureManager.register`: quem desenha manda a imagem para a placa de vídeo no próximo tique.
+pub fn textura(id: Id, i: impl Pixels) {
+    let (l, a, p) = i.pixels();
+    com(|e| e.texturas.push((id, l, a, p)));
+}
+/// Uma imagem pronta: largura, altura e os pontos em RGBA.
+pub trait Pixels {
+    fn pixels(self) -> (i32, i32, Vec<u8>);
+}
+pub fn texturas() -> Vec<(Id, i32, i32, Vec<u8>)> {
+    com(|e| std::mem::take(&mut e.texturas))
+}
+/// `SystemToast.add`.
+pub fn aviso(t: &Componente, m: &Option<Componente>) {
+    let x = (t.puro(), m.as_ref().map_or(String::new(), |m| m.puro()));
+    com(|e| e.avisos.push(x));
+}
+pub fn avisos() -> Vec<(String, String)> {
+    com(|e| std::mem::take(&mut e.avisos))
+}
+/// `Util.getMillis`.
 pub fn milis() -> i64 {
-    thread_local!(static INI: std::time::Instant = std::time::Instant::now());
-    INI.with(|i| i.elapsed().as_millis() as i64)
+    motor().agora()
 }
 
 // ---- textos ----
 
-/// `Component`, sem cores nem estilos.
+/// `Component`. Dos estilos, só a cor do texto inteiro.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Componente {
     Letra(Rc<str>),
     Chave(Rc<str>, Rc<[Componente]>),
     Junto(Rc<[Componente]>),
+    Cor(i32, Rc<Componente>),
 }
 impl Componente {
     pub fn letra(t: &str) -> Self {
@@ -190,16 +292,21 @@ impl Componente {
             Componente::Letra(t) => t.to_string(),
             Componente::Chave(k, a) => motor().traduz(k, &a.iter().map(|x| x.puro()).collect::<Vec<_>>()),
             Componente::Junto(v) => v.iter().map(|x| x.puro()).collect(),
+            Componente::Cor(_, x) => x.puro(),
         }
     }
 }
 /// `FormattedCharSequence`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct Frase(pub String);
+pub struct Frase(pub String, pub Option<i32>);
 
 /// O que a fonte sabe medir e escrever.
 pub trait Escrito {
     fn escrito(&self) -> String;
+    /// A cor do próprio texto, que vale mais que a de quem desenha.
+    fn cor(&self) -> Option<i32> {
+        None
+    }
 }
 impl Escrito for str {
     fn escrito(&self) -> String {
@@ -215,10 +322,16 @@ impl Escrito for Componente {
     fn escrito(&self) -> String {
         self.puro()
     }
+    fn cor(&self) -> Option<i32> {
+        if let Componente::Cor(c, _) = self { Some(*c) } else { None }
+    }
 }
 impl Escrito for Frase {
     fn escrito(&self) -> String {
         self.0.clone()
+    }
+    fn cor(&self) -> Option<i32> {
+        self.1
     }
 }
 
@@ -230,21 +343,26 @@ impl Fonte {
         motor().largura(&t.escrito())
     }
     pub fn quebra(&self, t: &Componente, l: i32) -> Lista<Frase> {
-        Lista::nova(motor().quebra(&t.puro(), l).into_iter().map(Frase).collect())
+        Lista::nova(motor().quebra(&t.puro(), l).into_iter().map(|x| Frase(x, t.cor())).collect())
     }
     /// `plainSubstrByWidth`.
     pub fn cabe(&self, t: &str, l: i32) -> String {
-        let m = motor();
-        let mut r = String::new();
-        for c in t.chars() {
-            r.push(c);
-            if m.largura(&r) > l {
-                r.pop();
-                break;
-            }
-        }
-        r
+        cabe(t.chars(), l).into_iter().collect()
     }
+}
+
+/// O começo de `t` que cabe em `l` pixels.
+fn cabe(t: impl Iterator<Item = char>, l: i32) -> Vec<char> {
+    let m = motor();
+    let mut r = String::new();
+    for c in t {
+        r.push(c);
+        if m.largura(&r) > l {
+            r.pop();
+            break;
+        }
+    }
+    r.chars().collect()
 }
 
 // ---- desenho ----
@@ -262,13 +380,68 @@ pub enum Traco {
     Panorama,
     /// O ponteiro está sobre um botão que funciona.
     Mao,
+    /// O ponteiro está sobre um campo de texto.
+    Escreve,
     Dica(String),
+    /// Caixa e texto dentro de uma pose: a posição já vem pronta, e o texto, com o tamanho.
+    CaixaF([f32; 4], i32),
+    TextoF(String, [f32; 2], f32, i32, bool),
+    /// Textura inteira ou parte dela: onde vai e de onde sai, de 0 a 1.
+    Imagem(Id, [f32; 4], [f32; 4]),
 }
 
 /// `GuiGraphicsExtractor`: anota o desenho, que `horizon.rs` repete no jogo.
 #[derive(Clone, Default)]
-pub struct Pincel(Rc<RefCell<Vec<Traco>>>, Rc<RefCell<Vec<[i32; 4]>>>);
+pub struct Pincel(Rc<RefCell<Vec<Traco>>>, Rc<RefCell<Vec<[i32; 4]>>>, Rc<RefCell<Vec<Pose>>>);
+/// Quanto a pose aumenta e desloca: x e y de cada um.
+#[derive(Clone, Copy, PartialEq)]
+struct Pose([f32; 2], [f32; 2]);
+impl Pose {
+    const NADA: Pose = Pose([1.0; 2], [0.0; 2]);
+    fn ponto(&self, x: f32, y: f32) -> [f32; 2] {
+        [x * self.0[0] + self.1[0], y * self.0[1] + self.1[1]]
+    }
+    fn caixa(&self, c: [i32; 4]) -> [f32; 4] {
+        let ([a, b], [c, d]) = (self.ponto(c[0] as f32, c[1] as f32), self.ponto(c[2] as f32, c[3] as f32));
+        [a, b, c, d]
+    }
+}
 impl Pincel {
+    /// A última pose é a que vale; a lista guarda as que esperam a volta.
+    fn pose(&self) -> Pose {
+        self.2.borrow().last().copied().unwrap_or(Pose::NADA)
+    }
+    fn muda_pose(&self, f: impl FnOnce(&mut Pose)) {
+        let mut p = self.2.borrow_mut();
+        if p.is_empty() {
+            p.push(Pose::NADA);
+        }
+        f(p.last_mut().unwrap());
+    }
+    /// `pushMatrix`.
+    pub fn guarda_pose(&self) {
+        let p = self.pose();
+        self.muda_pose(|_| {});
+        self.2.borrow_mut().push(p);
+    }
+    /// `popMatrix`.
+    pub fn volta_pose(&self) -> J<()> {
+        let mut p = self.2.borrow_mut();
+        if p.len() < 2 {
+            return Err(Ex::nova("java.lang.IllegalStateException", Some("already at the bottom of the stack".into())));
+        }
+        p.pop();
+        Ok(())
+    }
+    pub fn anda(&self, x: f32, y: f32) {
+        self.muda_pose(|p| p.1 = p.ponto(x, y));
+    }
+    pub fn aumenta(&self, x: f32, y: f32) {
+        self.muda_pose(|p| p.0 = [p.0[0] * x, p.0[1] * y]);
+    }
+    pub fn imagem(&self, id: Id, c: [i32; 4], uv: [f32; 4]) {
+        self.poe(Traco::Imagem(id, self.pose().caixa(c), uv));
+    }
     pub fn tracos(&self) -> Vec<Traco> {
         self.0.borrow().clone()
     }
@@ -276,7 +449,8 @@ impl Pincel {
         self.0.borrow_mut().push(t);
     }
     pub fn caixa(&self, x0: i32, y0: i32, x1: i32, y1: i32, cor: i32) {
-        self.poe(Traco::Caixa([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)], cor));
+        let (c, p) = ([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)], self.pose());
+        self.poe(if p == Pose::NADA { Traco::Caixa(c, cor) } else { Traco::CaixaF(p.caixa(c), cor) });
     }
     /// `outline`: só a borda, por dentro.
     pub fn borda(&self, x: i32, y: i32, l: i32, a: i32, cor: i32) {
@@ -287,15 +461,20 @@ impl Pincel {
     }
     pub fn texto(&self, t: &(impl Escrito + ?Sized), x: i32, y: i32, cor: i32, sombra: bool) {
         // cor sem opacidade não desenha nada
-        if (cor as u32) >> 24 != 0 {
-            self.poe(Traco::Texto(t.escrito(), [x, y], cor, sombra));
+        if (cor as u32) >> 24 == 0 {
+            return;
         }
+        let cor = t.cor().map_or(cor, |c| (cor & !0xff_ffff) | (c & 0xff_ffff));
+        let p = self.pose();
+        // a letra só cresce por igual: vale o aumento da largura
+        self.poe(if p == Pose::NADA { Traco::Texto(t.escrito(), [x, y], cor, sombra) } else { Traco::TextoF(t.escrito(), p.ponto(x as f32, y as f32), p.0[0], cor, sombra) });
     }
     pub fn texto_no_meio(&self, t: &(impl Escrito + ?Sized), x: i32, y: i32, cor: i32) {
         self.texto(t, x - Fonte.largura(t) / 2, y, cor, true);
     }
     pub fn corta(&self, x0: i32, y0: i32, x1: i32, y1: i32) {
-        let mut c = [x0, y0, x1.max(x0), y1.max(y0)];
+        let c = self.pose().caixa([x0, y0, x1.max(x0), y1.max(y0)]).map(|x| x.floor() as i32);
+        let mut c = c;
         // um corte dentro do outro só mostra o que os dois têm
         if let Some(f) = self.1.borrow().last() {
             c = [c[0].max(f[0]), c[1].max(f[1]), c[2].min(f[2]), c[3].min(f[3])];
@@ -325,6 +504,8 @@ pub type Tela = Rc<dyn TelaV>;
 /// Os métodos de `Screen` que um mod pode trocar.
 pub trait TelaV {
     fn base(&self) -> &TelaBase;
+    /// O objeto como ele é, para o `instanceof`.
+    fn qualquer(self: Rc<Self>) -> Rc<dyn Any>;
     /// O nome da tela, quando ela é do próprio jogo.
     fn nativa(&self) -> Option<&str> {
         None
@@ -382,12 +563,21 @@ impl TelaBase {
     pub fn poe(&self, p: Peca) {
         self.pecas.borrow_mut().push(p);
     }
+    /// Tudo o que recebe o foco, também dentro das listas.
+    fn alvos(&self) -> J<Vec<Peca>> {
+        let mut v = vec![];
+        for p in self.pecas() {
+            if p.conteiner() { v.extend(p.dentro_dela()?) } else { v.push(p) }
+        }
+        Ok(v)
+    }
     pub fn foca(&self, p: Option<Peca>) {
         if let Some(a) = self.foco.replace(p.clone()) {
             *a.base().focused.borrow_mut() = false;
         }
         if let Some(p) = p {
             *p.base().focused.borrow_mut() = true;
+            p.focou();
         }
     }
     pub fn limpa(&self) {
@@ -401,7 +591,7 @@ impl TelaBase {
         eu.map_or(Ok(()), |t| t.init())
     }
     pub fn desenha(&self, g: Pincel, mx: i32, my: i32, a: f32) -> J<()> {
-        self.pecas().iter().try_for_each(|p| pinta(p, &g, mx, my, a))
+        self.pecas().into_iter().try_for_each(|p| p.desenha(g.clone(), mx, my, a))
     }
     pub fn fundo(&self, g: Pincel, _mx: i32, _my: i32, _a: f32) -> J<()> {
         if Jogo.mundo().is_none() {
@@ -435,6 +625,13 @@ impl TelaV for Nativa {
     fn nativa(&self) -> Option<&str> {
         Some(&self.1)
     }
+    fn qualquer(self: Rc<Self>) -> Rc<dyn Any> {
+        self
+    }
+}
+/// `tela instanceof X`, para uma tela do mod.
+pub fn vira<T: 'static>(t: Option<Tela>) -> Option<Rc<T>> {
+    t?.qualquer().downcast().ok()
 }
 /// `tela instanceof X`, para uma tela do jogo.
 pub fn eh_nativa(t: &Option<Tela>, id: &str) -> bool {
@@ -451,6 +648,53 @@ pub trait PecaV {
     fn conteudo(self: Rc<Self>, _g: Pincel, _mx: i32, _my: i32, _a: f32) -> J<()> {
         Ok(())
     }
+    /// `extractRenderState`.
+    fn desenha(self: Rc<Self>, g: Pincel, mx: i32, my: i32, a: f32) -> J<()> {
+        pinta(&self, &g, mx, my, a)
+    }
+    /// O desenho do ponteiro em cima dela.
+    fn ponteiro(&self) -> Option<Traco> {
+        self.base().ativa().then_some(Traco::Mao)
+    }
+    /// `mouseClicked`: devolve se fez algo com o clique.
+    fn clica(self: Rc<Self>, c: Clique, _duplo: bool) -> J<bool> {
+        if c.botao != 0 || !self.base().ativa() {
+            return Ok(false);
+        }
+        com(|e| e.cliques += 1);
+        self.aperta(Modos(c.modos))?;
+        Ok(true)
+    }
+    fn arrasta(self: Rc<Self>, _c: Clique, _dx: f64, _dy: f64) -> J<bool> {
+        Ok(false)
+    }
+    fn solta(&self) {}
+    fn rola(self: Rc<Self>, _dx: f64, _dy: f64) -> J<bool> {
+        Ok(false)
+    }
+    fn tecla(self: Rc<Self>, nome: &str, modos: i32) -> J<bool> {
+        if !matches!(nome, "enter" | "keypad.enter" | "space") {
+            return Ok(false);
+        }
+        com(|e| e.cliques += 1);
+        self.aperta(Modos(modos))?;
+        Ok(true)
+    }
+    fn digita(self: Rc<Self>, _c: char) -> J<bool> {
+        Ok(false)
+    }
+    fn focou(&self) {}
+    /// Uma lista, que tem outras peças dentro.
+    fn conteiner(&self) -> bool {
+        false
+    }
+    fn dentro_dela(self: Rc<Self>) -> J<Vec<Peca>> {
+        Ok(vec![])
+    }
+    /// Rola até `p` aparecer.
+    fn mostra(self: Rc<Self>, _p: &Peca) -> J<()> {
+        Ok(())
+    }
 }
 impl PartialEq for dyn PecaV {
     fn eq(&self, o: &Self) -> bool {
@@ -460,6 +704,14 @@ impl PartialEq for dyn PecaV {
 /// `InputWithModifiers`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Modos(pub i32);
+/// `MouseButtonEvent`.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Clique {
+    pub x: f64,
+    pub y: f64,
+    pub botao: i32,
+    pub modos: i32,
+}
 /// `NarrationElementOutput`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Narracao;
@@ -488,10 +740,8 @@ impl PecaBase {
     }
     /// `isMouseOver`: visível, ligada e com o ponteiro em cima.
     fn recebe(&self, x: f64, y: f64) -> bool {
-        *self.visible.borrow() && *self.active.borrow() && {
-            let c = self.caixa();
-            x >= c[0] as f64 && y >= c[1] as f64 && x < c[2] as f64 && y < c[3] as f64
-        }
+        let c = self.caixa();
+        self.ativa() && x >= c[0] as f64 && y >= c[1] as f64 && x < c[2] as f64 && y < c[3] as f64
     }
     /// `isActive`.
     pub fn ativa(&self) -> bool {
@@ -499,7 +749,7 @@ impl PecaBase {
     }
 }
 /// `AbstractWidget.extractRenderState`.
-fn pinta(p: &Peca, g: &Pincel, mx: i32, my: i32, a: f32) -> J<()> {
+fn pinta<T: PecaV + ?Sized>(p: &Rc<T>, g: &Pincel, mx: i32, my: i32, a: f32) -> J<()> {
     let b = p.base();
     if !*b.visible.borrow() {
         return Ok(());
@@ -508,8 +758,8 @@ fn pinta(p: &Peca, g: &Pincel, mx: i32, my: i32, a: f32) -> J<()> {
     *b.isHovered.borrow_mut() = sobre;
     p.clone().conteudo(g.clone(), mx, my, a)?;
     if sobre {
-        if b.ativa() {
-            g.poe(Traco::Mao);
+        if let Some(t) = p.ponteiro() {
+            g.poe(t);
         }
         if let Some(d) = &*b.dica.borrow() {
             g.poe(Traco::Dica(d.puro()));
@@ -581,61 +831,589 @@ pub fn tique() {
         roda(f(EvTique));
     }
 }
-fn aperta(p: &Peca, modos: i32) -> J<()> {
-    com(|e| e.cliques += 1);
-    p.clone().aperta(Modos(modos))
+/// `ContainerEventHandler.mouseClicked`: o clique vai para a primeira peça embaixo do ponteiro.
+/// Devolve ela e se ela fez algo com ele.
+fn clica_em(v: &[Peca], c: Clique, duplo: bool) -> J<Option<(Peca, bool)>> {
+    let Some(p) = v.iter().find(|p| p.base().recebe(c.x, c.y)) else { return Ok(None) };
+    let fez = p.clone().clica(c, duplo)?;
+    if fez && !p.conteiner() {
+        com(|e| e.clicada = Some(p.clone()));
+    }
+    Ok(Some((p.clone(), fez)))
 }
-/// Clique do mouse. Devolve se algum botão do mod recebeu.
+/// Clique do mouse. Devolve se o mod ficou com ele.
 pub fn clica(x: f64, y: f64, botao: i32, modos: i32) -> bool {
     let Some(t) = Gui.tela() else { return false };
-    let Some(p) = t.base().pecas().into_iter().find(|p| p.base().recebe(x, y)) else { return false };
-    if botao != 0 {
-        return false;
-    }
-    roda(aperta(&p, modos));
-    // o clique pode ter trocado os botões da tela
-    if t.base().pecas().iter().any(|q| **q == *p) {
-        t.base().foca(Some(p));
-    }
-    true
-}
-pub fn rola(x: f64, y: f64, dx: f64, dy: f64) -> bool {
-    Gui.tela().is_some_and(|t| match t.rola(x, y, dx, dy) {
-        Ok(r) => r,
+    let agora = milis();
+    let duplo = com(|e| {
+        (e.clicada, e.presa) = (None, None);
+        e.ultimo.replace((agora, botao)).is_some_and(|(q, b)| b == botao && agora - q < 250)
+    });
+    let r = clica_em(&t.base().pecas(), Clique { x, y, botao, modos }, duplo).and_then(|r| {
+        // o clique pode ter trocado os botões da tela
+        if let Some(p) = com(|e| e.clicada.take()) {
+            if t.base().alvos()?.iter().any(|q| **q == *p) {
+                t.base().foca(Some(p));
+            }
+        }
+        Ok(r)
+    });
+    match r {
+        Ok(None) => false,
+        Ok(Some((p, fez))) => {
+            com(|e| e.presa = Some(p).filter(|_| fez && botao == 0));
+            fez || t.nativa().is_none()
+        }
         Err(e) => {
             roda(Err(e));
             true
         }
+    }
+}
+/// O que uma peça respondeu; um erro também conta como resposta.
+fn respondeu(r: J<bool>) -> bool {
+    r.unwrap_or_else(|e| {
+        roda(Err(e));
+        true
     })
 }
-/// `Screen.keyPressed`: Esc fecha, Tab e setas andam pelos botões, Enter e espaço apertam.
+pub fn arrasta(x: f64, y: f64, dx: f64, dy: f64, botao: i32, modos: i32) -> bool {
+    let p = com(|e| e.presa.clone()).filter(|_| botao == 0);
+    p.is_some_and(|p| respondeu(p.arrasta(Clique { x, y, botao, modos }, dx, dy)))
+}
+pub fn solta(botao: i32) -> bool {
+    if let Some(p) = com(|e| if botao == 0 { e.presa.take() } else { None }) {
+        p.solta();
+    }
+    false
+}
+pub fn rola(x: f64, y: f64, dx: f64, dy: f64) -> bool {
+    let Some(t) = Gui.tela() else { return false };
+    let r = t.clone().rola(x, y, dx, dy).and_then(|r| {
+        // a tela que não troca `mouseScrolled` passa a roda para a peça embaixo do ponteiro
+        let p = t.base().pecas().into_iter().find(|p| p.base().recebe(x, y)).filter(|_| !r);
+        p.map_or(Ok(r), |p| p.rola(dx, dy))
+    });
+    respondeu(r)
+}
+/// `Screen.keyPressed`: Esc fecha, a peça com o foco recebe a tecla, e Tab e setas andam pelas peças.
 pub fn tecla(nome: &str, modos: i32) -> bool {
     let Some(t) = Gui.tela() else { return false };
+    respondeu(tecla_na(&t, nome.trim_start_matches("key.keyboard."), modos))
+}
+fn tecla_na(t: &Tela, nome: &str, modos: i32) -> J<bool> {
     let b = t.base();
-    let passo = match nome.trim_start_matches("key.keyboard.") {
-        "escape" if t.nativa().is_none() => {
-            roda(t.clone().sai_com_esc().and_then(|s| if s { t.clone().fecha() } else { Ok(()) }));
-            return true;
+    if nome == "escape" && t.nativa().is_none() {
+        if t.clone().sai_com_esc()? {
+            t.clone().fecha()?;
         }
-        "enter" | "keypad.enter" | "space" => {
-            let Some(p) = b.foco.borrow().clone().filter(|p| p.base().ativa()) else { return false };
-            roda(aperta(&p, modos));
-            return true;
+        return Ok(true);
+    }
+    // fora do `if let`: a tecla pode trocar o foco, e o empréstimo não pode estar aberto
+    let focada = b.foco.borrow().clone().filter(|p| p.base().ativa());
+    if let Some(p) = focada {
+        if p.tecla(nome, modos)? {
+            return Ok(true);
         }
-        _ if t.nativa().is_some() => return false,
+    }
+    let passo = match nome {
+        _ if t.nativa().is_some() => return Ok(false),
         "tab" if modos & 1 == 0 => 1,
         "tab" => -1,
         "down" | "right" => 1,
         "up" | "left" => -1,
-        _ => return false,
+        _ => return Ok(false),
     };
-    let v: Vec<Peca> = b.pecas().into_iter().filter(|p| p.base().ativa()).collect();
+    let v: Vec<Peca> = b.alvos()?.into_iter().filter(|p| p.base().ativa()).collect();
     if !v.is_empty() {
         let n = v.len() as i32;
         let k = v.iter().position(|p| *p.base().focused.borrow()).map_or(if passo > 0 { 0 } else { n - 1 }, |k| (k as i32 + passo).rem_euclid(n));
-        b.foca(Some(v[k as usize].clone()));
+        let p = &v[k as usize];
+        b.foca(Some(p.clone()));
+        b.pecas().into_iter().filter(|c| c.conteiner()).try_for_each(|c| c.mostra(p))?;
     }
-    true
+    Ok(true)
+}
+/// Uma letra digitada.
+pub fn digita(c: char) -> bool {
+    let p = Gui.tela().and_then(|t| t.base().foco.borrow().clone()).filter(|p| p.base().ativa());
+    p.is_some_and(|p| respondeu(p.digita(c)))
+}
+
+// ---- listas ----
+
+pub type Rolo = Rc<dyn RoloV>;
+/// Os métodos de `ContainerObjectSelectionList` que um mod pode trocar.
+pub trait RoloV {
+    fn rolo(&self) -> &RoloBase;
+    fn largura_da_linha(self: Rc<Self>) -> J<i32> {
+        Ok(220)
+    }
+    fn esquerda_da_linha(self: Rc<Self>) -> J<i32> {
+        let c = self.rolo().caixa();
+        Ok(c[0] + (c[2] - c[0]) / 2 - self.largura_da_linha()? / 2)
+    }
+    fn x_da_barra(self: Rc<Self>) -> J<i32> {
+        Ok(self.clone().esquerda_da_linha()? + self.largura_da_linha()? + 8)
+    }
+    fn fundo_da_lista(self: Rc<Self>, g: Pincel) -> J<()> {
+        let c = self.rolo().caixa();
+        g.caixa(c[0], c[1], c[2], c[3], 0x7000_0000);
+        Ok(())
+    }
+    fn divisas(self: Rc<Self>, g: Pincel) -> J<()> {
+        let c = self.rolo().caixa();
+        g.caixa(c[0], c[1] - 1, c[2], c[1], 0x33ff_ffff);
+        g.caixa(c[0], c[3], c[2], c[3] + 1, 0x33ff_ffff);
+        Ok(())
+    }
+    fn barra(self: Rc<Self>, g: Pincel, _mx: i32, _my: i32) -> J<()> {
+        let b = self.rolo();
+        if b.maximo() > 0 {
+            let (x, y, c) = (self.clone().x_da_barra()?, b.y_da_barra(), b.caixa());
+            g.caixa(x, c[1], x + 6, c[3], 0xff00_0000_u32 as i32);
+            g.caixa(x, y, x + 6, y + b.altura_da_barra(), 0xffc0_c0c0_u32 as i32);
+        }
+        Ok(())
+    }
+}
+/// O que `ContainerObjectSelectionList` guarda.
+pub struct RoloBase {
+    peca: PecaBase,
+    item: i32,
+    linhas: RefCell<Vec<Linha>>,
+    rolado: Cell<f64>,
+    puxando: Cell<bool>,
+}
+impl std::ops::Deref for RoloBase {
+    type Target = PecaBase;
+    fn deref(&self) -> &PecaBase {
+        &self.peca
+    }
+}
+impl RoloBase {
+    pub fn nova(l: i32, a: i32, y: i32, item: i32) -> RoloBase {
+        RoloBase { peca: PecaBase::nova(0, y, l, a, Componente::letra("")), item, linhas: RefCell::default(), rolado: Cell::new(0.0), puxando: Cell::new(false) }
+    }
+    pub fn linhas(&self) -> Vec<Linha> {
+        self.linhas.borrow().clone()
+    }
+    /// `replaceEntries`.
+    pub fn troca_linhas(&self, v: Vec<Linha>) {
+        for l in &v {
+            *l.linha().height.borrow_mut() = self.item;
+        }
+        *self.linhas.borrow_mut() = v;
+    }
+    fn conteudo(&self) -> i32 {
+        self.linhas.borrow().iter().map(|l| *l.linha().height.borrow()).sum::<i32>() + 4
+    }
+    /// `maxScrollAmount`.
+    pub fn maximo(&self) -> i32 {
+        (self.conteudo() - *self.height.borrow()).max(0)
+    }
+    /// `scrollerHeight`.
+    pub fn altura_da_barra(&self) -> i32 {
+        let h = *self.height.borrow();
+        ((h.wrapping_mul(h) as f32 / self.conteudo() as f32) as i32).min(h - 8).max(32)
+    }
+    /// `scrollBarY`.
+    pub fn y_da_barra(&self) -> i32 {
+        let (y, m) = (*self.y.borrow(), self.maximo());
+        if m == 0 { y } else { y.max(self.rolado.get() as i32 * (*self.height.borrow() - self.altura_da_barra()) / m + y) }
+    }
+    pub fn rolado(&self) -> f64 {
+        self.rolado.get()
+    }
+    pub fn rola_ate(&self, v: f64) {
+        self.rolado.set(v.clamp(0.0, self.maximo() as f64));
+    }
+}
+/// `isOverScrollbar`.
+pub fn na_barra(r: &Rolo, x: f64, y: f64) -> J<bool> {
+    let (b, c) = (r.clone().x_da_barra()? as f64, r.rolo().caixa());
+    Ok(x >= b && x <= b + 6.0 && y >= c[1] as f64 && y < c[3] as f64)
+}
+/// Põe cada linha no lugar dela e devolve todas.
+fn arruma<T: RoloV + ?Sized>(r: &Rc<T>) -> J<Vec<Linha>> {
+    let (x, l, b) = (r.clone().esquerda_da_linha()?, r.clone().largura_da_linha()?, r.rolo());
+    let mut y = *b.y.borrow() + 2 - b.rolado() as i32;
+    let v = b.linhas();
+    for i in &v {
+        let i = i.linha();
+        (*i.x.borrow_mut(), *i.y.borrow_mut(), *i.width.borrow_mut()) = (x, y, l);
+        y += *i.height.borrow();
+    }
+    Ok(v)
+}
+impl<T: RoloV + 'static> PecaV for T {
+    fn base(&self) -> &PecaBase {
+        &self.rolo().peca
+    }
+    fn conteiner(&self) -> bool {
+        true
+    }
+    fn ponteiro(&self) -> Option<Traco> {
+        None
+    }
+    /// `AbstractSelectionList.extractWidgetRenderState`.
+    fn conteudo(self: Rc<Self>, g: Pincel, mx: i32, my: i32, a: f32) -> J<()> {
+        let (v, c) = (arruma(&self)?, self.rolo().caixa());
+        let sobre = self.rolo().recebe(mx as f64, my as f64);
+        self.clone().fundo_da_lista(g.clone())?;
+        g.corta(c[0], c[1], c[2], c[3]);
+        // uma linha em cima da outra não existe: só uma fica embaixo do ponteiro
+        for l in v {
+            let q = l.linha().caixa();
+            if q[3] >= c[1] && q[1] <= c[3] {
+                l.conteudo(g.clone(), mx, my, sobre && dentro(q, mx, my), a)?;
+            }
+        }
+        g.solta()?;
+        self.clone().divisas(g.clone())?;
+        self.barra(g, mx, my)
+    }
+    fn clica(self: Rc<Self>, c: Clique, duplo: bool) -> J<bool> {
+        let b = self.rolo();
+        let puxa = c.botao == 0 && b.maximo() > 0 && na_barra(&(self.clone() as Rolo), c.x, c.y)?;
+        b.puxando.set(puxa);
+        let l = arruma(&self)?.into_iter().find(|l| dentro(l.linha().caixa(), c.x as i32, c.y as i32));
+        if let Some(l) = &l {
+            l.clone().clica(c, duplo)?;
+        }
+        Ok(puxa || l.is_some())
+    }
+    fn arrasta(self: Rc<Self>, c: Clique, _dx: f64, dy: f64) -> J<bool> {
+        let (b, q) = (self.rolo(), self.rolo().caixa());
+        if !b.puxando.get() {
+            return Ok(false);
+        }
+        let m = b.maximo() as f64;
+        b.rola_ate(if c.y < q[1] as f64 {
+            0.0
+        } else if c.y > q[3] as f64 {
+            m
+        } else {
+            b.rolado() + dy * (m.max(1.0) / (q[3] - q[1] - b.altura_da_barra()) as f64).max(1.0)
+        });
+        Ok(true)
+    }
+    fn solta(&self) {
+        self.rolo().puxando.set(false);
+    }
+    fn rola(self: Rc<Self>, _dx: f64, dy: f64) -> J<bool> {
+        let b = self.rolo();
+        b.rola_ate(b.rolado() - dy * b.item as f64 / 2.0);
+        Ok(true)
+    }
+    fn tecla(self: Rc<Self>, _nome: &str, _modos: i32) -> J<bool> {
+        Ok(false)
+    }
+    fn dentro_dela(self: Rc<Self>) -> J<Vec<Peca>> {
+        let mut v = vec![];
+        for l in self.rolo().linhas() {
+            v.extend(l.filhos()?.itens());
+        }
+        Ok(v)
+    }
+    fn mostra(self: Rc<Self>, p: &Peca) -> J<()> {
+        let b = self.rolo();
+        for l in arruma(&self)? {
+            if l.clone().filhos()?.itens().iter().any(|q| **q == **p) {
+                let (q, c) = (l.linha().caixa(), b.caixa());
+                b.rola_ate(b.rolado() + (q[1] - c[1] - 2).min(0) as f64);
+                b.rola_ate(b.rolado() - (c[3] - q[3] - 2).min(0) as f64);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub type Linha = Rc<dyn LinhaV>;
+/// Os métodos de `ContainerObjectSelectionList.Entry` que um mod pode trocar.
+pub trait LinhaV {
+    fn linha(&self) -> &LinhaBase;
+    fn conteudo(self: Rc<Self>, _g: Pincel, _mx: i32, _my: i32, _sobre: bool, _a: f32) -> J<()> {
+        Ok(())
+    }
+    fn clica(self: Rc<Self>, c: Clique, duplo: bool) -> J<bool> {
+        clica_filhos(&self, c, duplo)
+    }
+    fn filhos(self: Rc<Self>) -> J<Lista<Peca>> {
+        Ok(Lista::nova(vec![]))
+    }
+}
+/// O que uma linha guarda.
+#[derive(Default)]
+pub struct LinhaBase {
+    pub x: RefCell<i32>,
+    pub y: RefCell<i32>,
+    pub width: RefCell<i32>,
+    pub height: RefCell<i32>,
+}
+impl LinhaBase {
+    fn caixa(&self) -> [i32; 4] {
+        let (x, y) = (*self.x.borrow(), *self.y.borrow());
+        [x, y, x + *self.width.borrow(), y + *self.height.borrow()]
+    }
+}
+/// `super.mouseClicked` de uma linha.
+pub fn clica_filhos<T: LinhaV + ?Sized>(l: &Rc<T>, c: Clique, duplo: bool) -> J<bool> {
+    Ok(clica_em(&l.clone().filhos()?.itens(), c, duplo)?.is_some())
+}
+
+// ---- campo de texto ----
+
+/// `EditBox`. As posições contam letras inteiras, e não as metades do UTF-16.
+pub struct Campo {
+    peca: PecaBase,
+    texto: RefCell<Vec<char>>,
+    pub borda: Cell<bool>,
+    pub cor: Cell<i32>,
+    pub sugestao: RefCell<Option<Componente>>,
+    pub avisa: RefCell<Option<Rc<dyn Fn(String) -> J<()>>>>,
+    maximo: Cell<usize>,
+    /// Primeira letra que aparece, ponteiro e a outra ponta da seleção.
+    comeco: Cell<usize>,
+    cursor: Cell<usize>,
+    marca: Cell<usize>,
+    desde: Cell<i64>,
+}
+impl PartialEq for Campo {
+    fn eq(&self, o: &Self) -> bool {
+        std::ptr::eq(self, o)
+    }
+}
+impl Campo {
+    pub fn novo(x: i32, y: i32, l: i32, a: i32, nome: Componente) -> Rc<Campo> {
+        let i = |n| Cell::new(n);
+        Rc::new(Campo { peca: PecaBase::nova(x, y, l, a, nome), texto: RefCell::default(), borda: Cell::new(true), cor: Cell::new(-2039584), sugestao: RefCell::default(), avisa: RefCell::default(), maximo: i(32), comeco: i(0), cursor: i(0), marca: i(0), desde: Cell::new(0) })
+    }
+    pub fn valor(&self) -> String {
+        self.texto.borrow().iter().collect()
+    }
+    /// `setValue`.
+    pub fn troca(&self, t: &str) -> J<()> {
+        *self.texto.borrow_mut() = t.chars().take(self.maximo.get()).collect();
+        self.anda(self.texto.borrow().len(), false);
+        self.mudou()
+    }
+    /// `setMaxLength`.
+    pub fn limita(&self, n: i32) -> J<()> {
+        self.maximo.set(n.max(0) as usize);
+        if self.texto.borrow().len() > self.maximo.get() {
+            self.texto.borrow_mut().truncate(self.maximo.get());
+            return self.mudou();
+        }
+        Ok(())
+    }
+    fn mudou(&self) -> J<()> {
+        let f = self.avisa.borrow().clone();
+        f.map_or(Ok(()), |f| f(self.valor()))
+    }
+    fn largura(&self) -> i32 {
+        *self.peca.width.borrow() - if self.borda.get() { 8 } else { 0 }
+    }
+    /// Onde o texto começa.
+    fn canto(&self) -> (i32, i32) {
+        let (x, y) = (*self.peca.x.borrow(), *self.peca.y.borrow());
+        if self.borda.get() { (x + 4, y + (*self.peca.height.borrow() - 8) / 2) } else { (x, y) }
+    }
+    fn visivel(&self) -> Vec<char> {
+        cabe(self.texto.borrow()[self.comeco.get()..].iter().copied(), self.largura())
+    }
+    /// Leva o cursor até `n`; `marca` deixa a seleção aberta. Rola o texto até o cursor aparecer.
+    fn anda(&self, n: usize, marca: bool) {
+        let tam = self.texto.borrow().len();
+        let n = n.min(tam);
+        self.cursor.set(n);
+        if !marca {
+            self.marca.set(n);
+        }
+        self.comeco.set(self.comeco.get().min(tam));
+        let fim = self.comeco.get() + self.visivel().len();
+        if n == self.comeco.get() {
+            let volta = cabe(self.texto.borrow().iter().rev().copied(), self.largura()).len();
+            self.comeco.set(self.comeco.get().saturating_sub(volta));
+        }
+        if n > fim {
+            self.comeco.set((self.comeco.get() + n - fim).min(tam));
+        } else if n < self.comeco.get() {
+            self.comeco.set(n);
+        }
+    }
+    fn selecao(&self) -> (usize, usize) {
+        let (a, b) = (self.cursor.get(), self.marca.get());
+        (a.min(b), a.max(b))
+    }
+    fn marcado(&self) -> String {
+        let (a, b) = self.selecao();
+        self.texto.borrow()[a..b].iter().collect()
+    }
+    /// `insertText`: troca a seleção pelo texto, até o tamanho máximo.
+    fn insere(&self, t: &str) -> J<()> {
+        let (a, b) = self.selecao();
+        let sobra = (self.maximo.get() + b - a).saturating_sub(self.texto.borrow().len());
+        if sobra == 0 {
+            return Ok(());
+        }
+        let t: Vec<char> = t.chars().filter(|c| letra_boa(*c)).take(sobra).collect();
+        let n = a + t.len();
+        self.texto.borrow_mut().splice(a..b, t);
+        self.anda(n, false);
+        self.mudou()
+    }
+    fn apaga(&self, ate: usize) -> J<()> {
+        let (mut a, mut b) = self.selecao();
+        if a == b {
+            (a, b) = (a.min(ate), b.max(ate));
+        }
+        if a == b {
+            return Ok(());
+        }
+        self.texto.borrow_mut().drain(a..b);
+        self.anda(a, false);
+        self.mudou()
+    }
+    /// A próxima posição para a frente ou para trás: uma letra, ou uma palavra com Ctrl.
+    fn passo(&self, frente: bool, palavra: bool) -> usize {
+        let (t, mut i) = (self.texto.borrow(), self.cursor.get());
+        match (frente, palavra) {
+            (true, false) => (i + 1).min(t.len()),
+            (false, false) => i.saturating_sub(1),
+            (true, true) => {
+                i = t[i..].iter().position(|c| *c == ' ').map_or(t.len(), |k| i + k);
+                while i < t.len() && t[i] == ' ' {
+                    i += 1;
+                }
+                i
+            }
+            (false, true) => {
+                while i > 0 && t[i - 1] == ' ' {
+                    i -= 1;
+                }
+                while i > 0 && t[i - 1] != ' ' {
+                    i -= 1;
+                }
+                i
+            }
+        }
+    }
+    fn no_ponto(&self, x: f64) -> usize {
+        let l = (x.floor() as i32 - self.canto().0).min(self.largura());
+        self.comeco.get() + cabe(self.texto.borrow()[self.comeco.get()..].iter().copied(), l).len()
+    }
+}
+/// `StringUtil.isAllowedChatCharacter`.
+fn letra_boa(c: char) -> bool {
+    c != '§' && c >= ' ' && c != '\u{7f}'
+}
+impl PecaV for Campo {
+    fn base(&self) -> &PecaBase {
+        &self.peca
+    }
+    fn ponteiro(&self) -> Option<Traco> {
+        Some(Traco::Escreve)
+    }
+    fn focou(&self) {
+        self.desde.set(milis());
+    }
+    fn clica(self: Rc<Self>, c: Clique, duplo: bool) -> J<bool> {
+        if c.botao != 0 || !self.peca.ativa() {
+            return Ok(false);
+        }
+        self.anda(self.no_ponto(c.x), c.modos & 1 != 0);
+        if duplo {
+            self.anda(self.passo(false, true), false);
+            self.anda(self.passo(true, true), true);
+        }
+        Ok(true)
+    }
+    fn arrasta(self: Rc<Self>, c: Clique, _dx: f64, _dy: f64) -> J<bool> {
+        self.anda(self.no_ponto(c.x), true);
+        Ok(true)
+    }
+    fn digita(self: Rc<Self>, c: char) -> J<bool> {
+        if !letra_boa(c) {
+            return Ok(false);
+        }
+        self.insere(&c.to_string())?;
+        Ok(true)
+    }
+    fn tecla(self: Rc<Self>, nome: &str, modos: i32) -> J<bool> {
+        let (shift, ctrl) = (modos & 1 != 0, modos & 2 != 0);
+        let so_ctrl = modos & 7 == 2;
+        match nome {
+            "backspace" => self.apaga(self.passo(false, ctrl))?,
+            "delete" => self.apaga(self.passo(true, ctrl))?,
+            "left" => self.anda(self.passo(false, ctrl), shift),
+            "right" => self.anda(self.passo(true, ctrl), shift),
+            "home" => self.anda(0, shift),
+            "end" => self.anda(self.texto.borrow().len(), shift),
+            "a" if so_ctrl => {
+                self.anda(self.texto.borrow().len(), false);
+                self.marca.set(0);
+            }
+            "c" if so_ctrl => motor().copia(&self.marcado()),
+            "v" if so_ctrl => self.insere(&motor().cola())?,
+            "x" if so_ctrl => {
+                motor().copia(&self.marcado());
+                self.insere("")?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+    /// `EditBox.extractWidgetRenderState`. A borda é uma caixa simples, e não a imagem do Minecraft.
+    fn conteudo(self: Rc<Self>, g: Pincel, _mx: i32, _my: i32, _a: f32) -> J<()> {
+        let foco = *self.peca.focused.borrow();
+        if self.borda.get() {
+            let c = self.peca.caixa();
+            g.caixa(c[0], c[1], c[2], c[3], if foco { -1 } else { 0xffa0_a0a0_u32 as i32 });
+            g.caixa(c[0] + 1, c[1] + 1, c[2] - 1, c[3] - 1, 0xff00_0000_u32 as i32);
+        }
+        let ((x0, y), cor, l) = (self.canto(), self.cor.get(), self.largura());
+        let (v, inicio) = (self.visivel(), self.comeco.get());
+        let pega = |a: usize, b: usize| v[a..b].iter().collect::<String>();
+        let k = self.cursor.get().checked_sub(inicio).filter(|k| *k <= v.len());
+        let pisca = foco && (milis() - self.desde.get()) / 300 % 2 == 0;
+        let mut x = x0;
+        if !v.is_empty() {
+            let a = pega(0, k.unwrap_or(v.len()));
+            g.texto(&a, x, y, cor, true);
+            x += Fonte.largura(&a) + 1;
+        }
+        let tam = self.texto.borrow().len();
+        let meio = self.cursor.get() < tam || tam >= self.maximo.get();
+        let mut cx = x;
+        match k {
+            None => cx = if self.cursor.get() > inicio { x0 + l } else { x0 },
+            Some(_) if meio => {
+                x -= 1;
+                cx = x;
+            }
+            _ => {}
+        }
+        if let Some(k) = k.filter(|k| *k < v.len()) {
+            g.texto(&pega(k, v.len()), x, y, cor, true);
+        }
+        if let Some(s) = self.sugestao.borrow().as_ref().filter(|_| v.is_empty() && !foco) {
+            g.texto(s, x, y, cor, true);
+        }
+        let marca = self.marca.get().saturating_sub(inicio).min(v.len());
+        if self.marca.get() != self.cursor.get() {
+            let mx = x0 + Fonte.largura(&pega(0, marca));
+            g.caixa(cx.min(x0 + l), y - 1, (mx - 1).min(x0 + l), y + 10, 0x8000_00ff_u32 as i32);
+        }
+        if pisca && k.is_some() {
+            if meio {
+                g.caixa(cx, y - 1, cx + 1, y + 10, cor);
+            } else {
+                g.texto("_", cx, y, cor, true);
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---- eventos do NeoForge ----

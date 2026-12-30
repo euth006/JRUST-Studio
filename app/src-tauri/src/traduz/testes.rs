@@ -161,7 +161,7 @@ public final class Meu {
       Screen s = e.getScreen();
       if (s instanceof TitleScreen) {
          e.addListener(new Botao(6, 8, Cor.ROSA, Component.translatable("m.abre"), () -> Minecraft.getInstance().gui.setScreen(new Lista(s))));
-         e.addListener(new Botao(6, 40, Cor.AZUL, Component.literal("falta"), () -> new java.util.zip.ZipFile("x").close()));
+         e.addListener(new Botao(6, 40, Cor.AZUL, Component.literal("falta"), () -> new java.util.Scanner("x").close()));
       }
    }
    private void aoTique(ClientTickEvent.Post e) {
@@ -278,13 +278,13 @@ rola true
   Texto("Lista2/7", [1, 2], -1, true)
   Solta
 voltou Some("title")
-erro jrust.NaoConvertido: usa new java.util.zip.ZipFile
+erro jrust.NaoConvertido: usa new java.util.Scanner
 abriu true
 "#
     );
     assert_eq!((estado(&c, "m.Lista"), estado(&c, "m.Cor"), estado(&c, "m.Meu")), ("toda", "toda", "parte"));
     let m = c.iter().find(|x| x["nome"] == "m.Meu").unwrap()["metodos"].as_array().unwrap().iter().find(|m| m["nome"] == "aoAbrir").unwrap();
-    assert_eq!(m["motivo"], "em parte: usa new java.util.zip.ZipFile");
+    assert_eq!(m["motivo"], "em parte: usa new java.util.Scanner");
 }
 
 /// Traduz sem compilar.
@@ -743,4 +743,39 @@ fn classes_internas_campos_que_mudam_e_try_com_valor() {
     // os valores vieram do Java 21 rodando a mesma classe
     assert_eq!(s, "[a]/8 true 1\nfalse 2nz\ncerto12 vazio nada-1 ruim-1\na,B,b,C,É,é,Aa,aa\nx1y20 um-muitos\n0.3|0.25 ok\n1.0|1.01 ok\n0.1|0.05 ok\n-0.0|-0.04 ok\n12345.7|12345.68 ok\n10000000000.0|10000000000.00 ok\n0.0|0.00 ok\n10.0|9.96 ok\nbbtruenenhumfalse\nzerooutro\n");
     assert_eq!([estado(&c, "m.R"), estado(&c, "m.R$Linha"), estado(&c, "m.R$Vazio"), estado(&c, "m.U")], ["toda"; 4], "{c:#?}");
+}
+
+/// Uma ficha `.toml`, um `.jar` dentro do outro, um manifesto e um PNG de 3 por 2.
+fn zip_de_teste() -> Vec<u8> {
+    use base64::Engine;
+    use std::io::Write;
+    let faz = |v: &[(&str, &[u8])]| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (n, b) in v {
+            z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    };
+    let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGNgZGJmgWEGZA4AAwgAPQa5pJUAAAAASUVORK5CYII=").unwrap();
+    let ficha = "# ficha\n[[mods]]\nmodId = \"um\"\nautores = [\"Ana\", \"Zé\"]\n[[mods]]\nmodId = \"dois\"\nautores = \"  \"\n[[dependencies.um]]\nmodId = \"dois\"\nobriga = true\n[[dependencies.um]]\nmodId = 'três'\n";
+    faz(&[("a.toml", ficha.as_bytes()), ("d.jar", &faz(&[("p/", b""), ("p/q.txt", b"abc")])), ("M.MF", b"Manifest-Version: 1.0\r\nImplementation-Version: 1.2\r\n .3\r\n\r\n"), ("i.png", &png)])
+}
+#[test]
+fn zip_toml_json_manifesto_e_png_como_no_java() {
+    let d = pasta("leitor-dados");
+    std::fs::write(d.join("x.zip"), zip_de_teste()).unwrap();
+    std::fs::write(d.join("y.zip"), "nada").unwrap();
+    let (s, c) = roda("leitor", &[("m.Leitor", include_str!("casos/Leitor.java"))], &format!("teste::leitor::Leitor::main(Vetor::de(vec![{:?}.to_string()])).unwrap();", d.to_string_lossy()));
+    std::fs::remove_dir_all(d).unwrap();
+    // leitor.txt é o que o Java 21 escreve, com o night-config 3.8.3 e o Gson 2.14
+    assert_eq!(s, include_str!("casos/leitor.txt").replace('\r', ""));
+    assert_eq!(estado(&c, "m.Leitor"), "toda", "{c:#?}");
+}
+#[test]
+fn lista_que_rola_e_campo_de_texto() {
+    let (s, c) = roda("busca", &[("m.Rolo", include_str!("casos/Rolo.java")), ("m.Busca", include_str!("casos/Busca.java"))], include_str!("casos/busca.rs"));
+    // busca.txt veio do mesmo código em Java, com uma imitação das telas do Minecraft também em Java
+    assert_eq!(s, include_str!("casos/busca.txt").replace('\r', ""));
+    assert_eq!([estado(&c, "m.Rolo"), estado(&c, "m.Busca")], ["toda"; 2], "{c:#?}");
 }

@@ -12,6 +12,7 @@ pub type R<T> = Result<T, String>;
 
 const APOIO: &str = include_str!("apoio.rs");
 const JOGO: &str = include_str!("jogo.rs");
+const PACOTES: &str = include_str!("pacotes.rs");
 const HORIZON: &str = include_str!("horizon.rs");
 /// O começo do mod no Horizon: cada método é um momento do jogo.
 const GANCHOS: &str = r#"
@@ -20,8 +21,8 @@ struct DoJrust;
 
 #[mod_api::horizon_mod]
 impl mod_api::Hooks for DoJrust {
-    fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
-        horizon::registra(r);
+    fn register(&self, r: &mut dyn mod_api::Registrar, c: &mod_api::RegistrationContext) {
+        horizon::registra(r, c);
     }
     fn client_tick_pre(&self, host: &mut dyn mod_api::ClientHost, _: &mut mod_api::ClientTickPreEvent) {
         horizon::tique(host);
@@ -40,6 +41,15 @@ impl mod_api::Hooks for DoJrust {
     }
     fn screen_key_pressed_pre(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenKeyPressedPreEvent<'_>) -> mod_api::Flow {
         horizon::tecla(host, e.screen, e.key, e.modifiers)
+    }
+    fn screen_mouse_dragged_pre(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenMouseDraggedPreEvent<'_>) -> mod_api::Flow {
+        horizon::arrasta(host, e.screen, e.delta, e.button, e.modifiers)
+    }
+    fn screen_mouse_button_released_pre(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenMouseButtonReleasedPreEvent<'_>) -> mod_api::Flow {
+        horizon::solta(host, e.screen, e.button)
+    }
+    fn screen_char_typed_pre(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenCharTypedPreEvent<'_>) -> mod_api::Flow {
+        horizon::digita(host, e.screen, e.c)
     }
 }
 "#;
@@ -137,7 +147,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
             let mut us: Vec<String> = prontas.iter().enumerate().filter(|(j, _)| p.cs[*j].modulo == c.modulo).filter_map(|(_, x)| x.as_ref()).flat_map(|x| x.usa.iter()).filter(|j| p.cs[**j].modulo != c.modulo && !p.sem.contains_key(j)).map(|j| format!("use crate::{}::{};\n", p.cs[*j].modulo, p.cs[*j].rust)).collect();
             us.sort();
             us.dedup();
-            arqs.insert(a.clone(), format!("use crate::apoio::*;\n{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, us.concat()));
+            arqs.insert(a.clone(), format!("use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));
             let mut m = c.modulo.as_str();
             loop {
                 let (pai, f) = m.rsplit_once("::").unwrap_or(("", m));
@@ -163,7 +173,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
     for (pai, v) in &mods {
         let l: String = v.iter().map(|m| format!("pub mod {m};\n")).collect();
         if pai.is_empty() {
-            arqs.insert("src/lib.rs".into(), format!("//! Convertido de Java pelo JRUST Studio. O que ficou para revisar está marcado com `NÃO CONVERTIDO`.\n#![allow(dead_code, unused, unreachable_code, clippy::all)]\n\n#[macro_use]\npub mod apoio;\n{}{l}", if p.jogo.get() { "pub mod jogo;\n" } else { "" }));
+            arqs.insert("src/lib.rs".into(), format!("//! Convertido de Java pelo JRUST Studio. O que ficou para revisar está marcado com `NÃO CONVERTIDO`.\n#![allow(dead_code, unused, unreachable_code, clippy::all)]\n\n#[macro_use]\npub mod apoio;\n{}{}{l}", if p.jogo.get() { "pub mod jogo;\n" } else { "" }, if p.pacotes.get() { "pub mod pacotes;\n" } else { "" }));
         } else {
             let a = arquivo(pai);
             let t = arqs.remove(&a).unwrap_or_default();
@@ -177,6 +187,11 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
     arqs.insert("src/apoio.rs".into(), APOIO.into());
     if p.jogo.get() {
         arqs.insert("src/jogo.rs".into(), JOGO.into());
+    }
+    if p.pacotes.get() {
+        // as telas não conhecem as imagens; quem usa as duas recebe a ligação
+        let liga = if p.jogo.get() { "impl crate::jogo::Pixels for Imagem {\n    fn pixels(self) -> (i32, i32, Vec<u8>) {\n        (self.largura(), self.altura(), self.rgba().to_vec())\n    }\n}\n" } else { "" };
+        arqs.insert("src/pacotes.rs".into(), format!("{PACOTES}{liga}"));
     }
     arqs.insert("Cargo.toml".into(), format!("[package]\nname = \"{id}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\npublish = false\n\n[workspace]\n"));
     (arqs, onde)

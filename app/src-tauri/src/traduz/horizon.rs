@@ -3,8 +3,8 @@
 #![allow(clippy::all)]
 
 use crate::apoio::Texto;
-use crate::jogo::{self, Traco};
-use mod_api::{ClientHost, CursorShape, DrawContext, Flow, KeyRegistration, ModToast, Registrar, ScreenView, SoundPlay, Text};
+use crate::jogo::{self, Id, Motor, Traco};
+use mod_api::{ClientHost, CursorShape, DrawContext, Flow, Identifier, InstanceDirectory, KeyRegistration, LoadedMods, ModToast, Registrar, RegistrationContext, ScreenView, SoundPlay, Text};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -25,7 +25,7 @@ impl Aberto {
         unsafe { &*self.0 }
     }
 }
-impl jogo::Motor for Aberto {
+impl Motor for Aberto {
     fn largura(&self, t: &str) -> i32 {
         self.host().text_width(&Text::literal(t)).unwrap_or(0)
     }
@@ -41,6 +41,38 @@ impl jogo::Motor for Aberto {
     }
     fn coberto(&self) -> bool {
         self.host().reload_overlay_visible()
+    }
+    fn pasta(&self) -> String {
+        self.host().instance_dir().to_string_lossy().into()
+    }
+    fn versao_do_mod(&self, id: &str) -> Option<String> {
+        self.host().mods().get(id).map(|m| m.version().into())
+    }
+    fn copia(&self, t: &str) {
+        self.host().set_clipboard_text(t);
+    }
+    fn cola(&self) -> String {
+        self.host().clipboard_text().unwrap_or_default()
+    }
+}
+
+/// O nome de uma textura do mod no Horizon, que só aceita texturas com o nome do próprio mod.
+fn textura(id: &Id) -> String {
+    format!("{}:jrust/{}/{}", crate::ID, id.0, id.1)
+}
+/// Manda para a placa de vídeo as imagens que o mod registrou.
+fn texturas(host: &mut dyn ClientHost) {
+    for (id, l, a, pontos) in jogo::texturas() {
+        let nome = textura(&id);
+        let Some(n) = Identifier::parse_namespaced(&nome) else {
+            eprintln!("[{}] nome de textura que o Horizon não aceita: {nome}", crate::ID);
+            continue;
+        };
+        // registrar de novo troca a imagem, como no Minecraft
+        let _ = host.free_dynamic_texture(&n);
+        if let Err(e) = host.create_dynamic_texture(&n, l as u32, a as u32, &pontos) {
+            eprintln!("[{}] o Horizon recusou a textura {nome}: {e:?}", crate::ID);
+        }
     }
 }
 
@@ -60,9 +92,43 @@ fn com<X>(host: &dyn ClientHost, se_falhar: X, f: impl FnOnce() -> X) -> X {
     })
 }
 
+/// O pouco que se sabe do jogo enquanto ele ainda carrega os mods.
+struct Carregando {
+    pasta: Option<String>,
+    mods: LoadedMods,
+}
+impl Motor for Carregando {
+    fn largura(&self, t: &str) -> i32 {
+        jogo::SemJogo.largura(t)
+    }
+    fn quebra(&self, t: &str, l: i32) -> Vec<String> {
+        jogo::SemJogo.quebra(t, l)
+    }
+    fn traduz(&self, chave: &str, args: &[String]) -> String {
+        jogo::SemJogo.traduz(chave, args)
+    }
+    fn no_mundo(&self) -> bool {
+        false
+    }
+    fn coberto(&self) -> bool {
+        true
+    }
+    fn pasta(&self) -> String {
+        self.pasta.clone().unwrap_or_else(|| jogo::SemJogo.pasta())
+    }
+    fn versao_do_mod(&self, id: &str) -> Option<String> {
+        self.mods.get(id).map(|m| m.version().into())
+    }
+}
 /// As teclas do mod entram em Opções, Controles.
-pub fn registra(r: &mut dyn Registrar) {
-    for a in catch_unwind(|| jogo::liga(crate::comeca)).unwrap_or_default() {
+pub fn registra(r: &mut dyn Registrar, c: &RegistrationContext) {
+    let pasta = match c.instance_dir() {
+        Ok(InstanceDirectory::Unix(b)) => String::from_utf8(b.clone()).ok(),
+        Ok(InstanceDirectory::Windows(b)) => String::from_utf16(b).ok(),
+        _ => None,
+    };
+    let motor = Rc::new(Carregando { pasta, mods: c.mods().clone() });
+    for a in catch_unwind(AssertUnwindSafe(|| jogo::com_motor(motor, || jogo::liga(crate::comeca)))).unwrap_or_default() {
         r.register_key_mapping(KeyRegistration::new(&a.nome, &a.tecla).label(&a.nome).category(&format!("key.category.{}.{}", a.categoria.0, a.categoria.1)));
     }
 }
@@ -96,6 +162,10 @@ pub fn tique(host: &mut dyn ClientHost) {
         acompanha(host);
         jogo::tique();
     });
+    texturas(host);
+    for (t, m) in jogo::avisos() {
+        let _ = host.add_toast(ModToast::new(Text::literal(t)).description(Text::literal(m)));
+    }
     if jogo::troca_pedida() {
         troca(host);
     }
@@ -186,6 +256,12 @@ pub fn desenha(host: &dyn ClientHost, d: &mut dyn DrawContext, s: &ScreenView<'_
             Traco::Borra => d.blur_behind(),
             Traco::Panorama => {}
             Traco::Mao => d.request_cursor(CursorShape::PointingHand),
+            Traco::Escreve => d.request_cursor(CursorShape::Ibeam),
+            Traco::CaixaF([x0, y0, x1, y1], cor) => d.fill([x0, y0, x1 - x0, y1 - y0], cor as u32),
+            Traco::TextoF(t, em, tam, cor, sombra) => d.text_scaled(&t, em, cor as u32, sombra, tam),
+            Traco::Imagem(id, [x0, y0, x1, y1], [u0, v0, u1, v1]) => {
+                d.sprite_quad(&textura(&id), [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], None);
+            }
             Traco::Dica(t) => {
                 let _ = d.gui_tooltip(&[Text::literal(t)], s.mouse);
             }
@@ -207,4 +283,13 @@ pub fn rola(host: &dyn ClientHost, s: &ScreenView<'_>, [x, y]: [f64; 2]) -> Flow
 }
 pub fn tecla(host: &dyn ClientHost, s: &ScreenView<'_>, nome: &str, modos: u32) -> Flow {
     fluxo(com(host, false, || nossa_vez(host, s) && jogo::tecla(nome, modos as i32)))
+}
+pub fn arrasta(host: &dyn ClientHost, s: &ScreenView<'_>, [dx, dy]: [f32; 2], botao: i32, modos: u32) -> Flow {
+    fluxo(com(host, false, || nossa_vez(host, s) && jogo::arrasta(s.mouse[0] as f64, s.mouse[1] as f64, dx as f64, dy as f64, botao, modos as i32)))
+}
+pub fn solta(host: &dyn ClientHost, s: &ScreenView<'_>, botao: i32) -> Flow {
+    fluxo(com(host, false, || nossa_vez(host, s) && jogo::solta(botao)))
+}
+pub fn digita(host: &dyn ClientHost, s: &ScreenView<'_>, c: char) -> Flow {
+    fluxo(com(host, false, || nossa_vez(host, s) && jogo::digita(c)))
 }
