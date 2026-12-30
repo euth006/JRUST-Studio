@@ -36,8 +36,10 @@ const ponto = (sel, texto) => `(()=>{for(const e of document.querySelectorAll(${
   if(!e.offsetWidth||e.disabled||${s(texto ?? '')}&&!e.textContent.includes(${s(texto ?? '')}))continue;
   e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,q=document.elementFromPoint(x,y);
   if(q&&e.contains(q))return{x,y}}return null})()`;
+/* o que estava no caminho do clique */
+const porque = async sel => '\n' + await js(`(()=>{const E=[...document.querySelectorAll(${s(sel)})],d=document.querySelector('#dlg');return 'Tela: '+cur+', janela '+innerWidth+'x'+innerHeight+(d.open?', caixa aberta: '+d.innerText.slice(0,200):'')+E.slice(0,3).map(e=>{const r=e.getBoundingClientRect(),q=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return '\\n'+e.outerHTML.slice(0,150)+' em '+[r.x,r.y,r.width,r.height].map(Math.round)+(e.disabled?', desligado':'')+', por cima: '+(q?.outerHTML.slice(0,150)??'nada')}).join('')})()`);
 const clica = async (sel, texto, seg) => {
-  const p = await ate(`dar para clicar em ${sel} ${texto ?? ''}`, ponto(sel, texto), seg);
+  const p = await ate(`dar para clicar em ${sel} ${texto ?? ''}`, ponto(sel, texto), seg).catch(async e => { e.message += await porque(sel); throw e; });
   for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await cdp('Input.dispatchMouseEvent', { type, ...p, button: type == 'mouseMoved' ? 'none' : 'left', clickCount: type == 'mouseMoved' ? 0 : 1 });
 };
 const tecla = async (key, code, vk, modifiers = 0) => {
@@ -127,6 +129,8 @@ after(() => {
 afterEach(async t => {
   if (ws) {
     const { data } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 60 });
+    // o endereço dos artefatos nem sempre abre: a tela da falha vai também no registro
+    if (!t.passed) console.log('TELA ' + t.name + ' ' + data);
     writeFileSync(join('telas', t.name.replace(/[^\p{L}\d]+/gu, '-') + '.jpg'), Buffer.from(data, 'base64'));
   }
   assert.deepEqual(falhas.splice(0), [], 'a interface não pode ter erros');
