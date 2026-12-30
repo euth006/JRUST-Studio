@@ -9,9 +9,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Quantos tiques esperar o jogo aceitar uma tela, como quando outra ainda está fechando.
 const ESPERA: u32 = 20;
+/// O jogo não disse a pasta dele ao carregar, e o jogador ainda não foi avisado.
+static SEM_PASTA: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static TENTOU: Cell<u32> = const { Cell::new(0) };
     static AVISADOS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -127,6 +130,10 @@ pub fn registra(r: &mut dyn Registrar, c: &RegistrationContext) {
         Ok(InstanceDirectory::Windows(b)) => String::from_utf16(b).ok(),
         _ => None,
     };
+    if pasta.is_none() {
+        eprintln!("[{}] o Horizon não informou a pasta do jogo ({:?}). Ao carregar, o mod usou {}", crate::ID, c.instance_dir(), jogo::SemJogo.pasta());
+        SEM_PASTA.store(true, Ordering::Relaxed);
+    }
     let motor = Rc::new(Carregando { pasta, mods: c.mods().clone() });
     for a in catch_unwind(AssertUnwindSafe(|| jogo::com_motor(motor, || jogo::liga(crate::comeca)))).unwrap_or_default() {
         r.register_key_mapping(KeyRegistration::new(&a.nome, &a.tecla).label(&a.nome).category(&format!("key.category.{}.{}", a.categoria.0, a.categoria.1)));
@@ -151,7 +158,19 @@ fn acompanha(host: &dyn ClientHost) {
     }
 }
 
+/// O tamanho da janela, para quem pergunta antes do primeiro desenho.
+fn mede(host: &dyn ClientHost) {
+    if let (Some([l, a]), Some(e @ 1..)) = (host.window_size(), host.gui_scale()) {
+        if l > 0 && a > 0 {
+            jogo::janela(l.div_ceil(e) as i32, a.div_ceil(e) as i32);
+        }
+    }
+}
+
 pub fn tique(host: &mut dyn ClientHost) {
+    if jogo::sem_tamanho() {
+        com(host, (), || mede(host));
+    }
     let atalhos = com(host, vec![], || jogo::liga(crate::comeca));
     for a in atalhos {
         while host.consume_click(crate::ID, &a.nome) {
@@ -166,8 +185,12 @@ pub fn tique(host: &mut dyn ClientHost) {
     for (t, m) in jogo::avisos() {
         let _ = host.add_toast(ModToast::new(Text::literal(t)).description(Text::literal(m)));
     }
-    if jogo::troca_pedida() {
-        troca(host);
+    if jogo::troca_pedida() && !troca(host) {
+        eprintln!("[{}] o jogo não deixou a tela do mod abrir depois de {ESPERA} tentativas; está aberta: {:?}", crate::ID, host.current_screen().map(|s| s.id));
+        avisa(host, "O jogo não deixou a tela do mod abrir. Tente de novo", "The game didn't let the mod's screen open. Try again");
+    }
+    if SEM_PASTA.swap(false, Ordering::Relaxed) {
+        avisa(host, "O jogo não informou a pasta dele. O mod pode ter lido outra", "The game didn't report its folder. The mod may have read another one");
     }
     let clicou = jogo::cliques() > 0;
     if clicou {
@@ -191,8 +214,8 @@ pub fn tique(host: &mut dyn ClientHost) {
         avisa(host, "O mod teve um erro. Veja o registro do jogo", "The mod hit an error. See the game log");
     }
 }
-/// Abre no jogo a tela que o mod pediu.
-fn troca(host: &mut dyn ClientHost) {
+/// Abre no jogo a tela que o mod pediu. `false` quando desiste.
+fn troca(host: &mut dyn ClientHost) -> bool {
     let quer = jogo::Gui.tela();
     let feito = match quer.as_ref().map(|t| t.nativa()) {
         Some(None) if na_nossa(host) => true,
@@ -207,6 +230,10 @@ fn troca(host: &mut dyn ClientHost) {
             if x == Some(Some("paused")) && host.playing() {
                 host.open_pause_screen();
             }
+            // `setScreen(null)` também fecha uma tela do jogo, como a pausa
+            if x.is_none() && host.playing() && host.current_screen().is_some() {
+                host.close_screen();
+            }
             true
         }
     };
@@ -215,6 +242,7 @@ fn troca(host: &mut dyn ClientHost) {
         TENTOU.with(|t| t.set(0));
         jogo::troca_feita();
     }
+    feito || n < ESPERA
 }
 fn avisa(host: &dyn ClientHost, pt: &str, en: &str) {
     let lingua = host.text_string(&Text::translate("language.code", vec![])).unwrap_or_default();
@@ -225,6 +253,7 @@ fn avisa(host: &dyn ClientHost, pt: &str, en: &str) {
 pub fn tela_abriu(host: &dyn ClientHost, s: &ScreenView<'_>) {
     com(host, (), || {
         acompanha(host);
+        mede(host);
         if nossa_vez(host, s) {
             jogo::tela_pronta();
         }

@@ -88,8 +88,8 @@ struct Estado {
     clicada: Option<Peca>,
     /// A peça que o ponteiro está arrastando.
     presa: Option<Peca>,
-    /// Quando e com que botão foi o último clique.
-    ultimo: Option<(i64, i32)>,
+    /// Quando, com que botão e em que tela foi o último clique que alguém recebeu.
+    ultimo: Option<(i64, i32, Weak<dyn TelaV>)>,
 }
 thread_local! {
     static JOGO: RefCell<Estado> = RefCell::new(Estado {
@@ -160,7 +160,7 @@ impl Gui {
         }
         // fora de um mundo, sem tela é a tela inicial
         let t = t.or_else(|| (!motor().no_mundo()).then(|| Nativa::nova("title") as Tela));
-        com(|e| (e.tela, e.trocou, e.presa, e.ultimo) = (t.clone(), true, None, None));
+        com(|e| (e.tela, e.trocou, e.presa) = (t.clone(), true, None));
         match t {
             Some(t) if t.nativa().is_none() => prepara(&t),
             _ => Ok(()),
@@ -200,7 +200,9 @@ impl<T: Clone + 'static> Futuro<T> {
                 e.0 = Some(r.clone());
                 std::mem::take(&mut e.1)
             };
-            v.iter().try_for_each(|g| g(r.clone().ok(), r.clone().err()))
+            // no Java, o último a pedir recebe primeiro, e o erro de um não chega aos outros
+            v.iter().rev().for_each(|g| roda(g(r.clone().ok(), r.clone().err())));
+            Ok(())
         }));
         eu
     }
@@ -788,6 +790,10 @@ pub fn janela(l: i32, a: i32) {
         }
     }
 }
+/// O tamanho da janela ainda não foi dito.
+pub fn sem_tamanho() -> bool {
+    com(|e| e.tamanho == (0, 0))
+}
 /// Uma tela do próprio jogo está aberta; `None` é o jogo sem tela.
 pub fn tela_do_jogo(id: Option<&str>) {
     let atual = Gui.tela();
@@ -845,9 +851,10 @@ fn clica_em(v: &[Peca], c: Clique, duplo: bool) -> J<Option<(Peca, bool)>> {
 pub fn clica(x: f64, y: f64, botao: i32, modos: i32) -> bool {
     let Some(t) = Gui.tela() else { return false };
     let agora = milis();
+    // como em `MouseHandler`: vale o mesmo botão na mesma tela, mesmo que em outra peça
     let duplo = com(|e| {
         (e.clicada, e.presa) = (None, None);
-        e.ultimo.replace((agora, botao)).is_some_and(|(q, b)| b == botao && agora - q < 250)
+        e.ultimo.as_ref().is_some_and(|(q, b, u)| *b == botao && agora - q < 250 && std::ptr::addr_eq(u.as_ptr(), Rc::as_ptr(&t)))
     });
     let r = clica_em(&t.base().pecas(), Clique { x, y, botao, modos }, duplo).and_then(|r| {
         // o clique pode ter trocado os botões da tela
@@ -861,7 +868,12 @@ pub fn clica(x: f64, y: f64, botao: i32, modos: i32) -> bool {
     match r {
         Ok(None) => false,
         Ok(Some((p, fez))) => {
-            com(|e| e.presa = Some(p).filter(|_| fez && botao == 0));
+            com(|e| {
+                e.presa = Some(p).filter(|_| fez && botao == 0);
+                if fez {
+                    e.ultimo = Some((agora, botao, Rc::downgrade(&t)));
+                }
+            });
             fez || t.nativa().is_none()
         }
         Err(e) => {
@@ -998,7 +1010,7 @@ impl RoloBase {
     pub fn linhas(&self) -> Vec<Linha> {
         self.linhas.borrow().clone()
     }
-    /// `replaceEntries`.
+    /// `replaceEntries`. Como no Minecraft, o foco não muda: se estava numa linha que saiu, continua nela.
     pub fn troca_linhas(&self, v: Vec<Linha>) {
         for l in &v {
             *l.linha().height.borrow_mut() = self.item;
@@ -1203,6 +1215,10 @@ impl Campo {
         self.maximo.set(n.max(0) as usize);
         if self.texto.borrow().len() > self.maximo.get() {
             self.texto.borrow_mut().truncate(self.maximo.get());
+            // o Minecraft deixa o cursor depois do fim e cai ao desenhar; aqui ele volta para o texto
+            let tam = self.texto.borrow().len();
+            self.marca.set(self.marca.get().min(tam));
+            self.anda(self.cursor.get(), true);
             return self.mudou();
         }
         Ok(())
@@ -1324,8 +1340,10 @@ impl PecaV for Campo {
         }
         self.anda(self.no_ponto(c.x), c.modos & 1 != 0);
         if duplo {
+            // o fim da palavra conta de onde foi o clique, e não do começo dela
+            let fim = self.passo(true, true);
             self.anda(self.passo(false, true), false);
-            self.anda(self.passo(true, true), true);
+            self.anda(fim, true);
         }
         Ok(true)
     }
