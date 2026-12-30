@@ -1507,7 +1507,8 @@ const DESENHA: &str = r#"
 #[test]
 fn modelos_do_mod_desenham_como_no_java() {
     let (s, c) = roda_de("camadas", CAMADAS, &Pacote::default(), &|e| DESENHA.replace("ENTRADA", &format!("use teste::*;\n    {e}")));
-    assert_eq!(s, include_str!("casos/camadas/desenhos.txt"));
+    // no Windows, o git traz o arquivo com `\r\n`
+    assert_eq!(s, include_str!("casos/camadas/desenhos.txt").replace("\r\n", "\n"));
     assert_eq!(motivos(&c), [""; 0]);
     assert!(!format!("{c:?}").contains("gancho$"));
 }
