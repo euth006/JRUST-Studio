@@ -1384,20 +1384,28 @@ impl Somavel for i64 {
 }
 
 /// `Stream`: cada item passa por todos os passos antes do próximo, como no Java.
-pub struct Fluxo<'a, T>(Box<dyn Iterator<Item = J<T>> + 'a>);
+///
+/// O número é quantos itens vão sair, quando dá para saber sem passar por eles: nesse caso `count` não
+/// roda os passos, também como no Java.
+pub struct Fluxo<'a, T>(Box<dyn Iterator<Item = J<T>> + 'a>, Option<i64>);
 impl<'a, T: Clone + 'a> Fluxo<'a, T> {
     pub fn de(v: Vec<T>) -> Self {
-        Fluxo(Box::new(v.into_iter().map(Ok)))
+        let n = v.len() as i64;
+        Fluxo(Box::new(v.into_iter().map(Ok)), Some(n))
+    }
+    /// Um fluxo que no Java não sabe o próprio tamanho.
+    pub fn sem_tamanho(self) -> Self {
+        Fluxo(self.0, None)
     }
     pub fn filtra(self, mut f: impl FnMut(T) -> J<bool> + 'a) -> Self {
         Fluxo(Box::new(self.0.filter_map(move |x| match x.and_then(|x| Ok((f(x.clone())?, x))) {
             Ok((true, x)) => Some(Ok(x)),
             Ok(_) => None,
             Err(e) => Some(Err(e)),
-        })))
+        })), None)
     }
     pub fn troca<U: Clone + 'a>(self, mut f: impl FnMut(T) -> J<U> + 'a) -> Fluxo<'a, U> {
-        Fluxo(Box::new(self.0.map(move |x| f(x?))))
+        Fluxo(Box::new(self.0.map(move |x| f(x?))), self.1)
     }
     pub fn itens(self) -> J<Vec<T>> {
         self.0.collect()
@@ -1429,29 +1437,43 @@ impl<'a, T: Clone + 'a> Fluxo<'a, T> {
         Ok(self.itens()?.into_iter().fold(T::ZERO, T::mais))
     }
     pub fn conta(self) -> J<i64> {
-        self.itens().map(|v| v.len() as i64)
+        self.1.map_or_else(|| self.0.map(|x| x.map(|_| 1)).sum(), Ok)
     }
+    /// Os itens pulados passam pelos passos anteriores, e um erro neles aparece.
     pub fn pula(self, n: i64) -> Self {
-        Fluxo(Box::new(self.0.skip(n as usize)))
+        let mut falta = n;
+        let fica = self.0.filter(move |x| {
+            let pula = falta > 0 && x.is_ok();
+            falta -= pula as i64;
+            !pula
+        });
+        Fluxo(Box::new(fica), self.1.map(|t| (t - n).max(0)))
     }
     pub fn ate(self, n: i64) -> Self {
-        Fluxo(Box::new(self.0.take(n as usize)))
+        Fluxo(Box::new(self.0.take(n as usize)), self.1.map(|t| t.min(n)))
     }
     pub fn ordena(self) -> J<Self>
     where
         T: Ordenavel,
     {
-        let mut v = self.itens()?;
-        v.sort_by(T::ordem);
-        Ok(Self::de(v))
+        self.ordena_por(|a, b| Ok(T::ordem(a, b)))
     }
-    pub fn ordena_por(self, mut f: impl FnMut(&T, &T) -> J<Ordering>) -> J<Self> {
-        let (mut v, mut erro) = (self.itens()?, None);
-        v.sort_by(|a, b| f(a, b).unwrap_or_else(|e| {
-            erro.get_or_insert(e);
-            Ordering::Equal
-        }));
-        erro.map_or(Ok(Self::de(v)), Err)
+    /// Só ordena quando alguém pede o primeiro item.
+    pub fn ordena_por(self, mut f: impl FnMut(&T, &T) -> J<Ordering> + 'a) -> J<Self> {
+        let (tudo, tam) = (self.0, self.1);
+        let em_ordem = move || -> J<Vec<T>> {
+            let (mut v, mut erro) = (tudo.collect::<J<Vec<T>>>()?, None);
+            v.sort_by(|a, b| f(a, b).unwrap_or_else(|e| {
+                erro.get_or_insert(e);
+                Ordering::Equal
+            }));
+            erro.map_or(Ok(v), Err)
+        };
+        let itens = std::iter::once_with(em_ordem).flat_map(|v| match v {
+            Ok(v) => v.into_iter().map(Ok).collect::<Vec<_>>(),
+            Err(e) => vec![Err(e)],
+        });
+        Ok(Fluxo(Box::new(itens), tam))
     }
     pub fn unicos(self) -> Self
     where
@@ -1657,7 +1679,7 @@ pub mod arquivos {
         for e in fs::read_dir(&p.0).map_err(|e| io(e, p))? {
             v.push(Caminho(e.map_err(|e| io(e, p))?.path()));
         }
-        Ok(Fluxo::de(v))
+        Ok(Fluxo::de(v).sem_tamanho())
     }
     pub fn abre(p: &Caminho, cria: bool, escreve: bool, zera: bool) -> J<Canal> {
         let f = fs::OpenOptions::new().read(!escreve).write(escreve).create(cria && escreve).truncate(zera).open(&p.0).map_err(|e| io(e, p))?;

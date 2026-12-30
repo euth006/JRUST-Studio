@@ -120,6 +120,10 @@ pub struct Projeto {
     tardios: HashSet<String>,
     /// Campos estáticos que ficaram de fora, por `classe.campo`.
     sem_const: HashSet<String>,
+    /// Campos estáticos com valor que depende da ordem em que o Java carrega as classes, e por quê.
+    fora_de_ordem: HashMap<String, String>,
+    /// O que o valor inicial de cada campo estático lê e chama, por `classe.campo`.
+    inicio: HashMap<String, BTreeSet<String>>,
     /// Para cada classe, todas as que estão acima dela: as mães, da mais perto à mais longe, e as interfaces.
     todas_acima: Vec<Vec<usize>>,
     /// Interfaces de um método só que, mesmo assim, não são funções: outra a estende, ou uma classe troca um método pronto dela.
@@ -234,6 +238,19 @@ fn pura(e: &E) -> bool {
 fn fixos_diferentes<'e>(v: impl Iterator<Item = &'e E>) -> bool {
     let v: Vec<&E> = v.collect();
     v.len() < 2 || v.iter().enumerate().all(|(i, a)| matches!(a, E::Int(_) | E::Long(_) | E::Char(_) | E::Txt(_) | E::Bool(_)) && !v[..i].contains(a))
+}
+
+/// Se o valor vai escrito no código compilado, e existe antes de a classe carregar.
+fn constante_do_java(f: &Campo) -> bool {
+    fn fixo(e: &E) -> bool {
+        match e {
+            E::Int(_) | E::Long(_) | E::Real(..) | E::Char(_) | E::Txt(_) | E::Bool(_) => true,
+            E::Un(o, a) => o != "++" && o != "--" && fixo(a),
+            E::Bin(_, a, b) => fixo(a) && fixo(b),
+            _ => false,
+        }
+    }
+    f.fim && f.tipo.dims == 0 && (f.tipo.nome == "String" || PRIMS.contains(&f.tipo.nome.as_str())) && f.valor.as_ref().is_some_and(fixo)
 }
 
 /// Exceções do Java que o apoio conhece, pelo nome completo.
@@ -1181,6 +1198,9 @@ impl Projeto {
                 }
             }
             if !self.mudou {
+                self.confere_ordem(&v);
+            }
+            if !self.mudou {
                 return v;
             }
         }
@@ -1591,9 +1611,15 @@ impl Projeto {
             None if t.num() => E::Int(0),
             None => E::Nulo,
         };
+        if let Some(m) = self.fora_de_ordem.get(&vaga) {
+            return Err(m.clone());
+        }
         let mut g = Gera::novo(self, i, vaga.clone(), true);
         g.fecho = 1;
-        let x = g.expr(&e, Some(&t))?;
+        let x = g.expr(&e, Some(&t));
+        let chama = std::mem::take(&mut g.chama);
+        g.p.inicio.insert(vaga.clone(), chama);
+        let x = x?;
         if let Some(m) = g.falhou.take() {
             return Err(m);
         }
@@ -1692,9 +1718,8 @@ impl Projeto {
         if self.funcional(i).is_some() { Fun(i) } else if self.cs[i].aberta && !construtor { Dyn(i) } else { Cls(i) }
     }
     /// Métodos que compilam, mas acabam chamando algum que não foi convertido.
-    pub fn dependem(&self, ps: &[Option<Pronta>]) -> HashMap<String, String> {
-        let todos: HashMap<&str, &Saida> = ps.iter().flatten().flat_map(|p| &p.metodos).map(|m| (m.chave.as_str(), m)).collect();
-        // chamar pelo tipo aberto pode cair em qualquer classe que faz aquele método
+    /// Chamar pelo tipo aberto pode cair em qualquer classe que faz aquele método.
+    fn feitos(&self) -> HashMap<String, HashSet<String>> {
         let mut feitos: HashMap<String, HashSet<String>> = HashMap::new();
         for k in (0..self.cs.len()).filter(|k| self.concreta(*k)) {
             for t in self.todas_acima[k].iter().copied().chain([k]).filter(|t| self.cs[*t].aberta && !self.sem.contains_key(t)) {
@@ -1706,6 +1731,53 @@ impl Projeto {
                 }
             }
         }
+        feitos
+    }
+    /// O Java dá valor aos campos estáticos na ordem do arquivo, quando a classe carrega; aqui, cada um nasce na
+    /// primeira leitura. Só vai o campo em que isso dá no mesmo.
+    fn confere_ordem(&mut self, ps: &[Option<Pronta>]) {
+        let feitos = self.feitos();
+        let vazio = BTreeSet::new();
+        let metodos: HashMap<&str, &BTreeSet<String>> = ps.iter().flatten().flat_map(|p| &p.metodos).map(|m| (m.chave.as_str(), &m.chama)).collect();
+        let alcanca = |k: &String| {
+            let (mut vistos, mut fila) = (BTreeSet::new(), vec![k.clone()]);
+            while let Some(x) = fila.pop() {
+                let novos = self.inicio.get(&x).or_else(|| metodos.get(x.as_str()).copied()).unwrap_or(&vazio);
+                fila.extend(novos.iter().chain(feitos.get(&x).into_iter().flatten()).filter(|y| vistos.insert((*y).clone())).cloned());
+            }
+            vistos
+        };
+        let classe = |k: &str| k.split(['.', '#']).next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(usize::MAX);
+        let todos: Vec<(String, BTreeSet<String>)> = self.inicio.keys().map(|k| (k.clone(), alcanca(k))).collect();
+        let mut tocadas: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+        for (k, v) in &todos {
+            tocadas.entry(classe(k)).or_default().extend(v.iter().map(|x| classe(x)));
+        }
+        let mut ruins = vec![];
+        for (k, v) in &todos {
+            let i = classe(k);
+            let onde = |x: &str| self.cs[classe(x)].c.campos.iter().position(|f| x.split_once('.').is_some_and(|x| x.1 == f.nome));
+            let ruim = v.iter().filter(|x| x.contains('.')).find_map(|x| {
+                let (j, n) = (classe(x), x.split_once('.')?.1);
+                Some(if x == k || j == i && onde(x) >= onde(k) {
+                    format!("valor inicial que lê {n} antes de ele existir")
+                } else if !self.cs[j].c.campos[onde(x)?].fim {
+                    format!("valor inicial que depende de {n}, que muda")
+                } else if j != i && tocadas.get(&j).is_some_and(|t| t.contains(&i)) {
+                    format!("valor inicial que depende da ordem em que o Java carrega {} e {}", self.cs[i].c.nome, self.cs[j].c.nome)
+                } else {
+                    return None;
+                })
+            });
+            ruins.extend(ruim.map(|m| (k.clone(), m)));
+        }
+        for (k, m) in ruins {
+            self.mudou |= self.fora_de_ordem.insert(k, m).is_none();
+        }
+    }
+    pub fn dependem(&self, ps: &[Option<Pronta>]) -> HashMap<String, String> {
+        let todos: HashMap<&str, &Saida> = ps.iter().flatten().flat_map(|p| &p.metodos).map(|m| (m.chave.as_str(), m)).collect();
+        let feitos = self.feitos();
         let mut ruins: HashMap<String, String> = todos.values().filter(|m| m.motivo.is_some()).map(|m| (m.chave.clone(), String::new())).collect();
         loop {
             let novos: Vec<_> = todos.values().filter(|m| !ruins.contains_key(&m.chave)).filter_map(|m| m.chama.iter().flat_map(|c| std::iter::once(c).chain(feitos.get(c).into_iter().flatten())).filter(|c| **c != m.chave).find(|c| ruins.contains_key(*c)).map(|c| (m.chave.clone(), self.apelido(c)))).collect();
@@ -1952,7 +2024,7 @@ impl<'a> Gera<'a> {
                 None => campo(self.i, n),
             },
             E::Campo(a, n) if **a == E::Este => campo(self.i, n),
-            E::Campo(_, n) if n == "length" => int(),
+            E::Campo(_, n) if n == "length" && !self.p.cs.iter().any(|c| c.c.campos.iter().any(|f| f.nome == *n) || c.c.partes.iter().any(|f| f.1 == *n)) => int(),
             E::Indice(a, _) => self.tipo_java(a).and_then(|t| Some(TipoJ { dims: t.dims.checked_sub(1)?, ..t })),
             E::Chama(None, n, _) => {
                 let mut v = self.p.cs[self.i].c.metodos.iter().filter(|m| m.nome == *n).map(|m| &m.volta);
@@ -2160,6 +2232,25 @@ impl<'a> Gera<'a> {
             y => return Err(format!("troca de tipo para {}", self.p.nome(y))),
         })
     }
+    /// O que o Java procura numa coleção de `t`: `get` e `contains` aceitam qualquer objeto, e um número só é
+    /// igual a outro do mesmo tipo.
+    fn procurado(&mut self, e: &E, t: &Ty) -> R<String> {
+        let solto = if let L("Real", a) = t { &a[0] } else { t };
+        self.mesma_caixa(std::slice::from_ref(e), solto)?;
+        self.como(e, t)
+    }
+    /// Confere se cada valor vira a mesma classe do Java que `t`, quando é número, letra ou booleano.
+    fn mesma_caixa<'e>(&mut self, es: impl IntoIterator<Item = &'e E>, t: &Ty) -> R<()> {
+        if t.copia() {
+            for e in es {
+                let x = self.expr(e, None)?.t;
+                if x.sem_opt() != t && x != Nulo {
+                    return Err(format!("mistura {} com {}, que no Java são objetos diferentes", self.p.nome(&x), self.p.nome(t)));
+                }
+            }
+        }
+        Ok(())
+    }
     fn como(&mut self, e: &E, t: &Ty) -> R<String> {
         let x = self.expr(e, Some(t))?;
         self.conv(x, t, None)
@@ -2269,6 +2360,9 @@ impl<'a> Gera<'a> {
         }
         let Some(f) = info.c.campos.iter().find(|f| f.estatico && f.nome == n).cloned() else { return Ok(None) };
         self.tem(i)?;
+        if !constante_do_java(&f) {
+            self.chama.insert(format!("{i}.{n}"));
+        }
         if self.p.sem_const.contains(&format!("{i}.{n}")) {
             return Err(format!("usa {}.{n}, que não foi convertido", self.p.cs[i].c.nome));
         }
@@ -3786,6 +3880,7 @@ impl<'a> Gera<'a> {
                     (Some(t), None) => t,
                     _ => return Err(format!("{t}.of() sem dizer o tipo")),
                 };
+                self.mesma_caixa(args, &x)?;
                 let mut c = vec![];
                 for a in args {
                     c.push(self.como(a, &x)?);
@@ -3806,6 +3901,8 @@ impl<'a> Gera<'a> {
                     (_, _, [a, b, ..]) => (self.expr(a, None)?.t, self.expr(b, None)?.t),
                     _ => return Err("Map.of() sem dizer o tipo".into()),
                 };
+                self.mesma_caixa(args.iter().step_by(2), &a)?;
+                self.mesma_caixa(args.iter().skip(1).step_by(2), &b)?;
                 let mut c = vec![];
                 for x in args.chunks(2) {
                     c.push(format!("({}, {})", self.como(&x[0], &a)?, self.como(&x[1], &b)?));
@@ -4432,10 +4529,10 @@ impl<'a> Gera<'a> {
             (L("Mapa", a), _, _) => {
                 let (k, w) = (a[0].clone(), a[1].clone());
                 match (n, args) {
-                    ("get", [a]) => v(format!("{c}.em(&{})", self.como(a, &k)?), w.com_opt()),
-                    ("containsKey", [a]) => v(format!("{c}.tem(&{})", self.como(a, &k)?), Bool),
+                    ("get", [a]) => v(format!("{c}.em(&{})", self.procurado(a, &k)?), w.com_opt()),
+                    ("containsKey", [a]) => v(format!("{c}.tem(&{})", self.procurado(a, &k)?), Bool),
                     ("getOrDefault", [a, b]) => {
-                        let (a, b) = (self.como(a, &k)?, self.como(b, &w)?);
+                        let (a, b) = (self.procurado(a, &k)?, self.como(b, &w)?);
                         v(format!("{c}.em_ou(&{a}, {b})"), w)
                     }
                     ("put", [a, b]) => {
@@ -4443,7 +4540,7 @@ impl<'a> Gera<'a> {
                         v(self.falha(format!("{c}.poe({a}, {b})")), w.com_opt())
                     }
                     ("remove", [a]) => {
-                        let a = self.como(a, &k)?;
+                        let a = self.procurado(a, &k)?;
                         v(self.falha(format!("{c}.tira(&{a})")), w.com_opt())
                     }
                     ("size", []) => v(format!("{c}.tam()"), I32),
@@ -4476,7 +4573,7 @@ impl<'a> Gera<'a> {
                         v(self.falha(format!("Fluxo::de({c}.pares()).cada(|(a, b)| ({f})(a, b))")), Nada)
                     }
                     ("values", []) => v(format!("Lista::fixa({c}.valores())"), L("Lista", vec![w])),
-                    ("containsValue", [a]) if self.p.tem_hash(&w) => v(format!("{c}.valores().contains(&{})", self.como(a, &w)?), Bool),
+                    ("containsValue", [a]) if self.p.tem_hash(&w) => v(format!("{c}.valores().contains(&{})", self.procurado(a, &w)?), Bool),
                     ("firstKey" | "lastKey", []) => v(self.falha(format!("{c}.chave_da_ponta({})", n == "lastKey")), k),
                     ("keySet", []) => v(format!("{c}.chaves()"), L("Conjunto", vec![k])),
                     _ => return Err(nao(self)),
@@ -4589,6 +4686,8 @@ impl<'a> Gera<'a> {
                     }
                     ("toList", []) => v(format!("Lista::fixa({})", self.falha(format!("{c}.itens()"))), L("Lista", vec![i])),
                     ("findFirst", []) => v(self.falha(format!("{c}.primeiro()")), L("Option", vec![i])),
+                    // as coleções de java.util.concurrent não dizem o tamanho ao fluxo, e o tipo não mostra qual é
+                    ("count", []) if c.contains(".troca(") && self.p.cs.iter().any(|x| x.imports.iter().any(|i| i.starts_with("java.util.concurrent.Concurrent"))) => return Err("count depois de map, que o Java às vezes pula".into()),
                     ("count", []) => v(self.falha(format!("{c}.conta()")), I64),
                     ("sorted", [f]) => {
                         let (f, r) = (self.compara(f, &i)?, self.p.rs(&i));
@@ -4719,7 +4818,7 @@ impl<'a> Gera<'a> {
         Ok(match (n, args) {
             ("size", []) => v(format!("{c}.tam()"), I32),
             ("isEmpty", []) => v(format!("{c}.{}()", if matches!(t, L("Conjunto", _)) { "vazio" } else { "vazia" }), Bool),
-            ("contains", [a]) => v(format!("{c}.tem(&{})", self.como(a, i)?), Bool),
+            ("contains", [a]) => v(format!("{c}.tem(&{})", self.procurado(a, i)?), Bool),
             // a ordem do resultado é a mesma, e aqui não há o que ganhar em paralelo
             ("stream" | "parallelStream", []) => v(format!("Fluxo::de({c}.itens())"), L("Fluxo", vec![i.clone()])),
             ("forEach", [f]) => {
@@ -4783,7 +4882,7 @@ impl<'a> Gera<'a> {
                 };
                 v(self.falha(format!("{c}.{m}()")), i.clone())
             }
-            ("indexOf", [a]) if lista => v(format!("{c}.onde(&{})", self.como(a, i)?), I32),
+            ("indexOf", [a]) if lista => v(format!("{c}.onde(&{})", self.procurado(a, i)?), I32),
             // só vai quando o resultado é lido na hora; guardado, ele acompanharia a lista
             ("reversed", []) if lista => v(format!("{c}.virada()"), t.clone()),
             ("subList", [a, b]) if lista => {

@@ -264,7 +264,7 @@ impl Zip {
         Ok(Zip(Rc::new((RefCell::new(f), v))))
     }
     pub fn itens<'a>(&self) -> Fluxo<'a, ZipItem> {
-        Fluxo::de(self.0 .1.clone())
+        Fluxo::de(self.0 .1.clone()).sem_tamanho()
     }
     pub fn item(&self, nome: &str) -> Option<ZipItem> {
         let v = &self.0 .1;
