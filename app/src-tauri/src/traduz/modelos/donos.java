@@ -29,7 +29,13 @@ public class LivingEntityRenderer extends EntityRenderer implements RenderLayerP
    public EntityModel modelo;
    public final List<RenderLayer> camadas = new ArrayList<>();
 
+   /** Os donos já existem, e o Horizon ainda não disse como é o corpo de nenhum. */
+   public static boolean montando;
+
    public EntityModel getModel() {
+      if (montando) {
+         throw new IllegalStateException("o Horizon só entrega o modelo na hora de desenhar");
+      }
       return this.modelo;
    }
 
@@ -48,6 +54,7 @@ public final class Donos {
 
    public static void comeca(List<String> tipos) {
       TODOS.clear();
+      LivingEntityRenderer.montando = true;
       TODOS.put("wide", new AvatarRenderer());
       TODOS.put("slim", new AvatarRenderer());
       for (String t : tipos) {
@@ -78,16 +85,25 @@ public final class Donos {
          m = Montagem.corpo(partes, jogador);
       }
       Montagem.atual = m;
+      Montagem.dele = null;
+      LivingEntityRenderer.montando = false;
       LivingEntityRenderer d = TODOS.get(dono);
       if (d != null) {
          d.modelo = m;
       }
    }
 
-   /** O que a camada `i` pede para desenhar, na ordem em que o jogo desenha. */
+   /** O que a camada `i` pede para desenhar. */
    public static List<Pedido> pede(String dono, int i, LivingEntityRenderState estado, int luz) {
       List<Pedido> l = new ArrayList<>();
-      TODOS.get(dono).camadas.get(i).gancho$desenha(new PoseStack(), new SubmitNodeCollector(l), luz, estado, estado.yRot, estado.xRot);
+      Montagem.dele = estado;
+      TODOS.get(dono).camadas.get(i).gancho$jrust$desenha(new PoseStack(), new SubmitNodeCollector(l), luz, estado, estado.yRot, estado.xRot);
+      return l;
+   }
+
+   /** O jogo junta os pedidos de todas as camadas, e só depois desenha, nesta ordem. */
+   public static List<Pedido> ordena(List<Pedido> todos) {
+      List<Pedido> l = new ArrayList<>(todos);
       l.sort((a, b) -> Integer.compare(a.ordem, b.ordem));
       return l;
    }
@@ -97,7 +113,7 @@ public final class Donos {
       Model m = p.modelo;
       EntityRenderState e = p.estado;
       if (m != null && e != null) {
-         m.gancho$anima(e);
+         m.gancho$jrust$anima(e);
       }
    }
 }

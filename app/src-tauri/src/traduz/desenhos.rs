@@ -16,6 +16,7 @@ pub fn monta(tipos: &[String]) -> Vec<String> {
     let todos = |v: &'static std::thread::LocalKey<RefCell<Vec<Passo>>>| v.with(|v| v.borrow().clone()).into_iter().for_each(|f| roda(f()));
     roda(Donos::comeca(Lista::nova(tipos.to_vec())));
     todos(&MOLDES);
+    //@moldes
     todos(&CAMADAS);
     //@fabric
     match Donos::enfeitados() {
@@ -97,26 +98,28 @@ pub fn desenha(dono: &str, q: &Quadro, cada: &mut dyn FnMut(Desenho) -> J<()>) {
     let jogador = matches!(dono, "wide" | "slim");
     let partes = q.partes.iter().flat_map(|p| p.iter().enumerate()).flat_map(|(i, p)| [p.unwrap_or(parada(i)), parada(i)]).flatten().collect();
     let feito = Donos::olha(dono.to_string(), jogador, Vetor::de(partes)).and_then(|_| {
+        // todas as camadas recebem o mesmo estado, e o que uma muda nele a seguinte vê
+        let (estado, mut pedidos) = (estado(q, jogador)?, vec![]);
         for i in 0..Donos::quantas(dono.to_string())? {
+            roda(Donos::pede(dono.to_string(), i, estado.clone(), q.luz).map(|l| pedidos.extend(l.itens())));
+        }
+        for p in Donos::ordena(Lista::nova(pedidos))?.itens() {
             roda((|| {
-                for p in Donos::pede(dono.to_string(), i, estado(q, jogador)?, q.luz)?.itens() {
-                    Donos::anima(p.clone())?;
-                    let (Some(raiz), Some(tipo)) = (p.parte.borrow().clone(), p.tipo.borrow().clone()) else { continue };
-                    let passos = p.passos.borrow().iter().flat_map(|l| l.itens()).map(|v| v.0.borrow().clone()).collect();
-                    let argb = *p.cor_.borrow() as u32;
-                    // o jogo descarta o que é quase transparente
-                    if argb >> 24 < 26 {
-                        continue;
-                    }
-                    let mut cor = argb & 0xFF_FFFF;
-                    // a imagem de quem se feriu fica avermelhada: a linha 3 da textura de cobertura
-                    if *p.ferido.borrow() >> 16 == 3 && !tipo.aceso {
-                        let menos = |c: u32| (c as f32 * 0.7).round() as u32;
-                        cor = cor & 0xFF_0000 | menos(cor >> 8 & 0xFF) << 8 | menos(cor & 0xFF);
-                    }
-                    cada(Desenho { raiz, passos, imagem: tipo.imagem.clone(), aceso: tipo.aceso, encantado: tipo.encantado, luz: *p.luz.borrow(), cor })?;
+                Donos::anima(p.clone())?;
+                let (Some(raiz), Some(tipo)) = (p.parte.borrow().clone(), p.tipo.borrow().clone()) else { return Ok(()) };
+                let passos = p.passos.borrow().iter().flat_map(|l| l.itens()).map(|v| v.0.borrow().clone()).collect();
+                let argb = *p.cor_.borrow() as u32;
+                // o jogo descarta o que é quase transparente
+                if argb >> 24 < 26 {
+                    return Ok(());
                 }
-                Ok(())
+                let mut cor = argb & 0xFF_FFFF;
+                // a imagem de quem se feriu fica avermelhada: a linha 3 da textura de cobertura
+                if *p.ferido.borrow() >> 16 == 3 && !tipo.aceso {
+                    let menos = |c: u32| (c as f32 * 0.7).round() as u32;
+                    cor = cor & 0xFF_0000 | menos(cor >> 8 & 0xFF) << 8 | menos(cor & 0xFF);
+                }
+                cada(Desenho { raiz, passos, imagem: tipo.imagem.clone(), aceso: tipo.aceso, encantado: tipo.encantado, luz: *p.luz.borrow(), cor })
             })());
         }
         Ok(())

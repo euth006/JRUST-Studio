@@ -86,6 +86,8 @@ struct Estado {
     em_tique: Vec<Rc<dyn Fn(EvTique) -> J<()>>>,
     em_teclas: Vec<Rc<dyn Fn(EvTeclas) -> J<()>>>,
     em_cabeca: Vec<Rc<dyn Fn() -> J<()>>>,
+    /// Um tique já começou, e o fim dele ainda não foi avisado.
+    no_tique: bool,
     em_hud: Vec<Rc<dyn Fn(Pincel) -> J<()>>>,
     cliques: u32,
     texturas: Vec<(Id, i32, i32, Vec<u8>)>,
@@ -107,7 +109,7 @@ struct Estado {
 thread_local! {
     static JOGO: RefCell<Estado> = RefCell::new(Estado {
         motor: Rc::new(SemJogo), tela: None, tamanho: (0, 0), trocou: false, fila: vec![], erros: vec![], atalhos: vec![],
-        em_tela: vec![], em_tique: vec![], em_teclas: vec![], em_cabeca: vec![], em_hud: vec![], cliques: 0,
+        em_tela: vec![], em_tique: vec![], em_teclas: vec![], em_cabeca: vec![], no_tique: false, em_hud: vec![], cliques: 0,
         texturas: vec![], avisos: vec![], clicada: None, presa: None, ultimo: None, teclado: false, ponteiro: [0; 2], ancora: [0; 2], falas: vec![],
     });
 }
@@ -1042,10 +1044,13 @@ pub fn tique() {
             roda(fala_da_tela(&t, true, por));
         }
     }
-    for f in com(|e| e.em_tique.clone()) {
-        roda(f(EvTique));
+    // o Horizon chama antes do tique: o fim de um e o começo do outro caem juntos, nesta ordem. Quem olha os dois
+    // não pode ver o fim de um tique que não começou
+    if com(|e| std::mem::replace(&mut e.no_tique, true) || e.em_cabeca.is_empty()) {
+        for f in com(|e| e.em_tique.clone()) {
+            roda(f(EvTique));
+        }
     }
-    // o Horizon chama antes do tique: o fim de um e o começo do outro caem juntos, nesta ordem
     for f in com(|e| e.em_cabeca.clone()) {
         roda(f());
     }
