@@ -1,6 +1,8 @@
 //! Escreve em Rust as classes lidas por `java.rs`. Cada método sai inteiro ou não sai: o que o
 //! tradutor não sabe levar vira `todo!` com o motivo, e entra no relatório.
 
+mod itens;
+
 use super::java::*;
 use super::R;
 use std::cell::RefCell;
@@ -116,6 +118,8 @@ pub struct Projeto {
     pub jogo: std::cell::Cell<bool>,
     /// O código lê .jar, TOML, JSON ou PNG, e precisa de `pacotes.rs`.
     pub pacotes: std::cell::Cell<bool>,
+    /// O código usa itens, jogadores ou o mundo, e precisa de `mundo.rs`.
+    pub mundo: std::cell::Cell<bool>,
     /// Os arquivos do mod que o código abre, e se cada um existe.
     pub recursos: HashMap<String, bool>,
     pub usa_recursos: std::cell::Cell<bool>,
@@ -211,7 +215,7 @@ fn modulo(n: &str) -> String {
 /// Nome em Rust de uma variável: `fooBar` e `foo_bar` dariam o mesmo, e uma taparia a outra.
 fn funcoes_do_apoio() -> &'static HashSet<&'static str> {
     static NOMES: std::sync::OnceLock<HashSet<&str>> = std::sync::OnceLock::new();
-    NOMES.get_or_init(|| [super::APOIO, super::JOGO, super::PACOTES].iter().flat_map(|a| a.lines()).filter_map(|l| l.strip_prefix("pub fn ")?.split(['(', '<']).next()).collect())
+    NOMES.get_or_init(|| [super::APOIO, super::JOGO, super::PACOTES, super::MUNDO].iter().flat_map(|a| a.lines()).filter_map(|l| l.strip_prefix("pub fn ")?.split(['(', '<']).next()).collect())
 }
 fn nome_livre(n: &str, usado: impl Fn(&str) -> bool) -> String {
     let mut s = cobra(n);
@@ -280,7 +284,7 @@ const DO_RUST: &[&str] = &[
 /// Se `apoio.rs`, `jogo.rs` ou `pacotes.rs` já usa este nome.
 fn nome_do_apoio(n: &str) -> bool {
     let nome = |l: &str| l.split(|c: char| !c.is_alphanumeric() && c != '_').next() == Some(n);
-    super::APOIO.lines().chain(super::JOGO.lines()).chain(super::PACOTES.lines()).any(|l| ["pub struct ", "pub enum ", "pub trait ", "pub type "].iter().any(|p| l.strip_prefix(p).is_some_and(nome)))
+    super::APOIO.lines().chain(super::JOGO.lines()).chain(super::PACOTES.lines()).chain(super::MUNDO.lines()).any(|l| ["pub struct ", "pub enum ", "pub trait ", "pub type "].iter().any(|p| l.strip_prefix(p).is_some_and(nome)))
 }
 
 /// Uma classe interna guarda o objeto de fora num campo, que chega pelo construtor.
@@ -349,6 +353,7 @@ fn raiz_de(fqn: &str) -> Option<&'static str> {
         "net.minecraft.client.gui.components.AbstractButton" => "Peca",
         "net.minecraft.client.gui.components.ContainerObjectSelectionList" => "Rolo",
         "net.minecraft.client.gui.components.ContainerObjectSelectionList.Entry" => "Linha",
+        "net.minecraft.world.item.Item" => "Item",
         _ => return None,
     })
 }
@@ -1021,6 +1026,9 @@ impl Projeto {
         if t.args.first().and_then(|a| self.acha(de, &a.nome)).is_some_and(|k| self.sem_igual.contains(&k)) && matches!(f.rsplit('.').next(), Some(n) if n.ends_with("Map") || n.ends_with("Set")) {
             return Err(format!("{} com chaves que têm uma função dentro", t.nome));
         }
+        if let Some(x) = self.tipo_do_mundo(de, t, &f) {
+            return x;
+        }
         Ok(match f.strip_prefix("java.").unwrap_or(&f) {
             "lang.void" | "lang.Void" => Nada,
             "lang.boolean" | "lang.Boolean" => Bool,
@@ -1161,7 +1169,7 @@ impl Projeto {
             L("Fluxo", a) => format!("Fluxo<'static, {}>", self.rs(&a[0])),
             L("Fila_", a) => format!("Lista<{}>", self.rs(&a[0])),
             L("Par", a) => format!("({}, {})", self.rs(&a[0]), self.rs(&a[1])),
-            L(n, a) if a.is_empty() => n.to_string(),
+            L(n, a) if a.is_empty() => itens::em_rust(n).unwrap_or(n).to_string(),
             L(n, a) => format!("{n}<{}>", a.iter().map(|x| self.rs(x)).collect::<Vec<_>>().join(", ")),
             Vet(x) => format!("Vetor<{}>", self.rs(x)),
             Opt(x) => format!("Option<{}>", self.rs(x)),
@@ -1662,10 +1670,13 @@ impl Projeto {
         if raiz == "Rolo" && ["extractListBackground", "extractListSeparators", "extractScrollbar"].iter().any(|m| !self.cs[i].c.metodos.iter().any(|x| x.nome == *m)) {
             avisos.push("a lista usa o fundo ou a barra do Minecraft, que aqui têm um desenho mais simples".into());
         }
+        if raiz == "Item" {
+            avisos.extend(self.valores_divididos(i));
+        }
         let lista = TROCAS.iter().find(|x| x.0 == raiz).map_or(&[][..], |x| x.1);
         for (m, me) in self.cs[i].c.metodos.iter().enumerate().filter(|x| !x.1.estatico) {
             let Some((_, r, ps, volta)) = lista.iter().find(|x| x.0 == me.nome && (x.2.len() == me.params.len() || sem_ponteiro(x.2).is_some_and(|c| c.len() == me.params.len()))) else {
-                if SEM_CHAMADA.contains(&me.nome.as_str()) {
+                if if raiz == "Item" { itens::ITEM_SEM_CHAMADA } else { SEM_CHAMADA }.contains(&me.nome.as_str()) {
                     avisos.push(format!("{}: o código foi lido, mas o jogo ainda não chama esse método no Horizon", me.nome));
                 }
                 continue;
@@ -1674,12 +1685,12 @@ impl Projeto {
             // na 26.4.1 o ponteiro e a parte do tique vêm dentro do `GuiGraphicsExtractor`
             let curta = sem_ponteiro(ps).filter(|_| ps.len() != me.params.len());
             let leva = curta.clone().unwrap_or((0..ps.len()).collect());
-            if self.params(i, m).ok() != Some(leva.iter().map(|k| ps[*k].clone()).collect()) || self.volta(i, m).ok().as_ref() != Some(volta) || !ms.iter().any(|s| s.chave == format!("{i}#{m}")) {
+            if self.params(i, m).ok().map(|v| v.into_iter().map(|t| self.como_troca(t)).collect::<Vec<_>>()) != Some(leva.iter().map(|k| ps[*k].clone()).collect()) || self.volta(i, m).ok().as_ref() != Some(volta) || !ms.iter().any(|s| s.chave == format!("{i}#{m}")) {
                 avisos.push(format!("{}: o jogo não consegue chamar esta versão do método", me.nome));
                 continue;
             }
             let a: Vec<String> = ps.iter().enumerate().map(|(k, t)| format!(", a{k}: {}", self.rs(t))).collect();
-            let b: Vec<String> = leva.iter().map(|k| format!(", a{k}")).collect();
+            let b: Vec<String> = leva.iter().map(|k| format!(", {}", self.da_troca(format!("a{k}"), &ps[*k]))).collect();
             let c = format!("{n}::{}(&self{})", self.metodo_rust(i, m), b.concat());
             let aponta = curta.map_or(String::new(), |_| format!("a0.aponta(a1, a2, {});\n        ", ps.iter().position(|t| *t == F32).map_or("a0.quadro().3".into(), |k| format!("a{k}"))));
             let c = match (self.lancam.contains(&format!("{i}#{m}")), volta) {
@@ -2112,6 +2123,12 @@ fn sem_ponteiro(ps: &[Ty]) -> Option<Vec<usize>> {
     (ps.first() == Some(&PINCEL) && v.len() < ps.len()).then_some(v)
 }
 const TROCAS: &[(&str, &[Troca])] = &[
+    ("Item", &[
+        ("use", "usa", &[L("Nivel", vec![]), L("Ente", vec![]), L("Mao", vec![])], L("Resultado", vec![])),
+        ("useOn", "usa_em", &[L("Uso", vec![])], L("Resultado", vec![])),
+        ("interactLivingEntity", "usa_em_criatura", &[L("Pilha", vec![]), L("Ente", vec![]), L("Ente", vec![]), L("Mao", vec![])], L("Resultado", vec![])),
+        ("appendHoverText", "dica", &[L("Pilha", vec![]), L("ParteDaDica", vec![]), L("ParteDaDica", vec![]), L("LinhasDaDica", vec![]), L("ParteDaDica", vec![])], Nada),
+    ]),
     ("Rolo", &[
         ("getRowWidth", "largura_da_linha", &[], I32),
         ("getRowLeft", "esquerda_da_linha", &[], I32),
@@ -2211,6 +2228,8 @@ struct Gera<'a> {
     guardados: Vec<String>,
     /// Quem pediu a próxima expressão só vai ler o resultado, na hora.
     so_le: bool,
+    /// A próxima expressão é `super.metodo(...)`, e o resultado dela volta para o jogo sem ninguém olhar.
+    volta_super: bool,
 }
 
 type Args<'x> = &'x [E];
@@ -2218,7 +2237,7 @@ type Args<'x> = &'x [E];
 impl<'a> Gera<'a> {
     fn novo(p: &'a mut Projeto, i: usize, chave: String, estatico: bool) -> Self {
         let este_t = p.este_ty(i, false);
-        Gera { este: if matches!(este_t, Cls(_)) { "self" } else { "este" }.into(), este_t, p, i, chave, estatico, o: String::new(), escopos: vec![HashMap::new()], vistos: HashMap::new(), tenta: vec![None], lacos: vec![], rotulo: None, pre: None, fecho: 0, volta: None, vaga_volta: None, corpo: String::new(), ident: 2, usa: BTreeSet::new(), chama: BTreeSet::new(), rot: 0, falhou: None, lidas: 0, guardados: vec![], so_le: false }
+        Gera { este: if matches!(este_t, Cls(_)) { "self" } else { "este" }.into(), este_t, p, i, chave, estatico, o: String::new(), escopos: vec![HashMap::new()], vistos: HashMap::new(), tenta: vec![None], lacos: vec![], rotulo: None, pre: None, fecho: 0, volta: None, vaga_volta: None, corpo: String::new(), ident: 2, usa: BTreeSet::new(), chama: BTreeSet::new(), rot: 0, falhou: None, lidas: 0, guardados: vec![], volta_super: false, so_le: false }
     }
     fn l(&mut self, s: impl AsRef<str>) {
         self.o += &"    ".repeat(self.ident);
@@ -2402,6 +2421,12 @@ impl<'a> Gera<'a> {
                 let c = self.conv(v("x", a[0].clone()), &b[0], None)?;
                 Ok(format!("Colecao::L(Lista::fixa({}.itens().into_iter().map(|x| {c}).collect()))", x.c))
             }
+            (L("Depois", a), Func(ps, _, "get")) if ps.is_empty() => {
+                let Func(_, r, _) = t else { unreachable!() };
+                let pega = self.conv(v("item", a[0].clone()), r, None)?;
+                Ok(format!("{{ let d = {}; Rc::new(move || d.pega().map(|item| {pega})) as {} }}", self.dono(x.clone()), self.p.rs(t)))
+            }
+            (L("Depois", a), L("Depois", b)) if b[0] == L("Item", vec![]) && matches!(a[0], Cls(_)) => Err("guarda um item registrado com um tipo mais geral".into()),
             (Cls(i), L(r, _)) if self.p.cs[*i].raiz == Some(*r) || (*r == "Peca" && self.p.cs[*i].raiz == Some("Rolo")) => Ok(format!("({} as {r})", self.dono(x))),
             (Cls(a) | Dyn(a), Dyn(b)) if self.p.sub(*a, *b) => {
                 self.usa.insert(*b);
@@ -2811,6 +2836,9 @@ impl<'a> Gera<'a> {
                         let x = self.estatico(i, n)?;
                         return if x.is_some() { x } else { self.da_interface(i, n)? }.ok_or_else(|| format!("não achei {t}.{n}"));
                     }
+                    if let Some(x) = self.constante_do_mundo(&t, n) {
+                        return Ok(x);
+                    }
                     return Ok(match (t.strip_prefix("java.lang.").unwrap_or(&t), n.as_str()) {
                         ("Integer", "MAX_VALUE") => v("i32::MAX", I32),
                         ("Integer", "MIN_VALUE") => v("i32::MIN", I32),
@@ -2858,6 +2886,8 @@ impl<'a> Gera<'a> {
                             None => self.da_mae(i, &x.c, n).ok_or_else(|| format!("não achei o campo {n}"))?,
                         }
                     }
+                    L("Ponto", _) if matches!(n.as_str(), "x" | "y" | "z") => v(format!("{}.{}", x.c, n.as_bytes()[0] - b'x'), F64),
+                    L("Conexao", _) if n == "player" => v(x.c, L("Ente", vec![])),
                     L("Jogo", _) if n == "font" => v("Fonte", L("Fonte", vec![])),
                     L("Jogo", _) if n == "gui" => v("Gui", L("Gui", vec![])),
                     L("Jogo", _) if n == "level" => v("Jogo.mundo()", L("Mundo", vec![]).com_opt()),
@@ -3007,6 +3037,9 @@ impl<'a> Gera<'a> {
                 let x = self.expr(a, None)?;
                 let f = self.p.fqn_lib(self.i, &t.nome);
                 let tela = L("Tela", vec![]);
+                if matches!(x.t.sem_opt(), L("Ente" | "Nivel", _)) {
+                    return self.eh_do_mundo(x, &f, n);
+                }
                 match (x.t.sem_opt().clone(), tela_nativa(&f)) {
                     (y, Some(id)) if y == tela => {
                         if let Some(n) = n {
@@ -3319,6 +3352,12 @@ impl<'a> Gera<'a> {
                     });
                 }
                 return Ok(v(format!("{nega}mesmo_objeto(&{}, &{})", c[0], c[1]), Bool));
+            }
+            // destes, o Java só tem um objeto para cada valor
+            if let Some(t) = [&tx, &ty].into_iter().find(|t| matches!(t, L("Item" | "Resultado" | "Ente" | "Bloco" | "Nivel" | "ChaveDaAba" | "ChaveDoItem" | "Raridade", _))).cloned() {
+                let t = t.com_opt();
+                let (x, y) = (self.conv(x, &t, None)?, self.conv(y, &t, None)?);
+                return Ok(v(format!("({nega}({x} == {y}))"), Bool));
             }
             // o mesmo objeto, visto pela classe dele ou pela do jogo
             let geral = [&tx, &ty].into_iter().find(|t| matches!(t, L("Tela" | "Peca", _))).cloned().or_else(|| (matches!(tx, Cls(_)) && tx == ty).then(|| tx.clone()));
@@ -3931,7 +3970,7 @@ impl<'a> Gera<'a> {
             }
             t => {
                 let c = x.c.clone();
-                let r = self.lib(x.clone(), &t, n, args)?;
+                let r = if matches!(t, L("FilaDeItens", _)) { self.metodo_do_mundo(&x, n, args, esp)? } else { self.lib(x.clone(), &t, n, args)? };
                 if pura(a) || !c.contains('(') || r.fmt.is_some() || r.c.matches(&c).count() < 2 {
                     return Ok(r);
                 }
@@ -3981,6 +4020,9 @@ impl<'a> Gera<'a> {
             }
             return Some((|| Ok(v(format!("{{ let tela = {}; tela.base().poe({}); true }}", self.como(t, &l("Tela"))?, self.como(a, &l("Peca"))?), Bool)))());
         }
+        if let Some(x) = self.evento_do_mundo(alvo, n, a) {
+            return Some(x);
+        }
         let (Some(E::Campo(t, e)), "register") = (alvo, n) else { return None };
         let f = self.p.fqn_lib(self.i, &self.nome_tipo(t)?);
         let (tipos, metodo, liga): (Vec<Ty>, _, _) = match (f.strip_prefix("net.fabricmc.fabric.api.client.")?, e.as_str()) {
@@ -4006,6 +4048,7 @@ impl<'a> Gera<'a> {
             return Ok(v(self.pinta(&format!("({}.clone() as Peca).desenha", x.c), args)?, Nada));
         }
         match r {
+            "Item" => return self.super_do_item(&x, n, args),
             "Peca" => return self.peca(&b, n, args),
             "Rolo" => return self.rolo(i, &x.c, n, args),
             "Linha" => {
@@ -4216,6 +4259,18 @@ impl<'a> Gera<'a> {
             ("Pincel", "centeredText", [_, a, r @ ..]) if r.len() == 3 => v(format!("{c}.texto_no_meio({}, {})", self.escrito(a)?, self.inteiros(r)?), Nada),
             ("Pincel", "enableScissor", [_, _, _, _]) => v(format!("{c}.corta({})", self.inteiros(args)?), Nada),
             ("Pincel", "disableScissor", []) => v(self.falha(format!("{c}.solta()")), Nada),
+            // o Java muda o próprio texto: só dá no mesmo quando ninguém mais o tem
+            ("Componente", "append", [a]) if !x.lugar && x.vaga.is_none() => {
+                let y = self.expr(a, None)?;
+                let y = self.cheio(y);
+                let y = if y.t == Str { format!("Componente::letra(&{})", y.c) } else { self.conv(y, &l("Componente"), None)? };
+                v(format!("Componente::Junto(Rc::new([{}, {y}]))", self.dono(x.clone())), l("Componente"))
+            }
+            ("Componente", "withStyle", [E::Campo(e, n)]) if !x.lugar && x.vaga.is_none() && self.nome_tipo(e).is_some_and(|t| self.p.fqn_lib(self.i, &t) == "net.minecraft.ChatFormatting") => {
+                let cores = [("BLACK", 0), ("DARK_BLUE", 0xAA), ("DARK_GREEN", 0xAA00), ("DARK_AQUA", 0xAAAA), ("DARK_RED", 0xAA0000), ("DARK_PURPLE", 0xAA00AA), ("GOLD", 0xFFAA00), ("GRAY", 0xAAAAAA), ("DARK_GRAY", 0x555555), ("BLUE", 0x5555FF), ("GREEN", 0x55FF55), ("AQUA", 0x55FFFF), ("RED", 0xFF5555), ("LIGHT_PURPLE", 0xFF55FF), ("YELLOW", 0xFFFF55), ("WHITE", 0xFFFFFF)];
+                let c = cores.iter().find(|x| x.0 == n).ok_or_else(|| format!("usa o estilo {n} num texto"))?.1;
+                v(format!("Componente::Cor({c}, Rc::new({}))", self.dono(x.clone())), l("Componente"))
+            }
             ("Componente", "getString", []) => v(format!("{c}.puro()"), Str),
             ("Id", "toString", []) => v(format!("{{ let id = &{c}; format!(\"{{}}:{{}}\", id.0, id.1) }}"), Str),
             ("Atalho", "consumeClick", []) => v(format!("{c}.clicou()"), Bool),
@@ -4233,12 +4288,17 @@ impl<'a> Gera<'a> {
                     E::Ref(a, m) if **a == E::Este => self.p.cs[self.i].c.metodos.iter().find(|x| x.nome == *m && x.params.len() == 1).map(|x| x.params[0].0.clone()).map(|t| self.p.tipo(self.i, &t)).transpose()?,
                     _ => None,
                 };
-                for (e, m) in [("EvTela", "em_tela"), ("EvTique", "em_tique"), ("EvTeclas", "em_teclas")] {
+                for (e, m) in [("EvTela", "em_tela"), ("EvTique", "em_tique"), ("EvTeclas", "em_teclas"), ("EvEntrou", "em_entrou"), ("EvAba", "em_aba")] {
                     if certo.as_ref().is_some_and(|t| *t != l(e)) {
                         continue;
                     }
                     match self.funcao_crua(f, &f_(e)) {
-                        Ok(x) => return Ok(v(format!("{c}.{m}({})", x.c), Nada)),
+                        Ok(x) => {
+                            if itens::DO_MUNDO.contains(&e) {
+                                self.p.usa_mundo();
+                            }
+                            return Ok(v(format!("{c}.{m}({})", x.c), Nada));
+                        }
                         Err(x) => erro = erro.or(Some(x)),
                     }
                 }
@@ -4383,6 +4443,9 @@ impl<'a> Gera<'a> {
         let f = if t.starts_with("java.") { t.to_string() } else { self.p.fqn_lib(self.i, t) };
         if f.starts_with("net.minecraft.") {
             self.p.jogo.set(true);
+        }
+        if let Some(x) = self.fixa_do_mundo(&f, n, args) {
+            return x;
         }
         Ok(match (f.strip_prefix("java.").unwrap_or(&f), n, args) {
             ("nio.file.Files", "exists", [p]) => v(format!("arquivos::existe({})", self.caminho(p)?), Bool),
@@ -4898,6 +4961,9 @@ impl<'a> Gera<'a> {
         let s = if x.lit { c.clone() } else { format!("&{c}") };
         let nao = |g: &Self| format!("usa {}.{n}", g.p.nome(t));
         if let L(j, _) = t {
+            if itens::DO_MUNDO.contains(j) {
+                return self.metodo_do_mundo(&x, n, args, None);
+            }
             if ["Jogo", "Gui", "Hud", "Fonte", "Pincel", "Tela", "Peca", "Componente", "Frase", "Id", "Atalho", "Eventos", "EvTela", "EvTique", "EvTeclas", "Fila", "Campo", "Clique", "Avisos", "Texturas", "Pose", "Narracao"].contains(j) {
                 return self.do_jogo(&x, j, n, args);
             }
@@ -5621,6 +5687,9 @@ impl<'a> Gera<'a> {
                 Ex(f),
             ));
         }
+        if let Some(x) = self.novo_do_mundo(&f, args) {
+            return x;
+        }
         let item = |g: &Self, k: usize| -> Option<Ty> {
             match (t.args.get(k), esp.map(Ty::sem_opt)) {
                 (Some(x), _) => g.p.tipo(g.i, x).ok(),
@@ -5830,6 +5899,10 @@ impl<'a> Gera<'a> {
             (Some("Peca"), [r @ .., t]) if r.len() == 4 => {
                 let (r, t) = (self.inteiros(r)?, self.como(t, &L("Componente", vec![]))?);
                 self.l(format!("let mae_ = PecaBase::nova({r}, {t});"));
+            }
+            (Some("Item"), [p]) => {
+                let p = self.como(p, &L("Props", vec![]))?;
+                self.l(format!("let mae_ = ItemBase::nova({p});"));
             }
             (Some("Linha"), []) => self.l("let mae_ = LinhaBase::default();"),
             (Some("Rolo"), [_, r @ ..]) if r.len() == 4 => {
@@ -6120,7 +6193,10 @@ impl<'a> Gera<'a> {
                     }
                     Some(e) => {
                         let t = self.volta.clone();
-                        let x = self.expr(e, t.as_ref())?;
+                        self.volta_super = matches!(e, E::Chama(Some(a), ..) if **a == E::Nome("super".into()));
+                        let x = self.expr(e, t.as_ref());
+                        self.volta_super = false;
+                        let x = x?;
                         let x = self.fecha(x);
                         let g = self.vaga_volta.clone();
                         match t {
