@@ -834,3 +834,23 @@ fn equals_proprio_parametros_soltos_e_molde_de_texto() {
     assert_eq!(s, include_str!("casos/igual.txt").replace('\r', ""));
     assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
 }
+#[test]
+fn json_do_gson_como_no_java() {
+    let (s, c) = roda("json", &[("m.Dados", include_str!("casos/Dados.java"))], "teste::dados::Dados::main(Vetor::de(vec![])).unwrap();");
+    // dados.txt é o que o Java 21 escreve com o Gson 2.15
+    assert_eq!(s, include_str!("casos/dados.txt").replace('\r', ""));
+    // as classes do Gson são do JRUST, e não entram na conta do mod
+    assert_eq!(c.len(), 2);
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
+    for (n, nomes, _) in MODELOS {
+        let java = format!("package m; import {}; class U {{ }}", nomes.split(' ').next().unwrap());
+        let t = so_traduz(&[("m.U", &java)], true);
+        let a = &t.arquivos[&format!("src/bibliotecas/{n}.rs")];
+        let falta: Vec<&str> = a.lines().filter(|l| l.contains("NÃO CONVERTIDO")).collect();
+        assert!(falta.is_empty(), "{n}: {falta:#?}");
+        assert_eq!(t.classes.len(), 1);
+    }
+}

@@ -196,6 +196,7 @@ objeto! {
     i64, x => |o| x == o, x, Ok(x.texto());
     f32, x => |o| bits32(*x) == bits32(*o), bits32(*x), Ok(x.texto());
     f64, x => |o| bits64(*x) == bits64(*o), bits64(*x), Ok(x.texto());
+    Numero, x => |o| x == o, x, Ok(x.texto());
     Solto, x => |o| std::ptr::eq(x, o), x as *const Solto as usize, { drop(x); Err(nao_convertido("texto de Object")) };
 }
 pub fn espalha(x: &impl Hash) -> u64 {
@@ -274,6 +275,113 @@ pub fn formata(molde: &str, v: &[Rc<dyn Objeto>]) -> J<String> {
         }
     }
     Ok(o + resto)
+}
+/// `Number`: um número sem dizer qual.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Numero {
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    /// Os reais ficam em bits, como o `equals` do Java compara.
+    F32(u32),
+    F64(u64),
+    /// Lido de um JSON, ainda como texto.
+    Lido(String),
+}
+macro_rules! numero {
+    ($($t:ident $v:ident $x:ident => $e:expr;)*) => { $(impl From<$t> for Numero {
+        fn from($x: $t) -> Numero { Numero::$v($e) }
+    })* };
+}
+numero! {
+    i8 I8 x => x;
+    i16 I16 x => x;
+    i32 I32 x => x;
+    i64 I64 x => x;
+    f32 F32 x => x.to_bits();
+    f64 F64 x => x.to_bits();
+}
+impl Numero {
+    pub fn i64(&self) -> i64 {
+        match self {
+            Numero::I8(x) => *x as i64,
+            Numero::I16(x) => *x as i64,
+            Numero::I32(x) => *x as i64,
+            Numero::I64(x) => *x,
+            Numero::F32(x) => f32::from_bits(*x) as i64,
+            Numero::F64(x) => f64::from_bits(*x) as i64,
+            Numero::Lido(t) => t.parse().unwrap_or_else(|_| inteiro_de(t)),
+        }
+    }
+    pub fn i32(&self) -> i32 {
+        match self {
+            Numero::F32(x) => f32::from_bits(*x) as i32,
+            Numero::F64(x) => f64::from_bits(*x) as i32,
+            _ => self.i64() as i32,
+        }
+    }
+    pub fn f64(&self) -> f64 {
+        match self {
+            Numero::F32(x) => f32::from_bits(*x) as f64,
+            Numero::F64(x) => f64::from_bits(*x),
+            Numero::Lido(t) => t.parse().unwrap_or(f64::NAN),
+            _ => self.i64() as f64,
+        }
+    }
+    pub fn f32(&self) -> f32 {
+        match self {
+            Numero::F32(x) => f32::from_bits(*x),
+            Numero::F64(x) => f64::from_bits(*x) as f32,
+            Numero::Lido(t) => t.parse().unwrap_or(f32::NAN),
+            _ => self.i64() as f32,
+        }
+    }
+    /// `equals` do `JsonPrimitive`: dois inteiros pelo valor, o resto como `double`.
+    pub fn iguais(&self, o: &Numero) -> bool {
+        let inteiro = |x: &Numero| !matches!(x, Numero::F32(_) | Numero::F64(_) | Numero::Lido(_));
+        if inteiro(self) && inteiro(o) { self.i64() == o.i64() } else { self.f64() == o.f64() || (self.f64().is_nan() && o.f64().is_nan()) }
+    }
+    pub fn objeto(&self) -> Rc<dyn Objeto> {
+        match self {
+            Numero::I8(x) => Rc::new(*x),
+            Numero::I16(x) => Rc::new(*x),
+            Numero::I32(x) => Rc::new(*x),
+            Numero::I64(x) => Rc::new(*x),
+            Numero::F32(x) => Rc::new(f32::from_bits(*x)),
+            Numero::F64(x) => Rc::new(f64::from_bits(*x)),
+            Numero::Lido(_) => Rc::new(self.clone()),
+        }
+    }
+    pub fn de_objeto(o: Rc<dyn Any>) -> Option<Numero> {
+        macro_rules! um { ($($t:ty),*) => { $(if let Some(x) = o.downcast_ref::<$t>() { return Some(Numero::from(*x)); })* }; }
+        um!(i32, f32, f64, i64, i16, i8);
+        o.downcast_ref::<Numero>().cloned()
+    }
+}
+impl Texto for Numero {
+    fn texto(&self) -> String {
+        match self {
+            Numero::F32(x) => f32::from_bits(*x).texto(),
+            Numero::F64(x) => f64::from_bits(*x).texto(),
+            Numero::Lido(t) => t.clone(),
+            _ => self.i64().to_string(),
+        }
+    }
+}
+/// `new BigDecimal(t).longValue()`: sem a parte quebrada, e com o que não cabe cortado.
+fn inteiro_de(t: &str) -> i64 {
+    let (n, e) = t.split_once(['e', 'E']).unwrap_or((t, "0"));
+    let e = e.trim_start_matches('+').parse::<i64>().unwrap_or(if e.starts_with('-') { -9999 } else { 9999 });
+    let (sinal, n) = n.strip_prefix('-').map_or((1i64, n), |n| (-1, n));
+    let (a, b) = n.split_once('.').unwrap_or((n, ""));
+    let fica = a.len() as i64 + e;
+    let mut r = 0i64;
+    // depois de 64 zeros não sobra nada nos 64 bits
+    for c in a.bytes().chain(b.bytes()).chain(std::iter::repeat_n(b'0', 64)).take(fica.max(0) as usize) {
+        r = r.wrapping_mul(10).wrapping_add(c.wrapping_sub(b'0') as i64);
+    }
+    if fica > (a.len() + b.len() + 64) as i64 { 0 } else { r.wrapping_mul(sinal) }
 }
 pub fn mesmo_objeto(a: &Option<Rc<dyn Objeto>>, b: &Option<Rc<dyn Objeto>>) -> bool {
     a.as_ref().map(|x| x.ident()) == b.as_ref().map(|x| x.ident())

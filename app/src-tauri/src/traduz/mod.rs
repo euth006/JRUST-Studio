@@ -12,6 +12,13 @@ pub type R<T> = Result<T, String>;
 
 const APOIO: &str = include_str!("apoio.rs");
 const JOGO: &str = include_str!("jogo.rs");
+/// Classes do Minecraft e de bibliotecas que o JRUST escreveu de novo em Java, para traduzir junto com o
+/// mod: nome do arquivo, classes que trazem o arquivo e o Java.
+const MODELOS: &[(&str, &str, &str)] = &[
+    ("braco", "net.minecraft.world.entity.HumanoidArm", include_str!("modelos/braco.java")),
+    ("mao", "net.minecraft.world.InteractionHand", include_str!("modelos/mao.java")),
+    ("gson", "com.google.gson.JsonElement com.google.gson.JsonObject com.google.gson.JsonArray com.google.gson.JsonPrimitive com.google.gson.JsonNull com.google.gson.JsonParser", include_str!("modelos/gson.java")),
+];
 const PACOTES: &str = include_str!("pacotes.rs");
 const HORIZON: &str = include_str!("horizon.rs");
 /// O começo do mod no Horizon: cada método é um momento do jogo.
@@ -203,6 +210,7 @@ fn relatorio(p: &rust::Projeto, prontas: &[Option<rust::Pronta>], ruins: Vec<(St
     let mut v: Vec<Value> = prontas
         .iter()
         .enumerate()
+        .filter(|(i, _)| !p.cs[*i].modelo)
         .map(|(i, x)| {
             let nome = &p.cs[i].fqn;
             let Some(x) = x else {
