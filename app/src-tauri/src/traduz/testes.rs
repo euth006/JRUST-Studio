@@ -132,7 +132,7 @@ fn metodo_que_o_rust_recusa_sai_do_convertido() {
     assert_eq!(n, 2);
     let m = &t.classes[0]["metodos"];
     assert!(m[0]["motivo"].as_str().unwrap().contains("não gostei") && m[1]["depende"] == "C.a", "{m:#}");
-    assert!(t.arquivos["src/c.rs"].contains("NÃO CONVERTIDO"));
+    assert!(t.arquivos["src/c.rs"].contains("não convertido,"));
 }
 
 const MOD: &str = r#"package m;
@@ -844,12 +844,33 @@ fn json_do_gson_como_no_java() {
     assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
 }
 #[test]
+fn vetores_e_matrizes_do_joml_como_no_java() {
+    let (s, c) = roda("vetores", &[("m.Vetores", include_str!("casos/Vetores.java"))], "teste::vetores::Vetores::main(Vetor::de(vec![])).unwrap();");
+    // vetores.txt é o que o Java 21 escreve com o JOML 1.10.9
+    let (s, certo) = (s.replace('\r', ""), include_str!("casos/vetores.txt").replace('\r', ""));
+    let erros: Vec<_> = s.lines().zip(certo.lines()).filter(|(a, b)| a != b).take(20).collect();
+    assert!(erros.is_empty(), "{erros:#?}");
+    assert_eq!(s.lines().count(), certo.lines().count());
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn numero_real_como_chave_compara_pelos_bits() {
+    let (s, c) = roda("reais", &[("m.Reais", include_str!("casos/Reais.java"))], "teste::reais::Reais::main(Vetor::de(vec![])).unwrap();");
+    // reais.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/reais.txt").replace('\r', ""));
+    assert_eq!(estado(&c, "m.Reais"), "toda", "{c:#?}");
+}
+#[test]
 fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
     for (n, nomes, _) in MODELOS {
         let java = format!("package m; import {}; class U {{ }}", nomes.split(' ').next().unwrap());
+        let a = java::le(&java).unwrap();
+        let p = rust::Projeto::novo(vec![a]);
+        let sem: Vec<_> = p.sem.iter().map(|(i, m)| format!("{}: {m}", p.cs[*i].fqn)).collect();
+        assert!(sem.is_empty(), "{sem:#?}");
         let t = so_traduz(&[("m.U", &java)], true);
         let a = &t.arquivos[&format!("src/bibliotecas/{n}.rs")];
-        let falta: Vec<&str> = a.lines().filter(|l| l.contains("NÃO CONVERTIDO")).collect();
+        let falta: Vec<&str> = a.lines().filter(|l| l.contains("NÃO CONVERTIDO") || l.contains("não convertido,")).collect();
         assert!(falta.is_empty(), "{n}: {falta:#?}");
         assert_eq!(t.classes.len(), 1);
     }

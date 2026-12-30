@@ -1159,6 +1159,31 @@ impl Ordenavel for f64 {
         ordem_real(*a, *b)
     }
 }
+/// `Float` ou `Double` como chave: iguais quando os bits são iguais, com um NaN só.
+#[derive(Clone, Copy, Debug)]
+pub struct Real<T>(pub T);
+impl<T: Ordenavel> PartialEq for Real<T> {
+    fn eq(&self, o: &Self) -> bool {
+        T::ordem(&self.0, &o.0).is_eq()
+    }
+}
+impl<T: Ordenavel> Eq for Real<T> {}
+impl<T: Ordenavel> Ordenavel for Real<T> {
+    fn ordem(a: &Self, b: &Self) -> Ordering {
+        T::ordem(&a.0, &b.0)
+    }
+}
+impl<T: Copy + Into<f64>> Hash for Real<T> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        let x: f64 = self.0.into();
+        if x.is_nan() { f64::NAN } else { x }.to_bits().hash(h)
+    }
+}
+impl<T: Texto> Texto for Real<T> {
+    fn texto(&self) -> String {
+        self.0.texto()
+    }
+}
 
 /// `Collection`: uma lista ou um conjunto.
 #[derive(Clone, Debug)]

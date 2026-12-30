@@ -18,6 +18,7 @@ const MODELOS: &[(&str, &str, &str)] = &[
     ("braco", "net.minecraft.world.entity.HumanoidArm", include_str!("modelos/braco.java")),
     ("mao", "net.minecraft.world.InteractionHand", include_str!("modelos/mao.java")),
     ("gson", "com.google.gson.JsonElement com.google.gson.JsonObject com.google.gson.JsonArray com.google.gson.JsonPrimitive com.google.gson.JsonNull com.google.gson.JsonParser", include_str!("modelos/gson.java")),
+    ("joml", "org.joml.Vector3f org.joml.Vector4f org.joml.Quaternionf org.joml.Matrix3f org.joml.Matrix4f org.joml.Vector3fc org.joml.Vector4fc org.joml.Quaternionfc org.joml.Matrix3fc org.joml.Matrix4fc", include_str!("modelos/joml.java")),
 ];
 const PACOTES: &str = include_str!("pacotes.rs");
 const HORIZON: &str = include_str!("horizon.rs");

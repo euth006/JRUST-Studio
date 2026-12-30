@@ -33,6 +33,15 @@ pub enum Ty {
 }
 use Ty::*;
 
+/// `Float` e `Double` como chave, que o Java compara pelos bits. Só existem dentro de mapas e conjuntos:
+/// quem lê um deles recebe o número.
+fn chave(mut a: Vec<Ty>) -> Vec<Ty> {
+    if matches!(a[0], F32 | F64) {
+        a[0] = L("Real", vec![a[0].clone()]);
+    }
+    a
+}
+
 impl Ty {
     fn num(&self) -> bool {
         matches!(self, I8 | I16 | U16 | I32 | I64 | F32 | F64)
@@ -180,13 +189,18 @@ fn modulo(n: &str) -> String {
     if ["lib", "main", "apoio", "jogo", "pacotes", "horizon", "r#mod"].contains(&s.as_str()) { format!("{}_", s.trim_start_matches("r#")) } else { s }
 }
 /// Nome em Rust de uma variável: `fooBar` e `foo_bar` dariam o mesmo, e uma taparia a outra.
+fn funcoes_do_apoio() -> &'static HashSet<&'static str> {
+    static NOMES: std::sync::OnceLock<HashSet<&str>> = std::sync::OnceLock::new();
+    NOMES.get_or_init(|| [super::APOIO, super::JOGO, super::PACOTES].iter().flat_map(|a| a.lines()).filter_map(|l| l.strip_prefix("pub fn ")?.split(['(', '<']).next()).collect())
+}
 fn nome_livre(n: &str, usado: impl Fn(&str) -> bool) -> String {
     let mut s = cobra(n);
     // f_x é onde o construtor guarda o campo x
     if s.starts_with("f_") {
         s.insert(0, '_');
     }
-    while usado(&s) {
+    // uma variável com o nome de uma função do apoio esconderia a função
+    while usado(&s) || funcoes_do_apoio().contains(s.as_str()) {
         s = format!("{}_", s.trim_start_matches("r#"));
     }
     s
@@ -930,7 +944,7 @@ impl Projeto {
                 L("Objeto", vec![])
             }
             "util.List" | "util.ArrayList" => L("Lista", args(1)?),
-            "util.Set" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet" | "util.EnumSet" => L("Conjunto", args(1)?),
+            "util.Set" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet" | "util.EnumSet" => L("Conjunto", chave(args(1)?)),
             "util.Collection" => L("Colecao", args(1)?),
             "util.Queue" | "util.Deque" | "util.ArrayDeque" | "util.concurrent.ConcurrentLinkedQueue" | "util.concurrent.ConcurrentLinkedDeque" => L("Fila_", args(1)?),
             "util.concurrent.CopyOnWriteArrayList" => L("Lista", args(1)?),
@@ -938,8 +952,8 @@ impl Projeto {
             "util.concurrent.atomic.AtomicLong" => L("Atomo", vec![I64]),
             "util.concurrent.atomic.AtomicBoolean" => L("Atomo", vec![Bool]),
             "lang.ThreadLocal" => L("DaLinha", args(1)?),
-            "util.Map" | "util.HashMap" | "util.LinkedHashMap" | "util.TreeMap" | "util.EnumMap" | "util.concurrent.ConcurrentMap" | "util.concurrent.ConcurrentHashMap" => L("Mapa", args(2)?),
-            "util.Map.Entry" => L("Par", args(2)?),
+            "util.Map" | "util.HashMap" | "util.LinkedHashMap" | "util.TreeMap" | "util.EnumMap" | "util.concurrent.ConcurrentMap" | "util.concurrent.ConcurrentHashMap" => L("Mapa", chave(args(2)?)),
+            "util.Map.Entry" => L("Par", chave(args(2)?)),
             "util.Optional" => L("Option", args(1)?),
             "util.stream.Stream" => L("Fluxo", args(1)?),
             "nio.file.Path" => L("Caminho", vec![]),
@@ -1101,6 +1115,7 @@ impl Projeto {
     }
     fn tem_hash_(&self, t: &Ty, vistos: &mut HashSet<usize>) -> bool {
         match t {
+            L("Real", _) => true,
             F32 | F64 | Fun(_) | Func(..) | Ex(_) => false,
             L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Mapa" | "Caminho" | "Option" | "Componente" | "Frase" | "Id" | "Objeto" | "Numero") && a.iter().all(|x| self.tem_hash_(x, vistos)),
             Opt(x) => self.tem_hash_(x, vistos),
@@ -1122,7 +1137,7 @@ impl Projeto {
                 self.campos(*i).iter().all(|c| self.campo_ty(*i, c).is_ok_and(|t| self.tem_texto_(&t, vistos)))
             }),
             Dyn(_) | Fun(_) | Func(..) | Nada | Vet(_) => false,
-            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Mapa" | "Fila_" | "Caminho" | "Montador" | "Valor" | "Versao" | "Numero") && a.iter().all(|x| self.tem_texto_(x, vistos)),
+            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Mapa" | "Fila_" | "Caminho" | "Montador" | "Valor" | "Versao" | "Numero" | "Real") && a.iter().all(|x| self.tem_texto_(x, vistos)),
             Opt(x) => self.tem_texto_(x, vistos),
             _ => true,
         }
@@ -2050,6 +2065,7 @@ impl<'a> Gera<'a> {
                 self.usa.insert(*b);
                 self.sobe(x, t)
             }
+            (a, L("Real", b)) if *a == b[0] => Ok(format!("Real({})", self.dono(x))),
             (a, L("Numero", _)) if a.num() && *a != U16 => Ok(format!("Numero::from({}{})", x.c, if x.c.bytes().all(|c| c.is_ascii_digit()) { format!("_{}", self.p.rs(a)) } else { String::new() })),
             (_, L("Objeto", _)) if self.p.tem_hash(&x.t) || matches!(x.t, F32 | F64) => self.sobe(x, t),
             (Cls(a) | Dyn(a), Fun(_) | Func(..)) => {
@@ -2213,6 +2229,11 @@ impl<'a> Gera<'a> {
             Some(a) => V { vaga, ..v(format!("valor_de(&{a}.{c})"), t) },
         }))
     }
+    /// A constante de uma interface que a classe implementa.
+    fn da_interface(&mut self, i: usize, n: &str) -> R<Option<V>> {
+        let dona = self.p.todas_acima[i].iter().copied().find(|k| self.p.cs[*k].c.especie == Especie::Interface && self.p.cs[*k].c.campos.iter().any(|f| f.nome == n));
+        dona.map_or(Ok(None), |k| self.estatico(k, n))
+    }
     fn estatico(&mut self, i: usize, n: &str) -> R<Option<V>> {
         let r = self.p.lar(i);
         let info = &self.p.cs[i];
@@ -2324,7 +2345,15 @@ impl<'a> Gera<'a> {
         if self.lidas > EXPRESSOES {
             return Err("método com contas demais, uma dentro da outra".into());
         }
-        let x = self.expr_(e, esp)?;
+        let mut x = self.expr_(e, esp)?;
+        x = match &x.t {
+            L("Real", t) => v(format!("{}.0", x.c), t[0].clone()),
+            Opt(o) if matches!(**o, L("Real", _)) => {
+                let L(_, t) = &**o else { unreachable!() };
+                v(format!("{}.map(|x| x.0)", x.c), t[0].clone().com_opt())
+            }
+            _ => x,
+        };
         if let E::Chama(Some(_), n, _) = e {
             if !so_le && VISTAS.contains(&n.as_str()) && x.vaga.is_none() && matches!(x.t, L("Lista" | "Conjunto", _)) {
                 return Err(format!("guarda o resultado de {n}, que no Java acompanha a coleção"));
@@ -2378,6 +2407,9 @@ impl<'a> Gera<'a> {
                             return Ok(x);
                         }
                     }
+                    if let Some(x) = self.da_interface(i, n)? {
+                        return Ok(x);
+                    }
                     k = self.p.cs[i].fora;
                 }
                 return Err(format!("não achei {n}"));
@@ -2388,7 +2420,8 @@ impl<'a> Gera<'a> {
                 }
                 if let Some(t) = self.nome_tipo(a) {
                     if let Some(i) = self.p.acha(self.i, &t) {
-                        return self.estatico(i, n)?.ok_or_else(|| format!("não achei {t}.{n}"));
+                        let x = self.estatico(i, n)?;
+                        return if x.is_some() { x } else { self.da_interface(i, n)? }.ok_or_else(|| format!("não achei {t}.{n}"));
                     }
                     return Ok(match (t.strip_prefix("java.lang.").unwrap_or(&t), n.as_str()) {
                         ("Integer", "MAX_VALUE") => v("i32::MAX", I32),
@@ -3549,6 +3582,10 @@ impl<'a> Gera<'a> {
             _ => x,
         };
         match &x.t {
+            L(_, a) if matches!(a.first(), Some(L("Real", _))) && matches!(x.t, L("Conjunto" | "Colecao", _)) => {
+                let L(_, a) = &a[0] else { unreachable!() };
+                Ok((format!("{}.itens().into_iter().map(|x| x.0).collect::<Vec<_>>()", x.c), a[0].clone()))
+            }
             L("Lista" | "Conjunto" | "Colecao" | "Fila_", a) => Ok((format!("{}.itens()", x.c), a[0].clone())),
             Vet(a) => Ok((format!("{}.itens()", x.c), (**a).clone())),
             t => Err(format!("esperava uma coleção, veio {}", self.p.nome(t))),
@@ -3566,7 +3603,7 @@ impl<'a> Gera<'a> {
     /// Qual construtor de `Mapa` dá a ordem da classe `f` do Java.
     fn ordem_do_mapa(&self, f: &str, k: &Ty) -> R<&'static str> {
         Ok(match f.rsplit('.').next() {
-            Some("TreeMap" | "EnumMap") if matches!(k, Str | Bool | F32 | F64) || k.num() || (matches!(k, Cls(_)) && self.eh_enum(k)) => "ordenado",
+            Some("TreeMap" | "EnumMap") if matches!(k, Str | Bool | F32 | F64) || k.num() || matches!(k, L("Real", _)) || (matches!(k, Cls(_)) && self.eh_enum(k)) => "ordenado",
             Some("TreeMap" | "EnumMap") => return Err(format!("mapa em ordem com chaves {}", self.p.nome(k))),
             _ => "novo",
         })
@@ -3996,6 +4033,14 @@ impl<'a> Gera<'a> {
                 let c = self.falha(format!("{}({x}, {y})", if n == "floorMod" { "resto_piso" } else { "divide_piso" }));
                 v(if t == I32 { format!("({c} as i32)") } else { c }, t)
             }
+            ("lang.Float", "floatToIntBits" | "floatToRawIntBits", [a]) | ("lang.Double", "doubleToLongBits" | "doubleToRawLongBits", [a]) => {
+                let (t, u, r) = if f.ends_with("Float") { (F32, "i32", I32) } else { (F64, "i64", I64) };
+                let a = self.como(a, &t)?;
+                // o Java junta todos os NaN em um só, menos nos métodos "Raw"
+                v(if n.contains("Raw") { format!("({}::to_bits({a}) as {u})", self.p.rs(&t)) } else { format!("((|x: {0}| if x.is_nan() {{ {0}::NAN }} else {{ x }})({a}).to_bits() as {u})", self.p.rs(&t)) }, r)
+            }
+            ("lang.Float", "intBitsToFloat", [a]) => v(format!("f32::from_bits({} as u32)", self.como(a, &I32)?), F32),
+            ("lang.Double", "longBitsToDouble", [a]) => v(format!("f64::from_bits({} as u64)", self.como(a, &I64)?), F64),
             ("lang.Float" | "lang.Double", "isNaN" | "isInfinite" | "isFinite", [a]) => {
                 let t = if f.ends_with("Float") { F32 } else { F64 };
                 let a = self.como(a, &t)?;
@@ -4607,7 +4652,7 @@ impl<'a> Gera<'a> {
         let E::Chama(Some(a), n, args) = f else { return nao() };
         let base = self.nome_tipo(a).as_deref() == Some("Comparator");
         let ordem = |g: &Self, t: &Ty, p: &str, q: &str| match t {
-            Str | Bool | I8 | I16 | U16 | I32 | I64 | F32 | F64 => Ok(format!("<{} as Ordenavel>::ordem({p}, {q})", g.p.rs(t))),
+            Str | Bool | I8 | I16 | U16 | I32 | I64 | F32 | F64 | L("Real", _) => Ok(format!("<{} as Ordenavel>::ordem({p}, {q})", g.p.rs(t))),
             t if matches!(t, Cls(_)) && g.eh_enum(t) => Ok(format!("Ordenavel::ordem({p}, {q})")),
             _ => Err(format!("ordena por {}", g.p.nome(t))),
         };
@@ -4782,7 +4827,7 @@ impl<'a> Gera<'a> {
                 v(format!("Atalho::novo({}, {k:?}, {})", self.txt(a)?, self.como(b, &L("Categoria", vec![]))?), L("Atalho", vec![]))
             }
             ("util.ArrayList" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet", a) if a.len() < 2 => {
-                let x = item(self, 0);
+                let x = item(self, 0).map(|x| if let L("Real", a) = x { a[0].clone() } else { x });
                 let e = x.clone().map(|x| L("Lista", vec![x]));
                 let (c, x) = match a {
                     [a] if { self.so_le = true; !self.expr(a, e.as_ref())?.t.num() } => self.itens_de(a, e.as_ref())?,
@@ -4796,6 +4841,10 @@ impl<'a> Gera<'a> {
                         };
                         (c, x.ok_or_else(|| format!("new {} sem dizer o tipo", t.nome))?)
                     }
+                };
+                let (c, x) = match x {
+                    F32 | F64 if !f.ends_with("ArrayList") => (if c == "vec![]" { c } else { format!("{c}.into_iter().map(Real).collect::<Vec<_>>()") }, chave(vec![x]).remove(0)),
+                    x => (c, x),
                 };
                 let r = self.p.rs(&x);
                 match f.as_str() {
@@ -4815,6 +4864,7 @@ impl<'a> Gera<'a> {
                 }
                 let (a, b) = (item(self, 0), item(self, 1));
                 let (a, b) = a.zip(b).ok_or_else(|| format!("new {} sem dizer o tipo", t.nome))?;
+                let a = chave(vec![a]).remove(0);
                 v(format!("Mapa::<{}, {}>::{}(vec![])", self.p.rs(&a), self.p.rs(&b), self.ordem_do_mapa(&f, &a)?), L("Mapa", vec![a, b]))
             }
             ("util.ArrayDeque" | "util.concurrent.ConcurrentLinkedQueue" | "util.concurrent.ConcurrentLinkedDeque" | "util.concurrent.CopyOnWriteArrayList", [] | [E::Int(0..)]) => {
