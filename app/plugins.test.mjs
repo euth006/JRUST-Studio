@@ -301,24 +301,26 @@ test('rust-no-copyright não recusa a troca que não muda nada', () => {
     class M extends java.util.ArrayList<String> { public static final String VELHO = "v"; }
     class N extends java.util.ArrayList<String> { static int NOVO2 = 1; } class O extends N { static int VELHO2 = 2; }
     class P { static int f(){ return O.NOVO2 + O.VELHO2; } }
-    class H { int h(String s){ return s.hashCode(); } int v(int x){ switch(x){ case 2524: return 1; default: return 0; } } String m(){ return "OK"; } }` });
+    class H { static int h(String s){ return s.hashCode(); } static boolean v(String s){ switch(h(s)){ case 2524: return s.equals("OK"); default: return false; } } }
+    class Q extends java.awt.Point { public int ANTIGO = 7; Object f() throws Exception { return Q.class.getField("x"); } }` });
   const r = revisao(p);
   const passa = (nomes, textos) => assert.ok(versaoPrevia(r.prever({ nomes, textos })));
   passa({ VELHO: 'NOVO' }, {});
-  passa({}, { OK: 'Pronto' }); // 2524 é o hash de OK, mas o switch é de outro método
+  assert.match(r.prever({ nomes: { ANTIGO: 'x' } }), /não está no projeto/); // a classe procura `x` por reflexão
+  assert.match(r.prever({ textos: { OK: 'Pronto' } }), /caso de switch/); // 2524 é o hash de OK
   assert.match(r.prever({ nomes: { VELHO2: 'NOVO2' } }), /não está no projeto|mesmo nome/);
 });
 
 test('rust-no-copyright olha só o código nos fontes Java e deixa de fora a saída dos subprojetos', () => {
   const p = nova();
-  for (const [n, c] of [['build.gradle', ''], ['common/src/main/java/Velha.java', '// Migrar para Nova\nclass Velha { String s = "Nova \\" Nova"; /* Nova */ char c = \'"\'; }'],
-    ['common/build/classes/Velha.txt', 'x'], ['common/src/main/java/build/Fica.java', 'package build; class Fica { int usada; }']]) { mkdirSync(join(p, n, '..'), { recursive: true }); writeFileSync(join(p, n), c); }
+  for (const [n, c] of [['build.gradle', ''], ['common/src/main/java/Velha.java', '// Migrar para Nova\nclass Velha { String s = "outra // \\" coisa"; /* Nova */ char c = \'"\'; }'],
+    ['common/build/classes/Velha.txt', 'x'], ['common/src/main/java/build/Fica.java', 'package build; class Fica { int usada; String t = "Texto"; }'], ['common/src/main/resources/src/a.json', '{}'], ['common/src/main/resources/run/b.json', '{}']]) { mkdirSync(join(p, n, '..'), { recursive: true }); writeFileSync(join(p, n), c); }
   const r = revisao(p);
   assert.match(r.h, /common\/build • pasta de saída/);
-  assert.match(r.prever({ nomes: { Velha: 'usada' } }), /já existe em/);
+  for (const n of ['usada', 'Texto']) assert.match(r.prever({ nomes: { Velha: n } }), /já existe em/);
   assert.match(r.executar('gerar', versaoPrevia(r.prever({ nomes: { Velha: 'Nova' } }))).html, /Cópia criada/);
   const destino = join(r.dir, readdirSync(r.dir).find(n => n.startsWith('copia-')), 'fontes/common');
-  assert.ok(existsSync(join(destino, 'src/main/java/build/Fica.java')) && !existsSync(join(destino, 'build')));
+  assert.ok(existsSync(join(destino, 'src/main/resources/run/b.json')) && existsSync(join(destino, 'src/main/java/build/Fica.java')) && !existsSync(join(destino, 'build')));
 });
 
 test('rust-no-copyright recusa um switch malformado', () => {
@@ -326,7 +328,7 @@ test('rust-no-copyright recusa um switch malformado', () => {
 from pacote import casos
 import struct
 for c in (b"\\xaa\\0\\0\\0" + struct.pack(">iii", 0, 4, -1), b"\\xab\\0\\0\\0" + struct.pack(">ii", 0, -1), b"\\xaa\\0\\0\\0" + struct.pack(">iii", 0, 0, 9)):
-    try: casos(c, set()); print("passou")
+    try: casos(c); print("passou")
     except ValueError: print("recusou")`;
   const s = execFileSync('python', ['-c', py, join(import.meta.dirname, 'src-tauri/plugins/rust-no-copyright')], { encoding: 'utf8', timeout: 20000 });
   assert.deepEqual(s.trim().split(/\s+/), ['recusou', 'recusou', 'recusou']);

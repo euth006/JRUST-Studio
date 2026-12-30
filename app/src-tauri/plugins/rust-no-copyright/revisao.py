@@ -258,6 +258,7 @@ def confere_membros(classes, nome):
         return vistos
 
     linhas = {n: acima(n) for n in classes}
+    escritos = {s for c in classes.values() for s in c["textos"].values()}
     for n, c in classes.items():
         for tipo in ("campos", "metodos"):
             novos, daqui = {}, c[tipo]
@@ -272,9 +273,8 @@ def confere_membros(classes, nome):
                 if m[1] != nome(m[1]) and not m[0] & 2:
                     if tipo == "metodos" and nome(m[1]) in HERDADOS:
                         raise ValueError(f"{n} • {m[1]} passaria a trocar {nome(m[1])}, que toda classe herda")
-                    # Um campo só atrapalha quem já usa o nome novo por esta classe ou por uma filha dela.
-                    if tipo == "campos" and not any(campo and x == nome(m[1]) and n in linhas.get(dono, ())
-                                                    for o in classes.values() for dono, x, _, campo in o["referencias"]):
+                    # Um campo só atrapalha quem já fala do nome novo, direto ou por reflexão.
+                    if tipo == "campos" and nome(m[1]) not in escritos:
                         continue
                     if fora:
                         raise ValueError(f"{n} • não dá para conferir a troca de {m[1]}: a classe herda de {fora[0]}, que não está no projeto")
@@ -299,8 +299,8 @@ def confere_fontes(itens, nomes):
             try:
                 t = texto(b)[0]
                 palavras = {p for r in (r"[^\W\d][\w-]*|[^\W\d]\w*", r"\w+") for p in re.findall(r, t)}
-                # No Java, comentário e texto não criam nome nenhum. `\\u` pode esconder uma aspa.
-                codigo = set(re.findall(r"\w+", COMENTARIOS.sub(" ", t))) if n.lower().endswith(".java") and "\\u" not in t else palavras
+                # No Java, comentário não cria nome. Texto conta: a troca também mexe nele. `\\u` pode esconder uma aspa.
+                codigo = set(re.findall(r"\w+", COMENTARIOS.sub(lambda m: " " if m[0][0] == "/" else m[0], t))) if n.lower().endswith(".java") and "\\u" not in t else palavras
                 fontes.append((n, palavras, codigo))
             except UnicodeError:
                 pass
@@ -369,7 +369,7 @@ def preparar(itens, plano, jar=False, pastas=()):
             except ValueError as e:
                 raise ValueError(f"{n} • {e}") from e
             antes, depois = info["nome"], classe(novo)[0]["nome"]
-            classes[antes] = {k: info[k] for k in ("maes", "referencias", "dinamicas", "campos", "metodos")}
+            classes[antes] = {k: info[k] for k in ("textos", "maes", "referencias", "dinamicas", "campos", "metodos")}
             if not destino.endswith("/" + depois + ".class") and destino != depois + ".class":
                 raise ValueError(f"{n} não corresponde ao nome interno {depois}")
             if antes != depois and not re.fullmatch(r"[\w$/-]+", depois):
