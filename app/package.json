@@ -1,7 +1,7 @@
 {
   "name": "jrust-studio",
   "private": true,
-  "version": "0.4.3",
+  "version": "0.5.0",
   "license": "MIT",
   "scripts": {
     "interface": "node monta-interface.mjs",

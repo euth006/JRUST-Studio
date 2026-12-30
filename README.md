@@ -14,6 +14,8 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 - Editar código com cores, pintar texturas e gerar um pacote novo.
 - Ver modelos 3D e animações sem abrir o jogo.
 - Compilar o código-fonte de um mod com o Gradle ou o Cargo do próprio projeto, sem terminal. O progresso aparece na tela, e cada erro abre o arquivo na linha certa.
+- Converter para Rust a parte do código Java que não depende do jogo, com regras fixas e sem IA. Só conta como convertido o que compila, e um relatório mostra o que ficou por fazer. Precisa do Java 17 e do Rust 1.89, ou mais novos.
+- Gerar um `.hmod` com texturas, modelos, idiomas e blocos e itens simples de um mod Java, sem o código.
 - Mapa do que depende do quê dentro do mod.
 - Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
 - Plugins locais que mudam a leitura de arquivos e a interface.
@@ -24,7 +26,7 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 
 - As IAs e a publicação de mods são exemplos na tela.
 - Publicar versões, importar e modificar repositórios pelo app ainda são exemplos. Salvar sozinho a cada mudança também: hoje todo salvamento no GitHub pede confirmação.
-- A conversão de Java para Rust gera um rascunho da estrutura. A lógica é escrita por você.
+- O Rust convertido ainda não é um mod que roda no Horizon: falta ligar o código ao jogo. Telas e classes que usam o Minecraft ou o NeoForge não são convertidas.
 
 ## Instalar
 

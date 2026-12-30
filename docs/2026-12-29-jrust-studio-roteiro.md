@@ -1,6 +1,6 @@
 # JRUST Studio: visão do produto e roteiro
 
-Situação em 30/12/2026: **a versão 0.4.3 está publicada, com instalador para Windows.** Ela abre, edita e testa mods. IA, compilação de código-fonte, salvar e publicar no GitHub ainda são exemplos na tela. Baixe em [Releases](https://github.com/euth006/JRUST-Studio/releases/latest).
+Situação da **versão 0.5.0, com instalador para Windows:** ela abre, edita, compila e testa mods, converte parte do código Java para Rust e salva em repositórios do GitHub. As IAs e a publicação de mods ainda são exemplos na tela. Baixe em [Releases](https://github.com/euth006/JRUST-Studio/releases/latest).
 
 Este documento junta o que já funciona e o que está planejado. O resumo está logo abaixo, o andamento por etapa na seção 12 e a lista detalhada em "Pedido de 29/12/2026: situação". Veja também `../diagrama.svg` e `../previa.html`, que é a interface usada pelo programa.
 
@@ -8,15 +8,16 @@ Este documento junta o que já funciona e o que está planejado. O resumo está 
 
 | Já funciona | Ainda é exemplo ou falta |
 |---|---|
-| Abrir `.jar`, `.hmod`, pastas de código-fonte e scripts soltos, sem mudar o original | Compilar código-fonte pelo JRUST |
+| Abrir `.jar`, `.hmod`, pastas de código-fonte e scripts soltos, sem mudar o original | Mods de Forge e Quilt e o `cargo horizon-mod` na compilação, ainda sem teste |
 | Ler classes como Java, estrutura ou bytecode | Editar o Java reconstruído e recompilar |
 | Editar código e texturas e gerar um pacote novo | As IAs, os agentes, o histórico e a memória |
-| Ver modelos 3D e animações | Salvar, importar e publicar pelo GitHub, Modrinth ou CurseForge |
+| Ver modelos 3D e animações | Importar e publicar pelo GitHub, Modrinth ou CurseForge |
 | Mapa do que depende do quê | Tela Armazenamento, com valores de exemplo |
 | Testar mod Java nas versões do Minecraft já instaladas, com registro ao vivo | Abrir o mod Rust direto no jogo. Hoje o JRUST gera o `.hmod` e abre o Horizon Launcher |
-| Rascunho em Rust no Converter | Conversão da lógica, que você escreve |
+| Compilar código-fonte com o Gradle ou o Cargo do projeto | Scripts do Gradle em Novo projeto |
+| Converter para Rust a parte do código Java que não depende do jogo, e gerar `.hmod` com o conteúdo | Telas, código que usa Minecraft ou NeoForge e a ligação do Rust ao Horizon |
 | Plugins locais em várias linguagens | Isolamento e permissões dos plugins |
-| Login do GitHub e lista de repositórios, só para leitura | Assinatura digital do instalador |
+| Login do GitHub e salvar em um repositório, com confirmação | Assinatura digital do instalador |
 | Atualizações pelo próprio programa | |
 
 ## 1. Conceito
@@ -199,7 +200,7 @@ Regras:
 - Toda correção tem Desfazer. Se o arquivo mudou enquanto a IA lia, nada é alterado.
 - Antes de ir para a IA, o JRUST esconde nome de usuário, pastas e chaves de acesso. O texto do registro é tratado como dado: um mod não pode dar ordens à IA por ali.
 
-Na versão 0.4.3, o jogo Java já abre pelo JRUST e o registro ao vivo é real. A leitura e a correção pela IA dependem da conexão com as IAs, que ainda não existe.
+Desde a versão 0.4.3, o jogo Java já abre pelo JRUST e o registro ao vivo é real. A leitura e a correção pela IA dependem da conexão com as IAs, que ainda não existe.
 
 #### Versão, loader e quem abre
 
@@ -461,7 +462,7 @@ A IA consulta essa memória antes de criar ou mover arquivos e não mexe no que 
 
 ## 11. Como é feito
 
-**Em uso na versão 0.4.3:**
+**Em uso na versão 0.5.0:**
 
 | Parte | O que é usado |
 |---|---|
@@ -469,6 +470,8 @@ A IA consulta essa memória antes de criar ou mover arquivos e não mexe no que 
 | Interface | Um arquivo só, `previa.html`, em HTML, CSS e JavaScript. `app/monta-interface.mjs` o copia para o programa |
 | Mostrar o Java | Vineflower 1.12.0. Precisa do Java 17 ou mais novo |
 | Estrutura e bytecode | `javap`, do JDK instalado |
+| Compilar | O Gradle ou o Cargo do projeto |
+| Converter Java para Rust | Regras fixas do próprio JRUST sobre o Java do Vineflower, sem IA. O `cargo check` confere. Precisa do Java 17 e do Rust 1.89 ou mais novos |
 | Testar mod Java | O próprio JRUST monta o comando e abre as versões instaladas em `.minecraft` |
 | Conta | Login por código do GitHub, com o acesso no Gerenciador de Credenciais do Windows |
 
@@ -495,12 +498,12 @@ O JRUST é um **programa instalado**, não um `.exe` solto. O projeto fica em `a
 - Instala só para o seu usuário, sem pedir administrador, com atalho e desinstalador.
 - Usa o WebView2, que já vem no Windows 11.
 - Abrir de novo traz a janela que já está aberta.
-- **Versão atual:** 0.4.3, publicada em 30/12/2026 (UTC).
+- **Versão atual:** 0.5.0.
 - **Conferido em 29/12/2026, na versão 0.3.0:** instalar, criar atalhos, abrir, não duplicar a janela e desinstalar sem deixar atalho.
-- **Onde está:** em [Releases](https://github.com/euth006/JRUST-Studio/releases/latest), como `JRUST.Studio_0.4.3_x64-setup.exe`.
+- **Onde está:** em [Releases](https://github.com/euth006/JRUST-Studio/releases/latest), como `JRUST.Studio_0.5.0_x64-setup.exe`.
 - **Sem assinatura digital:** o Windows pode mostrar um aviso ao instalar. Para tirar o aviso, é preciso um certificado.
 
-Para montar de novo: `npm run instalador`, dentro de `app/`.
+Para montar de novo: `npm run instalador`, dentro de `app/`. O GitHub também monta e testa o instalador, em `.github/workflows/instalador.yml`.
 
 ## 12. Etapas
 
@@ -509,18 +512,18 @@ Cada etapa termina com algo que você usa. O trabalho não seguiu a ordem à ris
 | Etapa | Situação | Já funciona | Falta |
 |---|---|---|---|
 | 1. **Provas:** montar um mod mínimo em Java e um do Horizon, só por comando | Sem registro | | Registrar aqui se os dois mods foram montados |
-| 2. **Bancada e Programar:** projetos, editor, Notepad, compilar e launcher com NeoForge e Horizon, com aviso de incompatibilidade | Em parte | Pasta própria, projeto novo, edição de código, Notepad e teste em Java | Compilar, abrir o mod Rust direto no jogo e guardar notas, ícone e memória de montagem na pasta do projeto. Hoje eles ficam só dentro do programa |
+| 2. **Bancada e Programar:** projetos, editor, Notepad, compilar e launcher com NeoForge e Horizon, com aviso de incompatibilidade | Em parte | Pasta própria, projeto novo, edição de código, Notepad, compilar e teste em Java | Abrir o mod Rust direto no jogo e guardar notas, ícone e memória de montagem na pasta do projeto. Hoje eles ficam só dentro do programa |
 | 3. **IA com ferramentas:** as três IAs, agentes, permissões, histórico, desfazer e memória | Só na tela | | A conexão real com as IAs e tudo o que depende dela |
-| 4. **GitHub:** entrar, salvar, importar e publicar | Em parte | Entrar e ver os repositórios | Salvar sozinho, importar e publicar com um clique |
+| 4. **GitHub:** entrar, salvar, importar e publicar | Em parte | Entrar, ver os repositórios e salvar com confirmação | Salvar sozinho, importar e publicar com um clique |
 | 5. **Abrir mods:** `.jar`, recursos, licença e nomes embaralhados | Em parte | Ler `.jar` e `.hmod`, recursos, licença e código Java | Sugerir nomes claros para código embaralhado, que depende da IA |
 | 6. **Texturas e modelos:** pintar, 3D e animações | Em parte | Pintar PNG até 256 × 256 e ver modelos 3D e animações | Criar e editar modelos e animações na tela |
 | 7. **Blocos:** criar regras sem programar | Em parte | Montar regras e copiar o código gerado | Gravar as regras direto no projeto |
 | 8. **Mapa e armazenamento:** impacto, edição do diagrama, limpeza e lixeira | Em parte | Ligações reais entre arquivos, edição do diagrama e lixeira de projetos | Medir o espaço e limpar com prévia |
-| 9. **Converter:** pelo código ou pelo comportamento, com revisão | Em parte | Java ao lado de um rascunho em Rust | Converter a lógica, com revisão |
+| 9. **Converter:** pelo código ou pelo comportamento, com revisão | Em parte | Java ao lado do Rust, conversão da lógica que não depende do jogo e `.hmod` só com conteúdo | Telas, código que usa Minecraft ou NeoForge e a ligação ao Horizon |
 | 10. **Plugins:** kit em Python e Rust, permissões e modo seguro | Em parte | Plugins locais, criador de plugins e início sem plugins | Kit em Python e Rust com isolamento e permissões |
 | 11. **Depois** | Em parte | Testar com Forge e Fabric, se já instalados, e abrir os outros launchers | Treino do modelo local, Forge e Fabric completos, integração com os outros launchers, Híbrido, voz, login próprio da Microsoft e outros carregadores |
 
-O próximo passo que mais destrava o resto é compilar pelo JRUST, na etapa 2.
+O próximo passo do Converter é ligar o Rust gerado ao Horizon, na etapa 9.
 
 ## 13. O que preciso que você decida
 
