@@ -18,5 +18,6 @@ docs/roteiro-v*.md
 *.key
 *.pfx
 *.log
-.claude/
+.claude/*
+!.claude/skills/
 .vscode/
