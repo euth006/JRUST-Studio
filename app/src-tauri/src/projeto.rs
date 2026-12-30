@@ -19,12 +19,12 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 const MAX_ITENS: usize = 200_000;
 const MAX_TOTAL: u64 = 4 << 30;
-const MAX_VER: u64 = 24 << 20;
-const NOSSA: &str = ".jrust";
+pub(crate) const MAX_VER: u64 = 24 << 20;
+pub(crate) const NOSSA: &str = ".jrust";
 /// Marca de um projeto que é código-fonte, sem pacote original.
-const FONTE: &str = ".jrust/fonte";
+pub(crate) const FONTE: &str = ".jrust/fonte";
 /// Saída de compilação e cache: não entram na cópia de um código-fonte.
-const SAIDAS: [&str; 7] = ["build", "target", "node_modules", ".gradle", "out", "run", ".idea"];
+pub(crate) const SAIDAS: [&str; 7] = ["build", "target", "node_modules", ".gradle", "out", "run", ".idea"];
 
 /// Pasta "JRUST Studio" em Documentos.
 #[derive(Clone)]
@@ -138,7 +138,7 @@ const W1252: [u16; 32] = [
 ];
 
 /// Lê texto em UTF-8, UTF-16 com marca ou Windows-1252 e diz qual era. Binário volta vazio.
-fn le_texto(b: &[u8]) -> Option<(String, &'static str)> {
+pub(crate) fn le_texto(b: &[u8]) -> Option<(String, &'static str)> {
     let largo = |f: fn([u8; 2]) -> u16| {
         let c = b[2..].chunks_exact(2);
         c.remainder().is_empty().then(|| String::from_utf16(&c.map(|x| f([x[0], x[1]])).collect::<Vec<_>>()).ok())?
@@ -211,6 +211,11 @@ fn anda_em(base: &Path, pasta: &Path, fonte: bool, sai: &mut Vec<(String, PathBu
     Ok(())
 }
 
+/// O nome que `abre` dá à cópia do pacote: `original.` e a terminação dele.
+fn nome_de_original(n: &str) -> bool {
+    n.starts_with("original.") && !n.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+}
+
 impl Raiz {
     fn projetos(&self) -> PathBuf {
         self.0.join("Projetos")
@@ -226,7 +231,7 @@ impl Raiz {
 
     fn ficha(&self, id: &str) -> R<(PathBuf, Option<Ficha>)> {
         let p = self.projeto(id)?;
-        let f = fs::read(p.join(NOSSA).join("projeto.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|f: &Ficha| !f.pacote.contains(['/', '\\']));
+        let f = fs::read(p.join(NOSSA).join("projeto.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|f: &Ficha| nome_de_original(&f.pacote));
         Ok((p, f))
     }
 
@@ -464,7 +469,12 @@ impl Raiz {
 
 impl Raiz {
     /// Tudo o que está no projeto, com o pacote aberto uma vez só. Classes entram sem conteúdo: só o nome importa.
-    fn conteudo(&self, id: &str) -> R<converte::Arquivos> {
+    fn conteudo(&self, id: &str, max: u64) -> R<converte::Arquivos> {
+        let mut resta = max;
+        let mut cabe = |b: &[u8]| -> R<()> {
+            resta = resta.checked_sub(b.len() as u64).ok_or("Este mod é grande demais para converter")?;
+            Ok(())
+        };
         let (p, f) = self.ficha(id)?;
         let so_nome = |n: &str| [".class", ".java", ".kt", ".jar"].iter().any(|e| n.ends_with(e));
         let mut m = converte::Arquivos::new();
@@ -481,6 +491,7 @@ impl Raiz {
                 if !so_nome(&n) {
                     e.take(converte::MAX_ARQ + 1).read_to_end(&mut b).map_err(|_| format!("Não consegui ler {n}"))?;
                 }
+                cabe(&b)?;
                 m.insert(n, (b.len() as u64 <= converte::MAX_ARQ).then_some(b));
             }
         }
@@ -491,6 +502,7 @@ impl Raiz {
             if !so_nome(&n) {
                 File::open(&c).and_then(|a| a.take(converte::MAX_ARQ + 1).read_to_end(&mut b)).map_err(|_| format!("Não consegui ler {n}"))?;
             }
+            cabe(&b)?;
             m.insert(n, (b.len() as u64 <= converte::MAX_ARQ).then_some(b));
         }
         Ok(m)
@@ -503,8 +515,8 @@ impl Raiz {
         if q["loader"] == "Horizon" {
             return Err("Este mod já é do Horizon".into());
         }
-        let mut s = converte::converte(&q, &self.conteudo(id)?)?;
-        let recursos = s.arquivos.len() - 1 - s.arquivos.keys().filter(|c| c.contains("/horizon/")).count() - s.dados;
+        let mut s = converte::converte(&q, &self.conteudo(id, converte::MAX_TUDO as u64)?)?;
+        let recursos = s.arquivos.keys().filter(|c| !c.starts_with("data/") && *c != "horizon-mod.toml").count();
         let mut jogo = None;
         if let Some((t, a)) = codigo {
             if let Some(c) = t.para_horizon(&s.id, q["nome"].as_str().filter(|n| !n.is_empty()).unwrap_or(&s.id)) {
@@ -621,6 +633,8 @@ impl Raiz {
             if !obra.join(NOSSA).join("projeto.json").is_file() {
                 fs::create_dir_all(obra.join(NOSSA)).and_then(|_| fs::write(obra.join(FONTE), de.to_string_lossy().as_bytes())).map_err(e2s)?;
             }
+            // a cópia é outro projeto: não continua ligada ao repositório do original
+            let _ = fs::remove_file(obra.join(NOSSA).join("github.json"));
             let id = self.livre(&nome_limpo(nome));
             fs::rename(&obra, self.projetos().join(&id)).map_err(|_| "Não consegui criar a pasta do projeto")?;
             Ok(id)
@@ -1223,24 +1237,33 @@ fn espera_fim(f: &mut std::process::Child, segundos: u64) -> R<bool> {
     Ok(true)
 }
 
-/// Java de todas as classes de fora do mod: o que está no projeto ou, sem ele, o reconstruído.
+/// Java de todas as classes de fora do mod: o que está no projeto e, para as outras, o reconstruído.
 fn java_do_mod(r: &Raiz, id: &str, vf: &Path) -> R<Vec<(String, R<String>)>> {
     let nomes: Vec<String> = r.itens(id)?.iter().filter_map(|i| i["c"].as_str().map(String::from)).collect();
     let simples = |n: &str| !n.ends_with("package-info") && !n.ends_with("module-info");
     let fontes: Vec<&String> = nomes.iter().filter(|c| c.ends_with(".java") && simples(c.trim_end_matches(".java"))).collect();
-    if !fontes.is_empty() {
-        return Ok(fontes.into_iter().map(|c| {
-            let n = c.split_once("/java/").map_or(c.as_str(), |x| x.1).trim_end_matches(".java").replace('/', ".");
-            (n, r.bytes(id, c).and_then(|b| String::from_utf8(b.0).map_err(|_| "o arquivo não está em UTF-8".into())))
-        }).collect());
-    }
+    let mut v: Vec<(String, R<String>)> = fontes.into_iter().map(|c| {
+        let n = c.split_once("/java/").map_or(c.as_str(), |x| x.1).trim_end_matches(".java").replace('/', ".");
+        (n, r.bytes(id, c).and_then(|b| String::from_utf8(b.0).map_err(|_| "o arquivo não está em UTF-8".into())))
+    }).collect();
     let classes: Vec<&str> = nomes.iter().filter_map(|c| c.strip_suffix(".class")).filter(|c| simples(c) && !c.starts_with("META-INF/")).collect();
     let tem: HashSet<&str> = classes.iter().copied().collect();
     let mae = |c: &str| c.match_indices('$').map(|(i, _)| &c[..i]).find(|m| !m.ends_with('/') && tem.contains(m)).map(String::from);
-    let de_fora: Vec<&str> = classes.iter().copied().filter(|c| mae(c).is_none()).collect();
+    let com_fonte: HashSet<String> = v.iter().map(|x| x.0.replace('.', "/")).collect();
+    let de_fora: Vec<&str> = classes.iter().copied().filter(|c| mae(c).is_none() && !com_fonte.contains(*c) && !com_fonte.contains(c.split('$').next().unwrap_or(c))).collect();
     if de_fora.is_empty() {
-        return Err("Este mod não tem classes Java".into());
+        return if v.is_empty() { Err("Este mod não tem classes Java".into()) } else { Ok(v) };
     }
+    match reconstroi(r, id, vf, &classes, &de_fora, &mae) {
+        Ok(x) => v.extend(x),
+        Err(e) if v.is_empty() => return Err(e),
+        // o que tem fonte converte mesmo assim, e o relatório diz por que o resto não veio
+        Err(e) => v.extend(de_fora.iter().map(|c| (c.replace('/', "."), Err(e.clone())))),
+    }
+    Ok(v)
+}
+/// Java das classes `de_fora`, com as internas delas. `mae` dá a classe de fora de uma interna.
+fn reconstroi(r: &Raiz, id: &str, vf: &Path, classes: &[&str], de_fora: &[&str], mae: &dyn Fn(&str) -> Option<String>) -> R<Vec<(String, R<String>)>> {
     if classes.len() > 5000 {
         return Err("Este mod tem mais de 5.000 classes. É demais para converter de uma vez".into());
     }
@@ -1256,7 +1279,9 @@ fn java_do_mod(r: &Raiz, id: &str, vf: &Path) -> R<Vec<(String, R<String>)>> {
         // nomes nossos, pelo mesmo motivo de `fonte_java`
         let num: HashMap<&str, usize> = de_fora.iter().enumerate().map(|(i, c)| (*c, i)).collect();
         for (k, c) in classes.iter().enumerate() {
-            let n = mae(c).map_or_else(|| num[c].to_string(), |m| format!("{}_{k}", num[m.as_str()]));
+            let m = mae(c);
+            let Some(i) = num.get(m.as_deref().unwrap_or(c)) else { continue };
+            let n = if m.is_none() { i.to_string() } else { format!("{i}_{k}") };
             fs::write(t.join(format!("in/{n}.class")), r.bytes(id, &format!("{c}.class"))?.0).map_err(e2s)?;
         }
         let mut c = std::process::Command::new(j);
@@ -1274,6 +1299,18 @@ fn java_do_mod(r: &Raiz, id: &str, vf: &Path) -> R<Vec<(String, R<String>)>> {
     })();
     let _ = fs::remove_dir_all(&t);
     res
+}
+/// Cria em `g` uma pasta que não existia: `nome`, `nome 2`, `nome 3`…
+fn pasta_nova(g: &Path, nome: &str) -> R<PathBuf> {
+    for n in 1.. {
+        let p = g.join(if n == 1 { nome.to_string() } else { format!("{nome} {n}") });
+        match fs::create_dir(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e2s(e)),
+        }
+    }
+    Err("Sem nome livre".into())
 }
 fn temporaria(x: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -1321,7 +1358,7 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     nome += "_rust";
     let g = r.0.join("Gerados");
     fs::create_dir_all(&g).map_err(e2s)?;
-    let pasta = (1..).map(|n| g.join(if n == 1 { nome.clone() } else { format!("{nome} {n}") })).find(|p| !p.exists()).ok_or("Sem nome livre")?;
+    let pasta = pasta_nova(&g, &nome)?;
     let res = traduz::traduz(&nome, &fontes, converte::dados_atuais(q["mc"].as_str().unwrap_or("")), &mut |arqs| {
         let _ = fs::remove_dir_all(pasta.join("src"));
         traduz::grava(&pasta, arqs)?;
@@ -1503,6 +1540,45 @@ mod testes {
     }
 
     #[test]
+    fn ficha_com_nome_impossivel_nao_vale() {
+        let b = base("ficha");
+        let r = Raiz(b.join("casa"));
+        for (i, (pacote, vale)) in [
+            ("original.jar", true), ("original.jar (1)", true), ("original.disabled", true),
+            ("original.a<b", false), ("original.a\"b", false), ("original.jar:x", false), ("..\\x.jar", false), ("original.a\nb", false), ("outro.jar", false),
+        ].into_iter().enumerate() {
+            let de = b.join(format!("mod{i}"));
+            fs::create_dir_all(de.join(NOSSA)).unwrap();
+            fs::write(de.join(NOSSA).join("projeto.json"), json!({ "pacote": pacote, "sha": "x", "extraidos": [] }).to_string()).unwrap();
+            let id = r.traz_pasta(&de, &format!("mod{i}"), &[]).unwrap();
+            assert_eq!(r.ficha(&id).unwrap().1.is_some(), vale, "{pacote}");
+        }
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn conversao_para_hmod_tem_limite_de_memoria() {
+        let b = base("teto");
+        let (j, r) = (b.join("m.jar"), Raiz(b.join("casa")));
+        pacote(&j, &[("fabric.mod.json", b"{}"), ("assets/m/a.bin", &[0; 600]), ("assets/m/b.bin", &[0; 600]), ("m/A.class", &[0; 5000])]);
+        let id = r.abre(&j).unwrap();
+        // as classes entram só pelo nome e não contam
+        assert_eq!(r.conteudo(&id, 2000).unwrap().len(), 4);
+        assert!(r.conteudo(&id, 1000).unwrap_err().contains("grande demais"));
+        // dentro do pacote também conta
+        let p = r.projeto(&id).unwrap();
+        for n in ["a.bin", "b.bin"] {
+            fs::remove_file(p.join("assets/m").join(n)).unwrap();
+        }
+        let f = p.join(NOSSA).join("projeto.json");
+        let mut v: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+        v["extraidos"] = json!([]);
+        fs::write(&f, v.to_string()).unwrap();
+        assert!(r.conteudo(&id, 1000).unwrap_err().contains("grande demais"));
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
     fn script_solto_vira_projeto_com_copia() {
         let b = base("avulso");
         let (f, r) = (b.join("gera.py"), Raiz(b.join("casa")));
@@ -1574,6 +1650,44 @@ mod testes {
         let g = r.hmod(&id, None).unwrap();
         assert_eq!((g["arquivo"].is_null(), g["nclasses"].as_u64()), (true, Some(1)));
         assert_eq!(fs::read_dir(b.join("raiz/Gerados")).unwrap().count(), 2);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn conta_so_uma_vez_o_que_o_mod_ja_declara_para_o_horizon() {
+        let b = base("declarado");
+        let j = b.join("rubi.jar");
+        pacote(&j, &[("META-INF/neoforge.mods.toml", b"license=\"MIT\"\n[[mods]]\nmodId=\"rubi\"\nversion=\"1.2\"\n[[dependencies.rubi]]\nmodId=\"minecraft\"\nversionRange=\"[26.3]\"\n"), ("assets/rubi/blockstates/pedra.json", br#"{"variants":{"":{"model":"rubi:block/pedra"}}}"#), ("data/rubi/horizon/block/pedra.json", br#"{"template":"minecraft:dirt"}"#), ("data/rubi/horizon/item/a.json", b"{}"), ("data/rubi/horizon/item/b.json", b"{}")]);
+        let r = Raiz(b.join("raiz"));
+        let g = r.hmod(&r.abre(&j).unwrap(), None).unwrap();
+        let a = g["arquivo"].as_str().unwrap();
+        assert_eq!((g["dados"].as_u64(), g["recursos"].as_u64()), (Some(3), Some(1)), "{g:#}");
+        // o que o autor escreveu vale mais que a declaração que o JRUST faria
+        assert_eq!(le(a, "data/rubi/horizon/block/pedra.json").unwrap(), br#"{"template":"minecraft:dirt"}"#);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn um_fonte_no_pacote_nao_esconde_as_outras_classes() {
+        let b = base("mistura");
+        let j = b.join("m.jar");
+        pacote(&j, &[("fabric.mod.json", br#"{"id":"m","version":"1"}"#), ("src/main/java/m/A.java", b"package m; class A {}"), ("m/A.class", b"x"), ("m/A$I.class", b"x"), ("m/B.class", b"x"), ("m/B$I.class", b"x")]);
+        let r = Raiz(b.join("raiz"));
+        let id = r.abre(&j).unwrap();
+        // sem o Vineflower, as que faltam entram com o motivo
+        let v = java_do_mod(&r, &id, &b.join("nada.jar")).unwrap();
+        assert_eq!(v.iter().map(|x| (x.0.as_str(), x.1.is_ok())).collect::<Vec<_>>(), [("m.A", true), ("m.B", false)]);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn pasta_nova_nunca_e_uma_que_ja_existe() {
+        let b = base("pasta");
+        fs::create_dir(b.join("mod")).unwrap();
+        fs::write(b.join("mod 2"), b"x").unwrap();
+        let p = pasta_nova(&b, "mod").unwrap();
+        assert!(p.ends_with("mod 3") && p.is_dir());
+        assert!(pasta_nova(&b.join("falta"), "mod").is_err());
         fs::remove_dir_all(b).unwrap();
     }
 
@@ -1664,7 +1778,9 @@ mod testes {
         assert_eq!(r.quem(&id)["nome"], "Mod A");
         assert!(r.traz_pasta(&b, "tudo", &[]).is_err());
         assert_eq!(r.busca(&id, "alvo").unwrap()[0]["l"], 1);
+        fs::write(p.join(NOSSA).join("github.json"), "{}").unwrap();
         let c = r.traz_pasta(&p, "copia", &[]).unwrap();
+        assert!(p.join(NOSSA).join("github.json").exists() && !r.projeto(&c).unwrap().join(NOSSA).join("github.json").exists());
         assert!(r.renomeia(&c, &id).is_err() && r.renomeia(&c, "../fora").is_ok_and(|n| !n.contains('/')));
         // arquivo: renomear, apagar e trazer de volta
         r.move_arq(&id, "src/main/java/A.java", "src/main/java/b/B.java").unwrap();

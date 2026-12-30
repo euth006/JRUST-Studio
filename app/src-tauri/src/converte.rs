@@ -62,7 +62,7 @@ pub(crate) fn com_codigo(s: &mut Saida, codigo: BTreeMap<String, String>, a: &Al
 
 /// Limites do Horizon para o conteúdo de um mod.
 pub(crate) const MAX_ARQ: u64 = 16 << 20;
-const MAX_TUDO: usize = 512 << 20;
+pub(crate) const MAX_TUDO: usize = 512 << 20;
 /// Primeira versão do jogo com os formatos de dados que o Horizon lê hoje.
 const DADOS_DE: (u32, u32) = (26, 3);
 const JAVA: &str = "Depende de código Java";
@@ -270,7 +270,10 @@ pub(crate) fn converte(quem: &Value, arqs: &Arquivos) -> R<Saida> {
     s.dados = s.arquivos.keys().filter(|c| c.starts_with("data/")).count();
     let registra = !s.blocos.is_empty() || !s.itens.is_empty();
     for (c, v) in declara {
-        s.arquivos.insert(c, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?);
+        // a declaração que o autor escreveu fica
+        if !s.arquivos.contains_key(&c) {
+            s.arquivos.insert(c, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?);
+        }
     }
 
     // 4. a ficha

@@ -94,7 +94,7 @@ fn comando(p: &Path, pl: &Plano) -> R<Command> {
 fn rel(c: &str, base: &Path) -> String {
     let barras = |t: &str| t.trim().trim_start_matches(r"\\?\").replace('\\', "/");
     let c = barras(c);
-    // o compilador pode escrever o nome real da pasta, e não o curto (ROBERT~1) ou o de um atalho
+    // o compilador pode escrever o nome real da pasta, e não o curto (USUARI~1) ou o de um atalho
     let bases = [Some(base.to_path_buf()), base.canonicalize().ok()];
     for b in bases.into_iter().flatten() {
         let b = barras(&b.to_string_lossy());
