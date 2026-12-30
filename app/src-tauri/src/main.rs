@@ -5,6 +5,7 @@ mod github;
 mod jogo;
 mod plugin;
 mod projeto;
+mod salvar;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
@@ -80,6 +81,9 @@ fn main() {
             github::gh_espera,
             github::gh_cancela,
             github::gh_repos,
+            github::gh_ligado,
+            github::gh_prepara,
+            github::gh_salva,
             github::gh_sair,
             github::gh_abre,
             atualiza::up_ve,

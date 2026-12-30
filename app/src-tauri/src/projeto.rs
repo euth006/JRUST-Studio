@@ -18,12 +18,12 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 const MAX_ITENS: usize = 200_000;
 const MAX_TOTAL: u64 = 4 << 30;
-const MAX_VER: u64 = 24 << 20;
-const NOSSA: &str = ".jrust";
+pub(crate) const MAX_VER: u64 = 24 << 20;
+pub(crate) const NOSSA: &str = ".jrust";
 /// Marca de um projeto que é código-fonte, sem pacote original.
-const FONTE: &str = ".jrust/fonte";
+pub(crate) const FONTE: &str = ".jrust/fonte";
 /// Saída de compilação e cache: não entram na cópia de um código-fonte.
-const SAIDAS: [&str; 7] = ["build", "target", "node_modules", ".gradle", "out", "run", ".idea"];
+pub(crate) const SAIDAS: [&str; 7] = ["build", "target", "node_modules", ".gradle", "out", "run", ".idea"];
 
 /// Pasta "JRUST Studio" em Documentos.
 #[derive(Clone)]
