@@ -1,6 +1,7 @@
 //! Abre pacotes de mod (.jar, .hmod e outros zips) em uma pasta de trabalho.
 //! O pacote original só é lido: fica uma cópia dele no projeto, e gerar cria sempre um arquivo novo.
 
+use crate::converte;
 use crate::github::{fora, R};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
@@ -458,6 +459,71 @@ impl Raiz {
             return Err(format!("Não consegui gerar o pacote: {e}"));
         }
         Ok(json!({ "arquivo": sai.to_string_lossy(), "nome": sai.file_name().unwrap_or_default().to_string_lossy(), "mudou": mudou, "assinatura": assinado }))
+    }
+}
+
+impl Raiz {
+    /// Tudo o que está no projeto, com o pacote aberto uma vez só. Classes entram sem conteúdo: só o nome importa.
+    fn conteudo(&self, id: &str) -> R<converte::Arquivos> {
+        let (p, f) = self.ficha(id)?;
+        let so_nome = |n: &str| [".class", ".java", ".kt", ".jar"].iter().any(|e| n.ends_with(e));
+        let mut m = converte::Arquivos::new();
+        if let Some(f) = f {
+            let mut z = abre_zip(&p.join(NOSSA).join(&f.pacote))?;
+            let ext: HashSet<_> = f.extraidos.into_iter().collect();
+            for i in 0..z.len() {
+                let Ok(e) = z.by_index(i) else { continue };
+                let n = e.name().to_string();
+                if e.is_dir() || ext.contains(&n) {
+                    continue;
+                }
+                let mut b = vec![];
+                if !so_nome(&n) {
+                    e.take(converte::MAX_ARQ + 1).read_to_end(&mut b).map_err(|_| format!("Não consegui ler {n}"))?;
+                }
+                m.insert(n, (b.len() as u64 <= converte::MAX_ARQ).then_some(b));
+            }
+        }
+        let mut disco = vec![];
+        anda(&p, &p, &mut disco)?;
+        for (n, c) in disco {
+            let mut b = vec![];
+            if !so_nome(&n) {
+                File::open(&c).and_then(|a| a.take(converte::MAX_ARQ + 1).read_to_end(&mut b)).map_err(|_| format!("Não consegui ler {n}"))?;
+            }
+            m.insert(n, (b.len() as u64 <= converte::MAX_ARQ).then_some(b));
+        }
+        Ok(m)
+    }
+
+    /// Cria um .hmod com o que dá para levar do mod Java. Sem conteúdo para levar, não cria arquivo e só devolve o relatório.
+    fn hmod(&self, id: &str) -> R<Value> {
+        let q = self.quem(id);
+        if q["loader"] == "Horizon" {
+            return Err("Este mod já é do Horizon".into());
+        }
+        let s = converte::converte(&q, &self.conteudo(id)?)?;
+        let mut arquivo = None;
+        if s.tem_conteudo() {
+            let pasta = self.0.join("Gerados");
+            fs::create_dir_all(&pasta).map_err(e2s)?;
+            let sai = (1..).map(|n| pasta.join(if n == 1 { format!("{}.hmod", s.id) } else { format!("{} {n}.hmod", s.id) })).find(|c| !c.exists()).ok_or("Sem nome livre")?;
+            let mut w = ZipWriter::new(std::io::Cursor::new(vec![]));
+            for (n, b) in &s.arquivos {
+                w.start_file(n.as_str(), SimpleFileOptions::default()).map_err(e2s)?;
+                w.write_all(b).map_err(e2s)?;
+            }
+            grava_inteiro(&sai, w.finish().map_err(e2s)?.get_ref())?;
+            arquivo = Some(sai);
+        }
+        let declarados = s.arquivos.keys().filter(|c| c.contains("/horizon/")).count();
+        Ok(json!({
+            "arquivo": arquivo.as_ref().map(|a| a.to_string_lossy()), "nome": arquivo.as_ref().and_then(|a| a.file_name()).map(|n| n.to_string_lossy()),
+            "id": s.id, "blocos": s.blocos.len(), "itens": s.itens.len(), "dados": s.dados,
+            "recursos": s.arquivos.len() - 1 - declarados - s.dados,
+            "fora": s.fora.iter().take(500).collect::<Vec<_>>(), "nfora": s.fora.len(),
+            "classes": s.classes.iter().take(500).collect::<Vec<_>>(), "nclasses": s.classes.len(), "avisos": s.avisos, "licenca": q["licenca"]
+        }))
     }
 }
 
@@ -948,6 +1014,13 @@ pub async fn pr_gera(id: String, raiz: State<'_, Raiz>) -> R<Value> {
     fora(move || r.gera(&id)).await
 }
 
+/// Converte o mod Java aberto em um .hmod novo e diz o que ficou de fora.
+#[tauri::command]
+pub async fn pr_hmod(id: String, raiz: State<'_, Raiz>) -> R<Value> {
+    let r = raiz.inner().clone();
+    fora(move || r.hmod(&id)).await
+}
+
 /// Campos e métodos de uma classe, com o javap do JDK instalado.
 #[tauri::command]
 pub async fn pr_classe(id: String, caminho: String, bytecode: bool, raiz: State<'_, Raiz>) -> R<String> {
@@ -1310,6 +1383,36 @@ mod testes {
         assert_eq!((le(a, "a.class").unwrap(), le(a, "A.class").unwrap()), (b"um".to_vec(), b"dois".to_vec()));
         assert!(le(a, "assets/sai.txt").is_none() && le(a, "META-INF/X.SF").is_none());
         assert_eq!(fs::read(&j).unwrap(), antes);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn converte_o_jar_em_hmod_que_o_app_abre() {
+        let b = base("converte");
+        let toml = |id: &str| format!("license=\"MIT\"\n[[mods]]\nmodId=\"{id}\"\ndisplayName=\"Rubi\"\nversion=\"1.2\"\n[[dependencies.{id}]]\nmodId=\"minecraft\"\nversionRange=\"[26.3]\"\n");
+        let j = b.join("rubi.jar");
+        pacote(&j, &[("META-INF/neoforge.mods.toml", toml("rubi").as_bytes()), ("assets/rubi/blockstates/pedra.json", br#"{"variants":{"":{"model":"rubi:block/pedra"}}}"#), ("assets/rubi/lang/en_us.json", b"{}"), ("rubi/Rubi.class", b"segredo")]);
+        let r = Raiz(b.join("raiz"));
+        let id = r.abre(&j).unwrap();
+        // o que foi editado no projeto vale mais que o do pacote
+        let k = r.bytes(&id, "assets/rubi/lang/en_us.json").unwrap().1;
+        r.grava(&id, "assets/rubi/lang/en_us.json", b"{\"a\":\"b\"}", k.as_deref(), true).unwrap();
+        let g = r.hmod(&id).unwrap();
+        let a = g["arquivo"].as_str().unwrap();
+        assert_eq!((g["nome"].as_str(), g["blocos"].as_u64(), g["nclasses"].as_u64(), g["recursos"].as_u64()), (Some("rubi.hmod"), Some(1), Some(1), Some(2)));
+        assert_eq!(le(a, "assets/rubi/lang/en_us.json").unwrap(), b"{\"a\":\"b\"}");
+        assert!(le(a, "rubi/Rubi.class").is_none() && le(a, "data/rubi/horizon/block/pedra.json").is_some());
+        assert_eq!(r.hmod(&id).unwrap()["nome"], "rubi 2.hmod");
+        let h = r.abre(Path::new(a)).unwrap();
+        assert_eq!((r.quem(&h)["loader"].as_str(), r.quem(&h)["id"].as_str()), (Some("Horizon"), Some("rubi")));
+        assert!(r.hmod(&h).is_err());
+        // só código: relatório, sem arquivo
+        let j = b.join("tela.jar");
+        pacote(&j, &[("META-INF/neoforge.mods.toml", toml("tela").as_bytes()), ("tela/Tela.class", b"x")]);
+        let id = r.abre(&j).unwrap();
+        let g = r.hmod(&id).unwrap();
+        assert_eq!((g["arquivo"].is_null(), g["nclasses"].as_u64()), (true, Some(1)));
+        assert_eq!(fs::read_dir(b.join("raiz/Gerados")).unwrap().count(), 2);
         fs::remove_dir_all(b).unwrap();
     }
 

@@ -2,6 +2,7 @@
 
 mod atualiza;
 mod compila;
+mod converte;
 mod github;
 mod jogo;
 mod plugin;
@@ -97,6 +98,7 @@ fn main() {
             projeto::pr_grava,
             projeto::pr_exemplo,
             projeto::pr_gera,
+            projeto::pr_hmod,
             projeto::pr_classe,
             projeto::pr_java,
             projeto::pr_mapa,

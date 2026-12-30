@@ -60,7 +60,7 @@ A interface se adapta: a tela Converter só aparece nos modos Rust e Híbrido, e
 | Rust e Cargo | Mods do Horizon | 1.101.0 |
 | VS Code | Editar fora do studio | Instalado |
 | Horizon Launcher | Testar mods em Rust | Instalado |
-| `cargo horizon-mod` | Montar o `.hmod` | Falta |
+| `cargo horizon-mod` | Montar o `.hmod` de um projeto em Rust | Falta |
 | Blockbench | Modelos e animações | Não encontrei |
 
 O studio mostra essa lista na tela Ferramentas e avisa o que falta. Instalar qualquer coisa pede sua confirmação.
@@ -539,6 +539,7 @@ A etapa 2 já serve para criar mods de verdade. Cada etapa terá o próprio plan
 | Ler .jar, .hmod e outros pacotes para desenvolver o mod | Pronto no app 0.4.0. Classes mostram campos, métodos e bytecode |
 | Ler o código Java reconstruído de uma classe | Pronto no app 0.4.1, com o Vineflower 1.12.0 (Apache 2.0, em `app/src-tauri/terceiros`). Só leitura; editar e recompilar é o próximo passo |
 | Mapa, Blocos, Animações e Converter com o mod aberto | Pronto no app 0.4.1. O Mapa liga as pastas pelo uso real entre os arquivos. Animações lê `.geo.json`, `.animation.json` e `.png.mcmeta`. O Converter mostra o Java e um rascunho em Rust com os corpos em `todo!()` |
+| Converter um mod Java em `.hmod` | Leva recursos, dados do 26.3 em diante, blocos sem estados e itens simples. O resto sai em um relatório com o motivo. Não reescreve código Java. Falta conferir com o `cargo horizon-mod check` e abrir no Horizon |
 | Português e inglês | Pronto no app 0.4.1, em Ajustes. A tradução acontece na tela; nomes, código e arquivos do usuário não são traduzidos |
 | Prévia 3D de modelos e animações | Pronto no app 0.4.1. O tipo sai do conteúdo do arquivo. Abre `.geo.json`, `.animation.json`, `.bbmodel`, modelos de bloco e item e `.png.mcmeta`. Associa modelo, textura e animação pelo nome ou pelos ossos, com troca manual. Toca, pausa, repete, muda a velocidade, mostra os ossos e a linha do tempo, e atualiza ao salvar. Com erro, mostra arquivo, linha e motivo |
 | Animação feita em código Java | O app reconhece as classes que movem o modelo, avisa e abre a classe. Ele não executa o mod, então esse movimento não aparece na prévia |
