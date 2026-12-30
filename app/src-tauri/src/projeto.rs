@@ -1523,6 +1523,29 @@ fn alvo() -> converte::Alvo {
     v.and_then(|v| converte::Alvo::le(&v)).unwrap_or_else(converte::Alvo::de_reserva)
 }
 
+/// Os arquivos do próprio mod que o código abre. O que existe mas não dá para levar fica de fora do mapa, e o
+/// código que o abre fica por fazer: dizer que ele não existe mudaria o que o mod faz.
+fn recursos(r: &Raiz, id: &str, fontes: &[(String, R<String>)]) -> R<BTreeMap<String, Option<Vec<u8>>>> {
+    let pedidos = traduz::recursos_pedidos(fontes);
+    let mut m = BTreeMap::new();
+    if pedidos.is_empty() {
+        return Ok(m);
+    }
+    let mut l = r.leitor(id)?;
+    let nomes = l.nomes()?;
+    for n in pedidos {
+        match [n.clone(), format!("src/main/resources/{n}")].into_iter().find(|c| nomes.contains(c)) {
+            None => _ = m.insert(n, None),
+            Some(c) => {
+                if let Some((b, _)) = l.bytes(&c).ok().filter(|b| b.0.len() <= traduz::MAIOR_RECURSO) {
+                    m.insert(n, Some(b));
+                }
+            }
+        }
+    }
+    Ok(m)
+}
+
 /// Converte o código do mod para um projeto Rust novo, em `Gerados`. Quando dá para começar o mod
 /// pelo código convertido, sai também um .hmod com ele.
 fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
@@ -1536,6 +1559,7 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     let fontes = java_do_mod(r, id, vf)?;
     let q = inicio.0.clone();
     let comecos = if q["loader"] == "Fabric" { r.leitor(id)?.texto("fabric.mod.json").and_then(|t| traduz::Comecos::do_fabric(&t)) } else { None };
+    let pacote = traduz::Pacote { comecos, recursos: recursos(r, id, &fontes)? };
     let mut nome: String = q["id"].as_str().filter(|x| !x.is_empty()).unwrap_or("mod").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     if !nome.starts_with(|c: char| c.is_ascii_lowercase()) {
         nome.insert_str(0, "mod_");
@@ -1544,7 +1568,7 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     let g = r.0.join("Gerados");
     fs::create_dir_all(&g).map_err(e2s)?;
     let pasta = pasta_nova(&g, &nome)?;
-    let res = traduz::traduz(&nome, &fontes, converte::dados_atuais(q["mc"].as_str().unwrap_or("")), comecos.as_ref(), &mut |arqs| {
+    let res = traduz::traduz(&nome, &fontes, converte::dados_atuais(q["mc"].as_str().unwrap_or("")), &pacote, &mut |arqs| {
         let _ = fs::remove_dir_all(pasta.join("src"));
         traduz::grava(&pasta, arqs)?;
         confere_rust(&cargo, &pasta)
@@ -1849,6 +1873,20 @@ mod testes {
         assert_eq!((le(a, "a.class").unwrap(), le(a, "A.class").unwrap()), (b"um".to_vec(), b"dois".to_vec()));
         assert!(le(a, "assets/sai.txt").is_none() && le(a, "META-INF/X.SF").is_none());
         assert_eq!(fs::read(&j).unwrap(), antes);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn leva_os_arquivos_que_o_codigo_abre() {
+        let b = base("recursos");
+        let (j, muito) = (b.join("x.jar"), vec![7u8; traduz::MAIOR_RECURSO + 1]);
+        pacote(&j, &[("dados/a.bin", b"\0\xff"), ("dados/muito.bin", &muito), ("x/X.class", b"x")]);
+        let r = Raiz(b.join("raiz"));
+        let id = r.abre(&j).unwrap();
+        let java = ["dados/a.bin", "dados/falta.bin", "dados/muito.bin"].map(|n| format!("X.class.getResourceAsStream(\"/{n}\");")).concat();
+        let m = recursos(&r, &id, &[("x.X".into(), Ok(java)), ("x.Y".into(), Err("não abriu".into()))]).unwrap();
+        // o grande demais não está no mapa: o código não pode achar que ele não existe
+        assert_eq!(m, [("dados/a.bin".to_string(), Some(b"\0\xff".to_vec())), ("dados/falta.bin".to_string(), None)].into());
         fs::remove_dir_all(b).unwrap();
     }
 

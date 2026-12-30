@@ -33,6 +33,10 @@ pub trait Motor {
         thread_local!(static INI: std::time::Instant = std::time::Instant::now());
         INI.with(|i| i.elapsed().as_millis() as i64)
     }
+    /// Pede para o jogo fechar, salvando o mundo. `false` quando ele não aceita.
+    fn fecha(&self) -> bool {
+        false
+    }
     fn copia(&self, _texto: &str) {}
     fn cola(&self) -> String {
         String::new()
@@ -137,6 +141,12 @@ pub struct Jogo;
 impl Jogo {
     pub fn mundo(&self) -> Option<Mundo> {
         motor().no_mundo().then_some(Mundo)
+    }
+    /// `stop`: o jogo fecha depois deste tique.
+    pub fn fecha(&self) {
+        if !motor().fecha() {
+            roda(Err(Ex::nova("java.lang.IllegalStateException", Some("o jogo não aceitou fechar".into()))));
+        }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]

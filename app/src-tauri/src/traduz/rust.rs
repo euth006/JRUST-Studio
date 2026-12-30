@@ -114,6 +114,9 @@ pub struct Projeto {
     pub jogo: std::cell::Cell<bool>,
     /// O código lê .jar, TOML, JSON ou PNG, e precisa de `pacotes.rs`.
     pub pacotes: std::cell::Cell<bool>,
+    /// Os arquivos do mod que o código abre, e se cada um existe.
+    pub recursos: HashMap<String, bool>,
+    pub usa_recursos: std::cell::Cell<bool>,
     /// O mod é para o Minecraft 26.3 ou mais novo.
     pub atual: bool,
     /// Campos `final` que só recebem valor depois de o objeto existir.
@@ -975,6 +978,11 @@ impl Projeto {
                 self.pacotes.set(true);
                 L("JsonLido", vec![])
             }
+            "lang.Process" => L("Processo", vec![]),
+            "lang.ProcessBuilder" => L("Chamada", vec![]),
+            "lang.ProcessHandle" => L("Alca", vec![]),
+            "lang.ProcessHandle.Info" => L("DadosDoProcesso", vec![]),
+            "time.Instant" => L("Instante", vec![]),
             "net.fabricmc.loader.api.FabricLoader" => L("Mods", vec![]),
             "net.fabricmc.loader.api.ModContainer" | "net.fabricmc.loader.api.metadata.ModMetadata" => L("Carregado", vec![]),
             "net.fabricmc.loader.api.Version" => L("Versao", vec![]),
@@ -1079,7 +1087,8 @@ impl Projeto {
             L("Objeto", _) => "Rc<dyn Objeto>".into(),
             Fun(i) => self.cs[*i].rust.clone(),
             Func(p, r, _) => format!("Rc<dyn Fn({}) -> J<{}>>", p.iter().map(|x| self.rs(x)).collect::<Vec<_>>().join(", "), self.rs(r)),
-            L("Tempo", _) => "i64".into(),
+            L("Tempo" | "Instante", _) => "i64".into(),
+            L("Alca" | "DadosDoProcesso", _) => "()".into(),
             L("Atalho", _) => "Rc<Atalho>".into(),
             L("Dica", _) => "Componente".into(),
             L("Categoria", _) => "Id".into(),
@@ -3399,6 +3408,15 @@ impl<'a> Gera<'a> {
         if let (Some(a), "hashCode", [], true) = (alvo, n, args, self.em_hash()) {
             return Ok(v(self.resumo(a)?, I32));
         }
+        if let (Some(E::ClasseDe(_)), "getResourceAsStream", [E::Txt(r)]) = (alvo, n, args) {
+            let tem = r.strip_prefix('/').and_then(|r| self.p.recursos.get(r)).ok_or_else(|| format!("abre {r}, um arquivo do mod que não deu para levar"))?;
+            let t = L("Entrada", vec![]);
+            if !tem {
+                return Ok(v("None::<Entrada>", t.com_opt()));
+            }
+            self.p.usa_recursos.set(true);
+            return Ok(v(format!("crate::recursos::abre({:?})", &r[1..]), t.com_opt()));
+        }
         if let Some(x) = self.servico(alvo, n, args) {
             return x;
         }
@@ -3710,6 +3728,7 @@ impl<'a> Gera<'a> {
             ("Clique", "x" | "y", []) => v(format!("{c}.{n}"), F64),
             ("Clique", "button" | "modifiers", []) => v(format!("{c}.{}", if n == "button" { "botao" } else { "modos" }), I32),
             ("Gui", "toastManager", []) | ("Jogo", "getToastManager", []) => v("()", l("Avisos")),
+            ("Jogo", "stop", []) => v("Jogo.fecha()", Nada),
             ("Jogo", "getTextureManager", []) => v("()", l("Texturas")),
             ("Texturas", "register", [a, b]) => v(format!("textura({}, {})", self.como(a, &l("Id"))?, self.como(b, &l("Textura"))?), Nada),
             ("Pincel", "pose", []) => V { lugar: true, ..v(c.clone(), l("Pose")) },
@@ -4091,6 +4110,11 @@ impl<'a> Gera<'a> {
                 }
                 v(format!("{c}.join({s})"), Str)
             }
+            ("lang.String", "join", [s, r @ ..]) if r.len() > 1 => {
+                let s = self.txt(s)?;
+                let r = r.iter().map(|a| self.como(a, &Str)).collect::<R<Vec<_>>>()?;
+                v(format!("[{}].join({s})", r.join(", ")), Str)
+            }
             ("lang.Integer" | "lang.Long", "parseInt" | "parseLong", [a]) => {
                 let (a, t) = (self.txt(a)?, if f.ends_with("Integer") { I32 } else { I64 });
                 v(self.falha(format!("le_numero::<{}>({a})", self.p.rs(&t))), t)
@@ -4376,6 +4400,7 @@ impl<'a> Gera<'a> {
                 let a = self.como(a, &I64)?;
                 v(self.falha(format!("dorme({a})")), Nada)
             }
+            ("lang.ProcessHandle", "current", []) => v("()", L("Alca", vec![])),
             ("lang.Thread", "currentThread", []) => v("()", L("Linha_", vec![])),
             ("lang.System", "nanoTime", []) => v("nanos()", I64),
             ("lang.System", "currentTimeMillis", []) => v("(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))", I64),
@@ -4416,7 +4441,7 @@ impl<'a> Gera<'a> {
             (L("JsonLido", _), "nome", [i]) => v(format!("{c}.nome({})", self.como(i, &I32)?), Str),
             (L("JsonLido", _), "item", [i]) => v(format!("{c}.item({})", self.como(i, &I32)?), t.clone()),
             (L("PastaFml", _), "get", []) => v(c, cam()),
-            (L("Caminho", _), "toFile", []) => v(c, L("Arquivo", vec![])),
+            (L("Caminho", _), "toFile", []) => V { lugar: x.lugar, ..v(c, L("Arquivo", vec![])) },
             (L("Zip" | "ZipFluxo" | "Imagem", _), "close", []) => v("()", Nada),
             (L("Zip", _), "stream", []) => v(format!("{c}.itens()"), L("Fluxo", vec![L("ZipItem", vec![])])),
             (L("Zip", _), "getEntry", [a]) => v(format!("{c}.item({})", self.txt(a)?), L("ZipItem", vec![]).com_opt()),
@@ -4580,6 +4605,34 @@ impl<'a> Gera<'a> {
             }
             (L("Montador", _), "length", []) => v(format!("tamanho(&{c}.texto())"), I32),
             (L("Tempo", _), "toMillis", []) => v(c, I64),
+            (L("Alca", _), "pid", []) => v("(std::process::id() as i64)", I64),
+            (L("Alca", _), "info", []) => v("()", L("DadosDoProcesso", vec![])),
+            (L("DadosDoProcesso", _), "startInstant", []) => v("comeco_do_processo()", L("Option", vec![L("Instante", vec![])])),
+            (L("Instante", _), "toEpochMilli", []) => v(c, I64),
+            (L("Chamada", _), "directory" | "redirectOutput", [a]) => {
+                let a = self.como(a, &L("Arquivo", vec![]))?;
+                v(format!("{c}.{}({a})", if n == "directory" { "pasta" } else { "saida" }), t.clone())
+            }
+            (L("Chamada", _), "redirectErrorStream", [a]) => v(format!("{c}.junta({})", self.como(a, &Bool)?), t.clone()),
+            (L("Chamada", _), "start", []) => v(self.falha(format!("{c}.comeca()")), L("Processo", vec![])),
+            (L("Processo", _), "pid", []) => v(format!("{c}.pid()"), I64),
+            (L("Processo", _), "isAlive", []) => v(self.falha(format!("{c}.vivo()")), Bool),
+            (L("Processo", _), "exitValue", []) => v(self.falha(format!("{c}.codigo()")), I32),
+            (L("Processo", _), "waitFor", []) => v(self.falha(format!("{c}.espera()")), I32),
+            (L("Processo", _), "waitFor", [a, E::Campo(u, un)]) if self.nome_tipo(u).is_some_and(|u| self.p.fqn_lib(self.i, &u) == "java.util.concurrent.TimeUnit") => {
+                let nanos = match un.as_str() {
+                    "NANOSECONDS" => 1i64,
+                    "MICROSECONDS" => 1_000,
+                    "MILLISECONDS" => 1_000_000,
+                    "SECONDS" => 1_000_000_000,
+                    "MINUTES" => 60_000_000_000,
+                    "HOURS" => 3_600_000_000_000,
+                    "DAYS" => 86_400_000_000_000,
+                    _ => return Err(format!("TimeUnit.{un}")),
+                };
+                let a = self.como(a, &I64)?;
+                v(self.falha(format!("{c}.espera_ate(i64::saturating_mul({a}, {nanos}))")), Bool)
+            }
             (L("Linha_", _), "interrupt", []) => v("()", Nada),
             (L("Hexa", _), "formatHex", [a]) => v(format!("hexa(&{})", self.como(a, &Vet(Box::new(I8)))?), Str),
             (L("Soma", _), "digest", []) => v(format!("{c}.fecha()"), Vet(Box::new(I8))),
@@ -4743,6 +4796,13 @@ impl<'a> Gera<'a> {
                     ("isPresent", []) => v(format!("{c}.is_some()"), Bool),
                     ("isEmpty", []) => v(format!("{c}.is_none()"), Bool),
                     ("get" | "orElseThrow", []) => v(self.falha(format!("{d}.ok_or_else(|| Ex::nova(\"java.util.NoSuchElementException\", Some(\"No value present\".into())))")), i),
+                    ("orElseThrow", [f]) => {
+                        let (f, r) = self.fecho(f, &[], None)?;
+                        if !matches!(r, Ex(_)) {
+                            return Err("Optional.orElseThrow que pode não criar uma exceção".into());
+                        }
+                        v(self.falha(format!("ou_lanca({d}, {f})")), i)
+                    }
                     ("orElse", [E::Nulo]) => v(d, i.com_opt()),
                     ("orElse", [a]) => v(format!("ou({d}, {})", self.como(a, &i)?), i),
                     ("ifPresent", [f]) => {
@@ -5120,6 +5180,18 @@ impl<'a> Gera<'a> {
                 }
                 let y = self.refe(y);
                 v(self.falha(format!("Zip::abre({y})")), L("Zip", vec![]))
+            }
+            ("lang.ProcessBuilder", a) if !a.is_empty() => {
+                let c = if a.len() == 1 && { self.so_le = true; self.expr(&a[0], None)?.t != Str } {
+                    let (c, x) = self.itens_de(&a[0], None)?;
+                    if x != Str {
+                        return Err("new ProcessBuilder com esses argumentos".into());
+                    }
+                    c
+                } else {
+                    format!("vec![{}]", a.iter().map(|a| self.como(a, &Str)).collect::<R<Vec<_>>>()?.join(", "))
+                };
+                v(format!("Chamada::nova({c})"), L("Chamada", vec![]))
             }
             ("io.ByteArrayInputStream", [a]) => v(format!("Entrada::de(u8s(&{}))", self.como(a, &Vet(Box::new(I8)))?), L("Entrada", vec![])),
             ("util.zip.ZipInputStream" | "util.jar.Manifest", [a]) => {

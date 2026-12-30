@@ -1,0 +1,6 @@
+true true true true
+true
+true false true
+não abriu: true
+um|"fim"|fim-x
+5:97:-1 null

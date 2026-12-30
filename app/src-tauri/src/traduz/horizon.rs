@@ -51,6 +51,9 @@ impl Motor for Aberto {
     fn versao_do_mod(&self, id: &str) -> Option<String> {
         self.host().mods().get(id).map(|m| m.version().into())
     }
+    fn fecha(&self) -> bool {
+        self.host().request_client_quit()
+    }
     fn copia(&self, t: &str) {
         self.host().set_clipboard_text(t);
     }

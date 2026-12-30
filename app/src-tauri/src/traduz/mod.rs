@@ -90,6 +90,25 @@ impl Traduzido {
     }
 }
 
+/// O que a conversão usa do pacote do mod, além das classes.
+#[derive(Default)]
+pub struct Pacote {
+    /// Só nos mods do Fabric.
+    pub comecos: Option<Comecos>,
+    /// Os arquivos de `recursos_pedidos`. `None` é um arquivo que o pacote não tem.
+    pub recursos: BTreeMap<String, Option<Vec<u8>>>,
+}
+/// O maior arquivo que vai dentro do código convertido.
+pub const MAIOR_RECURSO: usize = 1 << 20;
+/// Os arquivos do próprio mod que o código abre com `getResourceAsStream("/...")`.
+pub fn recursos_pedidos(fontes: &[(String, R<String>)]) -> Vec<String> {
+    const ABRE: &str = ".getResourceAsStream(\"/";
+    let mut v: Vec<String> = fontes.iter().filter_map(|f| f.1.as_ref().ok()).flat_map(|t| t.split(ABRE).skip(1).filter_map(|x| x.split('"').next())).filter(|n| !n.contains('\\')).map(String::from).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// As classes por onde o `fabric.mod.json` manda começar: as comuns e as do cliente, nesta ordem.
 #[derive(Default)]
 pub struct Comecos {
@@ -112,15 +131,15 @@ impl Comecos {
 pub type Confere<'a> = dyn FnMut(&BTreeMap<String, String>) -> R<Vec<(String, usize, String)>> + Send + 'a;
 
 /// `fontes` é o nome de cada classe de fora e o Java dela, ou por que ele não saiu. `atual` diz se o
-/// mod é para o Minecraft 26.3 ou mais novo, que mudou o número das teclas. `comecos` só existe nos mods do Fabric.
-pub fn traduz(id: &str, fontes: &[(String, R<String>)], atual: bool, comecos: Option<&Comecos>, confere: &mut Confere) -> R<Traduzido> {
+/// mod é para o Minecraft 26.3 ou mais novo, que mudou o número das teclas.
+pub fn traduz(id: &str, fontes: &[(String, R<String>)], atual: bool, pacote: &Pacote, confere: &mut Confere) -> R<Traduzido> {
     std::thread::scope(|s| {
-        let t = std::thread::Builder::new().stack_size(PILHA).spawn_scoped(s, || na_pilha_grande(id, fontes, atual, comecos, confere)).map_err(|_| "Sem memória para converter")?;
+        let t = std::thread::Builder::new().stack_size(PILHA).spawn_scoped(s, || na_pilha_grande(id, fontes, atual, pacote, confere)).map_err(|_| "Sem memória para converter")?;
         t.join().unwrap_or_else(|_| Err("A conversão parou por um erro interno".into()))
     })
 }
 
-fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, comecos: Option<&Comecos>, confere: &mut Confere) -> R<Traduzido> {
+fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, pacote: &Pacote, confere: &mut Confere) -> R<Traduzido> {
     let (mut arqs, mut ruins) = (vec![], vec![]);
     for (n, f) in fontes {
         match f.as_ref().map_err(|e| e.clone()).and_then(|t| java::le(t)) {
@@ -130,12 +149,17 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, comeco
     }
     let mut p = rust::Projeto::novo(arqs);
     p.atual = atual;
+    p.recursos = pacote.recursos.iter().map(|(n, b)| (n.clone(), b.is_some())).collect();
     for _ in 0..RODADAS {
         let prontas = p.traduz();
-        let (arquivos, onde) = monta(id, &p, &prontas);
+        let (mut arquivos, onde) = monta(id, &p, &prontas);
+        if p.usa_recursos.get() {
+            arquivos.insert("src/recursos.rs".into(), recursos(pacote));
+            *arquivos.get_mut("src/lib.rs").unwrap() += "mod recursos;\n";
+        }
         let erros = confere(&arquivos)?;
         if erros.is_empty() {
-            let entrada = comecos.map_or_else(|| p.entrada(&prontas), |c| p.entrada_do_fabric(&prontas, c.todos())).filter(|_| p.jogo.get());
+            let entrada = pacote.comecos.as_ref().map_or_else(|| p.entrada(&prontas), |c| p.entrada_do_fabric(&prontas, c.todos())).filter(|_| p.jogo.get());
             return Ok(Traduzido { arquivos, classes: relatorio(&p, &prontas, ruins), entrada });
         }
         let mut novo = false;
@@ -153,6 +177,12 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, comeco
         }
     }
     Err("O Rust recusou o código muitas vezes seguidas".into())
+}
+
+/// Os arquivos do mod que o código abre, guardados como texto do Rust.
+fn recursos(p: &Pacote) -> String {
+    let v: String = p.recursos.iter().filter_map(|(n, b)| Some(format!("        {n:?} => b\"{}\",\n", b.as_ref()?.escape_ascii()))).collect();
+    format!("//! Arquivos que vieram dentro do mod.\nuse crate::apoio::Entrada;\n\n#[rustfmt::skip]\npub fn abre(nome: &str) -> Option<Entrada> {{\n    let b: &[u8] = match nome {{\n{v}        _ => return None,\n    }};\n    Some(Entrada::de(b.to_vec()))\n}}\n")
 }
 
 type Onde = HashMap<String, Vec<(usize, usize, (usize, Option<String>))>>;
