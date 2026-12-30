@@ -92,13 +92,18 @@ fn comando(p: &Path, pl: &Plano) -> R<Command> {
 
 /// Caminho como aparece na lista do projeto: relativo e com barras normais.
 fn rel(c: &str, base: &Path) -> String {
-    let c = c.trim().replace('\\', "/");
-    let b = base.to_string_lossy().replace('\\', "/");
-    let b = b.trim_end_matches('/');
-    match c.get(..b.len()) {
-        Some(i) if i.eq_ignore_ascii_case(b) && c[b.len()..].starts_with('/') => c[b.len() + 1..].to_string(),
-        _ => c,
+    let barras = |t: &str| t.trim().trim_start_matches(r"\\?\").replace('\\', "/");
+    let c = barras(c);
+    // o compilador pode escrever o nome real da pasta, e não o curto (ROBERT~1) ou o de um atalho
+    let bases = [Some(base.to_path_buf()), base.canonicalize().ok()];
+    for b in bases.into_iter().flatten() {
+        let b = barras(&b.to_string_lossy());
+        let b = b.trim_end_matches('/');
+        if c.get(..b.len()).is_some_and(|i| i.eq_ignore_ascii_case(b)) && c[b.len()..].starts_with('/') {
+            return c[b.len() + 1..].to_string();
+        }
     }
+    c
 }
 
 /// `caminho:linha:coluna`, como o rustc e o Kotlin escrevem.
@@ -537,10 +542,12 @@ mod testes {
         }
     }
 
-    /// Baixa o Gradle do projeto: cargo test -- --ignored compila_com_o_wrapper
+    /// O caminho de quase todo mod. Na primeira vez baixa o Gradle; sem o do PC para criar o wrapper, termina cedo.
     #[test]
     fn compila_com_o_wrapper() {
-        com_gradle("wrapper", true);
+        if acha("gradle").is_some() && do_java("javac").is_some() {
+            com_gradle("wrapper", true);
+        }
     }
 
     fn com_gradle(n: &str, wrapper: bool) {
