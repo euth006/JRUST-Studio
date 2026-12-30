@@ -267,6 +267,10 @@ pub fn corta(s: &str, sep: &str, limite: i32) -> Vetor<String> {
 pub fn apara(s: &str) -> String {
     s.trim_matches(espaco).into()
 }
+/// `trim`: tira das pontas tudo até o espaço comum (U+0020). Espaços fora do ASCII ficam.
+pub fn apara_simples(s: &str) -> String {
+    s.trim_matches(|c| c <= ' ').into()
+}
 fn espaco(c: char) -> bool {
     matches!(c, '\t'..='\r' | '\u{1c}'..='\u{1f}') || (c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}'))
 }
