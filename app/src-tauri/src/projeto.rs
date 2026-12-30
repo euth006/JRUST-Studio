@@ -63,9 +63,14 @@ pub(crate) fn dentro(base: &Path, rel: &str) -> R<PathBuf> {
 
 /// Confere no disco se um atalho ou junção não leva o caminho para fora da pasta.
 fn confere(base: &Path, c: &Path) -> R<()> {
+    confere_em(base.canonicalize().ok().as_deref(), c)
+}
+
+/// O mesmo, com o caminho real da pasta já descoberto.
+fn confere_em(base: Option<&Path>, c: &Path) -> R<()> {
     let real = c.ancestors().find(|a| a.symlink_metadata().is_ok()).and_then(|a| a.canonicalize().ok());
-    match (real, base.canonicalize()) {
-        (Some(r), Ok(b)) if r.starts_with(&b) => Ok(()),
+    match (real, base) {
+        (Some(r), Some(b)) if r.starts_with(b) => Ok(()),
         _ => Err("Este caminho leva para fora do projeto".into()),
     }
 }
@@ -105,7 +110,10 @@ fn ms(t: std::io::Result<std::time::SystemTime>) -> u64 {
 
 /// Muda sempre que o arquivo muda. Serve para não passar por cima do que outro programa salvou.
 fn marca(p: &Path) -> Option<String> {
-    let m = fs::metadata(p).ok()?;
+    marca_de(&fs::metadata(p).ok()?)
+}
+
+fn marca_de(m: &fs::Metadata) -> Option<String> {
     let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
     Some(format!("{}-{t}", m.len()))
 }
@@ -188,10 +196,29 @@ fn sha(p: &Path) -> R<String> {
 /// Todos os arquivos da pasta, menos os nossos e os de ferramentas (.git, .vscode).
 /// Em código-fonte, o que a compilação escreve (build, target) também fica de fora.
 pub(crate) fn anda(base: &Path, pasta: &Path, sai: &mut Vec<(String, PathBuf)>) -> R<()> {
-    anda_em(base, pasta, base.join(FONTE).is_file(), sai)
+    anda_em(base, pasta, base.join(FONTE).is_file(), &mut |r, i| sai.push((r, i.path())))
 }
 
-fn anda_em(base: &Path, pasta: &Path, fonte: bool, sai: &mut Vec<(String, PathBuf)>) -> R<()> {
+/// O mesmo, com tamanho e data. No Windows eles já vêm na leitura da pasta: não é preciso abrir cada arquivo.
+fn anda_com(base: &Path) -> R<Vec<(String, fs::Metadata)>> {
+    let mut l = vec![];
+    anda_em(base, base, base.join(FONTE).is_file(), &mut |r, i| l.extend(i.metadata().ok().map(|m| (r, m))))?;
+    Ok(l)
+}
+
+/// Divide uma lista entre os núcleos do processador e devolve os resultados na ordem dela.
+fn em_paralelo<T: Sync, S: Send>(l: &[T], minimo: usize, f: impl Fn(&[T]) -> Vec<S> + Sync) -> Vec<S> {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(l.len() / minimo.max(1));
+    if n < 2 {
+        return f(l);
+    }
+    std::thread::scope(|s| {
+        let v: Vec<_> = l.chunks(l.len().div_ceil(n)).map(|p| s.spawn(|| f(p))).collect();
+        v.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    })
+}
+
+fn anda_em(base: &Path, pasta: &Path, fonte: bool, sai: &mut dyn FnMut(String, &fs::DirEntry)) -> R<()> {
     let falhou = |_| format!("Não consegui ler a pasta {}", pasta.display());
     // abaixo da raiz, build e target só são saída ao lado de um script de compilação
     let saida = |n: &str| fonte && SAIDAS.iter().any(|x| n.eq_ignore_ascii_case(x)) && (pasta == base || ["build.gradle", "build.gradle.kts", "Cargo.toml"].iter().any(|x| pasta.join(x).is_file()));
@@ -205,7 +232,7 @@ fn anda_em(base: &Path, pasta: &Path, fonte: bool, sai: &mut Vec<(String, PathBu
                 anda_em(base, &c, fonte, sai)?;
             }
         } else if t.is_file() && !oculto(&r) {
-            sai.push((r, c));
+            sai(r, &i);
         }
     }
     Ok(())
@@ -214,6 +241,63 @@ fn anda_em(base: &Path, pasta: &Path, fonte: bool, sai: &mut Vec<(String, PathBu
 /// O nome que `abre` dá à cópia do pacote: `original.` e a terminação dele.
 fn nome_de_original(n: &str) -> bool {
     n.starts_with("original.") && !n.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+}
+
+/// Lê vários arquivos do mesmo projeto abrindo a ficha e o pacote uma vez só.
+struct Leitor {
+    pasta: PathBuf,
+    ficha: Option<Ficha>,
+    zip: Option<ZipArchive<BufReader<File>>>,
+    /// Caminho real da pasta, sem atalhos.
+    real: Option<PathBuf>,
+}
+
+impl Leitor {
+    /// O pacote original, aberto no primeiro uso. Código-fonte não tem.
+    fn pacote(&mut self) -> R<Option<&mut ZipArchive<BufReader<File>>>> {
+        if let (None, Some(f)) = (&self.zip, &self.ficha) {
+            self.zip = Some(abre_zip(&self.pasta.join(NOSSA).join(&f.pacote))?);
+        }
+        Ok(self.zip.as_mut())
+    }
+
+    /// Só os nomes de tudo o que há no projeto, em ordem, sem consultar cada arquivo.
+    fn nomes(&mut self) -> R<Vec<String>> {
+        let mut disco = vec![];
+        anda(&self.pasta, &self.pasta, &mut disco)?;
+        let mut l: Vec<String> = disco.into_iter().map(|x| x.0).collect();
+        let ext: HashSet<String> = self.ficha.iter().flat_map(|f| f.extraidos.iter().cloned()).collect();
+        if let Some(z) = self.pacote()? {
+            l.extend(z.file_names().filter(|n| !n.ends_with(['/', '\\']) && !ext.contains(*n)).map(String::from));
+        }
+        l.sort();
+        l.dedup();
+        Ok(l)
+    }
+
+    fn bytes(&mut self, caminho: &str) -> R<(Vec<u8>, Option<String>)> {
+        let grande = || "Arquivo grande demais para mostrar aqui. Abra em outro programa".to_string();
+        let p = &self.pasta;
+        if let Some(c) = dentro(p, caminho).ok().filter(|c| c.is_file()) {
+            confere_em(self.real.as_deref(), &c)?;
+            let k = marca(&c);
+            if fs::metadata(&c).map_err(e2s)?.len() > MAX_VER {
+                return Err(grande());
+            }
+            return Ok((fs::read(c).map_err(|_| "Não consegui ler o arquivo")?, k));
+        }
+        let z = self.pacote()?.ok_or("Este arquivo não existe mais")?;
+        let e = z.by_name(caminho).map_err(|_| "Este arquivo não existe mais")?;
+        let mut b = vec![];
+        e.take(MAX_VER + 1).read_to_end(&mut b).map_err(|_| "Não consegui ler dentro do pacote")?;
+        if b.len() as u64 > MAX_VER { Err(grande()) } else { Ok((b, None)) }
+    }
+
+    /// Lê da raiz do pacote ou, em código-fonte, da pasta de recursos do Gradle.
+    fn texto(&mut self, c: &str) -> Option<String> {
+        let b = self.bytes(c).or_else(|_| self.bytes(&format!("src/main/resources/{c}"))).or_else(|_| self.bytes(&format!("src/main/templates/{c}")));
+        String::from_utf8(b.ok()?.0).ok().map(|t| t.trim_start_matches('\u{feff}').to_string())
+    }
 }
 
 impl Raiz {
@@ -314,59 +398,46 @@ impl Raiz {
         Ok(m.into_values().collect())
     }
 
-    fn bytes(&self, id: &str, caminho: &str) -> R<(Vec<u8>, Option<String>)> {
-        let (p, f) = self.ficha(id)?;
-        let grande = || "Arquivo grande demais para mostrar aqui. Abra em outro programa".to_string();
-        if let Some(c) = dentro(&p, caminho).ok().filter(|c| c.is_file()) {
-            confere(&p, &c)?;
-            let k = marca(&c);
-            if fs::metadata(&c).map_err(e2s)?.len() > MAX_VER {
-                return Err(grande());
-            }
-            return Ok((fs::read(c).map_err(|_| "Não consegui ler o arquivo")?, k));
-        }
-        let mut z = abre_zip(&p.join(NOSSA).join(f.ok_or("Este arquivo não existe mais")?.pacote))?;
-        let e = z.by_name(caminho).map_err(|_| "Este arquivo não existe mais")?;
-        let mut b = vec![];
-        e.take(MAX_VER + 1).read_to_end(&mut b).map_err(|_| "Não consegui ler dentro do pacote")?;
-        if b.len() as u64 > MAX_VER { Err(grande()) } else { Ok((b, None)) }
+    fn leitor(&self, id: &str) -> R<Leitor> {
+        let (pasta, ficha) = self.ficha(id)?;
+        let real = pasta.canonicalize().ok();
+        Ok(Leitor { pasta, ficha, zip: None, real })
     }
 
-    /// Lê da raiz do pacote ou, em código-fonte, da pasta de recursos do Gradle.
-    fn texto(&self, id: &str, c: &str) -> Option<String> {
-        let b = self.bytes(id, c).or_else(|_| self.bytes(id, &format!("src/main/resources/{c}"))).or_else(|_| self.bytes(id, &format!("src/main/templates/{c}")));
-        String::from_utf8(b.ok()?.0).ok().map(|t| t.trim_start_matches('\u{feff}').to_string())
+    fn bytes(&self, id: &str, caminho: &str) -> R<(Vec<u8>, Option<String>)> {
+        self.leitor(id)?.bytes(caminho)
     }
 
     /// Nome, versão, loader e licença, lidos dos arquivos de identificação do mod.
     fn quem(&self, id: &str) -> Value {
+        let Ok(mut le) = self.leitor(id) else { return Value::Null };
         let s = |v: &Value| v.as_str().map(String::from).or_else(|| v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ou ")));
         for (c, loader) in [("fabric.mod.json", "Fabric"), ("quilt.mod.json", "Quilt")] {
-            if let Some(v) = self.texto(id, c).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            if let Some(v) = le.texto(c).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
                 let q = &v["quilt_loader"];
                 let nome = s(&v["name"]).or_else(|| s(&q["metadata"]["name"]));
                 return json!({ "loader": loader, "id": s(&v["id"]).or_else(|| s(&q["id"])), "nome": nome, "versao": s(&v["version"]).or_else(|| s(&q["version"])), "mc": s(&v["depends"]["minecraft"]), "licenca": s(&v["license"]) });
             }
         }
-        let toml = |c: &str| self.texto(id, c).and_then(|t| toml::from_str::<Value>(&t).ok());
+        let toml = |le: &mut Leitor, c: &str| le.texto(c).and_then(|t| toml::from_str::<Value>(&t).ok());
         for (c, loader) in [("META-INF/neoforge.mods.toml", "NeoForge"), ("META-INF/mods.toml", "Forge")] {
-            if let Some(v) = toml(c) {
+            if let Some(v) = toml(&mut le, c) {
                 let m = &v["mods"][0];
                 let mid = s(&m["modId"]).unwrap_or_default();
                 let mc = v["dependencies"][&mid].as_array().and_then(|d| d.iter().find(|d| d["modId"] == "minecraft")).and_then(|d| s(&d["versionRange"]));
                 let mut ver = s(&m["version"]);
                 if ver.as_deref().is_none_or(|x| x.contains("${")) {
-                    ver = self.texto(id, "META-INF/MANIFEST.MF").and_then(|t| t.lines().find_map(|l| l.strip_prefix("Implementation-Version:").map(|x| x.trim().to_string())));
+                    ver = le.texto("META-INF/MANIFEST.MF").and_then(|t| t.lines().find_map(|l| l.strip_prefix("Implementation-Version:").map(|x| x.trim().to_string())));
                 }
                 return json!({ "loader": loader, "id": mid, "nome": s(&m["displayName"]), "versao": ver, "mc": mc, "licenca": s(&v["license"]) });
             }
         }
-        if let Some(v) = toml("horizon-mod.toml") {
+        if let Some(v) = toml(&mut le, "horizon-mod.toml") {
             // o nome da tabela pode mudar: procuro os campos na raiz e um nível abaixo
             let acha = |k: &str| s(&v[k]).or_else(|| ["mod", "package"].iter().find_map(|t| s(&v[*t][k])));
             return json!({ "loader": "Horizon", "id": acha("id"), "nome": acha("name"), "versao": acha("version"), "mc": Value::Null, "licenca": acha("license") });
         }
-        if let Some(v) = self.texto(id, "mcmod.info").and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+        if let Some(v) = le.texto("mcmod.info").and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
             let m = if v.is_array() { &v[0] } else { &v["modList"][0] };
             return json!({ "loader": "Forge antigo", "id": s(&m["modid"]), "nome": s(&m["name"]), "versao": s(&m["version"]), "mc": s(&m["mcversion"]), "licenca": Value::Null });
         }
@@ -539,6 +610,15 @@ impl Raiz {
     }
 }
 
+/// Linhas de um arquivo que têm o texto `q`, já em minúsculas.
+fn acha_em(n: &str, c: &Path, q: &str) -> Vec<Value> {
+    if fs::metadata(c).map_or(true, |m| m.len() > 4 << 20) {
+        return vec![];
+    }
+    let Some((t, _)) = fs::read(c).ok().and_then(|b| le_texto(&b)).filter(|(t, _)| t.to_lowercase().contains(q)) else { return vec![] };
+    t.lines().enumerate().filter(|(_, x)| x.to_lowercase().contains(q)).take(500).map(|(i, x)| json!({ "c": n, "l": i + 1, "t": x.trim().chars().take(200).collect::<String>() })).collect()
+}
+
 /// Copia uma pasta inteira. Atalhos e junções ficam de fora.
 fn copia(de: &Path, para: &Path, topo: &[&str], conta: &mut (usize, u64)) -> R<()> {
     fs::create_dir_all(para).map_err(|_| "Não consegui criar a pasta")?;
@@ -627,6 +707,8 @@ impl Raiz {
             }
             // a cópia é outro projeto: não continua ligada ao repositório do original
             let _ = fs::remove_file(obra.join(NOSSA).join("github.json"));
+            // o Java guardado só vale se foi este programa que reconstruiu
+            let _ = fs::remove_dir_all(obra.join(NOSSA).join("java"));
             let id = self.livre(&nome_limpo(nome));
             fs::rename(&obra, self.projetos().join(&id)).map_err(|_| "Não consegui criar a pasta do projeto")?;
             Ok(id)
@@ -712,16 +794,11 @@ impl Raiz {
         let (mut l, mut sai, q) = (vec![], vec![], q.to_lowercase());
         anda(&p, &p, &mut l)?;
         l.sort();
-        for (n, c) in l {
-            if fs::metadata(&c).map_or(true, |m| m.len() > 4 << 20) {
-                continue;
-            }
-            let Some((t, _)) = fs::read(&c).ok().and_then(|b| le_texto(&b)) else { continue };
-            for (i, x) in t.lines().enumerate().filter(|(_, x)| x.to_lowercase().contains(&q)) {
-                sai.push(json!({ "c": n, "l": i + 1, "t": x.trim().chars().take(200).collect::<String>() }));
-                if sai.len() >= 500 {
-                    return Ok(sai);
-                }
+        for lote in l.chunks(512) {
+            sai.extend(em_paralelo(lote, 16, |p| p.iter().flat_map(|(n, c)| acha_em(n, c, &q)).collect()));
+            if sai.len() >= 500 {
+                sai.truncate(500);
+                break;
             }
         }
         Ok(sai)
@@ -896,27 +973,35 @@ pub async fn pr_abre(caminho: String, raiz: State<'_, Raiz>) -> R<Value> {
     fora(move || abre_caminho(&r, Path::new(&caminho))).await
 }
 
+/// Linha da tabela de projetos. `Err` é uma pasta sem pacote nem marca de código-fonte.
+fn ve_projeto(r: &Raiz, id: &str) -> Option<Result<Value, String>> {
+    let (p, f) = r.ficha(id).ok()?;
+    let tipo = match &f {
+        Some(f) => f.pacote.rsplit('.').next()?.to_string(),
+        None if p.join(FONTE).is_file() => "fonte".into(),
+        None => return Some(Err(id.into())),
+    };
+    let arq = anda_com(&p).unwrap_or_default();
+    let quando = arq.iter().map(|(_, m)| ms(m.modified())).max().unwrap_or(0);
+    let tam: u64 = arq.iter().map(|(_, m)| m.len()).sum();
+    Some(Ok(json!({ "id": id, "tipo": tipo, "quando": quando, "tam": tam, "n": arq.len(), "quem": r.quem(id), "pasta": p.to_string_lossy() })))
+}
+
 #[tauri::command]
 pub async fn pr_lista(raiz: State<'_, Raiz>) -> R<Value> {
     let r = raiz.inner().clone();
     fora(move || {
-        let mut l: Vec<Value> = fs::read_dir(r.projetos()).into_iter().flatten().flatten().filter_map(|i| {
-            let id = i.file_name().to_string_lossy().into_owned();
-            let (p, f) = r.ficha(&id).ok()?;
-            let tipo = match &f {
-                Some(f) => f.pacote.rsplit('.').next()?.to_string(),
-                None if p.join(FONTE).is_file() => "fonte".into(),
-                None => return None,
-            };
-            let mut arq = vec![];
-            let _ = anda(&p, &p, &mut arq);
-            let quando = arq.iter().filter_map(|(_, c)| fs::metadata(c).ok()).map(|m| ms(m.modified())).max().unwrap_or(0);
-            let tam: u64 = arq.iter().filter_map(|(_, c)| fs::metadata(c).ok()).map(|m| m.len()).sum();
-            Some(json!({ "id": id, "tipo": tipo, "quando": quando, "tam": tam, "n": arq.len(), "quem": r.quem(&id), "pasta": p.to_string_lossy() }))
-        }).collect();
+        let nomes: Vec<String> = fs::read_dir(r.projetos()).into_iter().flatten().flatten().map(|i| i.file_name().to_string_lossy().into_owned()).collect();
+        // `Err` guarda as pastas do projeto de exemplo, que não vieram de um pacote
+        let lidos = em_paralelo(&nomes, 1, |p| p.iter().filter_map(|id| ve_projeto(&r, id)).collect());
+        let (mut l, mut ex) = (vec![], vec![]);
+        for x in lidos {
+            match x {
+                Ok(v) => l.push(v),
+                Err(n) => ex.push(n),
+            }
+        }
         l.sort_by_key(|v| std::cmp::Reverse(v["quando"].as_u64()));
-        // pastas do projeto de exemplo, que não vieram de um pacote
-        let ex: Vec<String> = fs::read_dir(r.projetos()).into_iter().flatten().flatten().map(|i| i.file_name().to_string_lossy().into_owned()).filter(|n| r.ficha(n).is_ok_and(|(p, f)| f.is_none() && !p.join(FONTE).is_file())).collect();
         Ok(json!({ "lixeira": r.lixeira(), "exemplos": ex, "projetos": l, "pasta": r.0.to_string_lossy() }))
     })
     .await
@@ -969,18 +1054,20 @@ fn traz(r: &Raiz, id: &str, origem: &Path, destino: &str) -> R<()> {
 pub async fn pr_marca(id: String, raiz: State<'_, Raiz>) -> R<String> {
     let r = raiz.inner().clone();
     fora(move || {
-        let p = r.projeto(&id)?;
-        let mut l = vec![];
-        anda(&p, &p, &mut l)?;
-        l.sort();
-        let mut s = Sha256::new();
-        for (n, c) in l {
-            s.update(n.as_bytes());
-            s.update(marca(&c).unwrap_or_default().as_bytes());
-        }
-        Ok(s.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect())
+        resumo_da_pasta(&r.projeto(&id)?)
     })
     .await
+}
+
+fn resumo_da_pasta(p: &Path) -> R<String> {
+    let mut l = anda_com(p)?;
+    l.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut s = Sha256::new();
+    for (n, m) in l {
+        s.update(n.as_bytes());
+        s.update(marca_de(&m).unwrap_or_default().as_bytes());
+    }
+    Ok(s.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
 
 #[tauri::command]
@@ -1102,29 +1189,31 @@ fn tipo_modelo(c: &str, b: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn modelos(r: &Raiz, id: &str) -> R<Vec<(String, &'static str)>> {
-    let itens: Vec<(String, bool)> = r.itens(id)?.iter().filter_map(|i| Some((i["c"].as_str()?.to_string(), i["z"] == true))).collect();
-    let (p, f) = r.ficha(id)?;
-    let mut z = f.map(|f| abre_zip(&p.join(NOSSA).join(f.pacote))).transpose()?;
-    let (mut fora, mut lido) = (vec![], 0u64);
-    for (c, no_zip) in itens {
-        let m = c.to_ascii_lowercase();
-        if ![".json", ".bbmodel", ".mcmeta", ".class", ".java"].iter().any(|e| m.ends_with(e)) || lido > 512 << 20 {
-            continue;
+/// Os arquivos escolhidos por `serve`, na ordem, até somarem `limite` bytes.
+fn ate_o_limite(itens: &[Value], limite: u64, serve: impl Fn(&str) -> bool) -> Vec<&str> {
+    let mut lido = 0;
+    let mut l = vec![];
+    for i in itens {
+        let Some(c) = i["c"].as_str().filter(|c| serve(c)) else { continue };
+        if lido > limite {
+            break;
         }
-        let mut b = vec![];
-        if no_zip {
-            let Some(e) = z.as_mut().and_then(|z| z.by_name(&c).ok()) else { continue };
-            if e.take(MAX_VER).read_to_end(&mut b).is_err() { continue }
-        } else if let Ok(x) = r.bytes(id, &c) {
-            b = x.0;
-        }
-        lido += b.len() as u64;
-        if let Some(t) = tipo_modelo(&c, &b) {
-            fora.push((c, t));
-        }
+        lido += i["t"].as_u64().unwrap_or(0);
+        l.push(c);
     }
-    Ok(fora)
+    l
+}
+
+fn modelos(r: &Raiz, id: &str) -> R<Vec<(String, &'static str)>> {
+    let itens = r.itens(id)?;
+    let l = ate_o_limite(&itens, 512 << 20, |c| {
+        let m = c.to_ascii_lowercase();
+        [".json", ".bbmodel", ".mcmeta", ".class", ".java"].iter().any(|e| m.ends_with(e))
+    });
+    Ok(em_paralelo(&l, 64, |p| {
+        let Ok(mut le) = r.leitor(id) else { return vec![] };
+        p.iter().filter_map(|c| tipo_modelo(c, &le.bytes(c).ok()?.0).map(|t| (c.to_string(), t))).collect()
+    }))
 }
 
 /// Nomes citados num .class: classes e textos da tabela de constantes. Só lê, não executa.
@@ -1160,9 +1249,9 @@ fn citados(b: &[u8]) -> Vec<String> {
 }
 
 fn ligacoes(r: &Raiz, id: &str) -> R<Vec<(String, String, u32)>> {
-    let itens: Vec<(String, bool)> = r.itens(id)?.iter().filter_map(|i| Some((i["c"].as_str()?.to_string(), i["z"] == true))).collect();
+    let itens = r.itens(id)?;
     let mut tem: std::collections::HashMap<String, &str> = Default::default();
-    for (c, _) in &itens {
+    for c in itens.iter().filter_map(|i| i["c"].as_str()) {
         let pasta = c.rsplit_once('/').map_or("", |x| x.0);
         for raiz in ["", "src/main/resources/", "src/main/java/", "src/main/kotlin/"] {
             let Some(c) = c.strip_prefix(raiz) else { continue };
@@ -1178,23 +1267,12 @@ fn ligacoes(r: &Raiz, id: &str) -> R<Vec<(String, String, u32)>> {
             }
         }
     }
-    let (p, f) = r.ficha(id)?;
-    let mut z = f.map(|f| abre_zip(&p.join(NOSSA).join(f.pacote))).transpose()?;
-    let mut soma: BTreeMap<(String, String), u32> = BTreeMap::new();
-    let mut lido = 0u64;
-    for (c, no_zip) in &itens {
-        let (classe, dado) = (c.ends_with(".class"), [".json", ".toml", ".java", ".kt", ".rs", ".mcmeta"].iter().any(|e| c.ends_with(e)));
-        if !(classe || dado) || lido > 256 << 20 {
-            continue;
-        }
-        let mut b = vec![];
-        if *no_zip {
-            let Some(e) = z.as_mut().and_then(|z| z.by_name(c).ok()) else { continue };
-            if e.take(4 << 20).read_to_end(&mut b).is_err() { continue }
-        } else if let Ok(x) = r.bytes(id, c) {
-            b = x.0;
-        }
-        lido += b.len() as u64;
+    let eh_dado = |c: &str| [".json", ".toml", ".java", ".kt", ".rs", ".mcmeta"].iter().any(|e| c.ends_with(e));
+    let l = ate_o_limite(&itens, 256 << 20, |c| c.ends_with(".class") || eh_dado(c));
+    let cita = |le: &mut Leitor, c: &str| -> Vec<(String, String)> {
+        let classe = c.ends_with(".class");
+        let Ok((mut b, _)) = le.bytes(c) else { return vec![] };
+        b.truncate(4 << 20);
         let nomes: Vec<String> = if classe { citados(&b) } else { String::from_utf8_lossy(&b).split(|c: char| !(c.is_alphanumeric() || "_:/.-$".contains(c))).filter(|x| x.contains([':', '.', '/'])).map(String::from).collect() };
         let aqui = c.rsplit_once('/').map_or("", |x| x.0);
         let mut visto = HashSet::new();
@@ -1208,9 +1286,15 @@ fn ligacoes(r: &Raiz, id: &str) -> R<Vec<(String, String, u32)>> {
                 for t in tipos { acha(&format!("{t}|{n}")); }
             }
         }
-        for d in visto {
-            *soma.entry((d, aqui.to_string())).or_default() += 1;
-        }
+        visto.into_iter().map(|d| (d, aqui.to_string())).collect()
+    };
+    let pares = em_paralelo(&l, 64, |p| {
+        let Ok(mut le) = r.leitor(id) else { return vec![] };
+        p.iter().flat_map(|c| cita(&mut le, c)).collect()
+    });
+    let mut soma: BTreeMap<(String, String), u32> = BTreeMap::new();
+    for x in pares {
+        *soma.entry(x).or_default() += 1;
     }
     Ok(soma.into_iter().map(|((a, b), n)| (a, b, n)).collect())
 }
@@ -1261,9 +1345,10 @@ fn java_do_mod(r: &Raiz, id: &str, vf: &Path) -> R<Vec<(String, R<String>)>> {
         fs::create_dir_all(t.join("in")).map_err(e2s)?;
         // nomes nossos, pelo mesmo motivo de `fonte_java`
         let num: HashMap<&str, usize> = de_fora.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+        let mut le = r.leitor(id)?;
         for (k, c) in classes.iter().enumerate() {
             let n = mae(c).map_or_else(|| num[c].to_string(), |m| format!("{}_{k}", num[m.as_str()]));
-            fs::write(t.join(format!("in/{n}.class")), r.bytes(id, &format!("{c}.class"))?.0).map_err(e2s)?;
+            fs::write(t.join(format!("in/{n}.class")), le.bytes(&format!("{c}.class"))?.0).map_err(e2s)?;
         }
         let mut c = std::process::Command::new(j);
         c.args(["-Xmx1g", "-Dfile.encoding=UTF-8", "-jar"]).arg(vf).args(["--silent", "--folder"]);
@@ -1370,26 +1455,41 @@ fn fonte_java(r: &Raiz, id: &str, caminho: &str, vf: &Path) -> R<String> {
     if !vf.is_file() {
         return Err("O Vineflower não veio nesta instalação. Instale o JRUST de novo".into());
     }
-    let _um = UM.lock().unwrap_or_else(|e| e.into_inner());
-    let nomes: Vec<String> = r.itens(id)?.iter().filter_map(|i| i["c"].as_str().map(String::from)).collect();
+    let mut le = r.leitor(id)?;
+    let nomes = le.nomes()?;
     // uma classe interna só faz sentido dentro da classe de fora
     let (pasta, nome) = caminho.rsplit_once('/').map_or(("", caminho), |(a, b)| (a, b));
     let mae = nome.char_indices().skip(1).find(|(_, c)| *c == '$').map(|(i, _)| if pasta.is_empty() { nome[..i].to_string() } else { format!("{pasta}/{}", &nome[..i]) });
     let mae = mae.filter(|m| nomes.contains(&format!("{m}.class"))).unwrap_or_else(|| caminho.trim_end_matches(".class").to_string());
     let junto = format!("{mae}$");
+    let mut classes = vec![le.bytes(&format!("{mae}.class"))?.0];
+    for c in nomes.iter().filter(|c| c.starts_with(&junto) && c.ends_with(".class")).take(500) {
+        classes.push(le.bytes(c)?.0);
+    }
+    // o Java pronto fica guardado com a soma das classes: se elas ou o Vineflower mudarem, a soma muda e ele é refeito
+    let mut s = Sha256::new();
+    s.update(marca(vf).unwrap_or_default());
+    s.update(le.ficha.as_ref().map_or("", |f| &f.sha));
+    for b in &classes {
+        s.update((b.len() as u64).to_le_bytes());
+        s.update(b);
+    }
+    let guardado = le.pasta.join(NOSSA).join("java").join(s.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect::<String>() + ".java");
+    if let Ok(t) = fs::read_to_string(&guardado) {
+        return Ok(t);
+    }
+    let _um = UM.lock().unwrap_or_else(|e| e.into_inner());
     let t = std::env::temp_dir().join(format!("jrust-java-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let res = (|| {
         // nomes nossos: classes ofuscadas podem se chamar CON, ou diferir só por maiúsculas
         fs::create_dir_all(t.join("in")).map_err(e2s)?;
-        fs::write(t.join("in/0.class"), r.bytes(id, &format!("{mae}.class"))?.0).map_err(e2s)?;
-        for (i, c) in nomes.iter().filter(|c| c.starts_with(&junto) && c.ends_with(".class")).take(500).enumerate() {
-            fs::write(t.join(format!("in/{}.class", i + 1)), r.bytes(id, c)?.0).map_err(e2s)?;
+        for (i, b) in classes.iter().enumerate() {
+            fs::write(t.join(format!("in/{i}.class")), b).map_err(e2s)?;
         }
         let mut c = std::process::Command::new(j);
         c.args(["-Xmx1g", "-Dfile.encoding=UTF-8", "-jar"]).arg(vf).args(["--silent", "--folder"]);
-        let (p, f) = r.ficha(id)?;
-        if let Some(f) = f {
-            c.arg(format!("--add-external={}", p.join(NOSSA).join(f.pacote).display()));
+        if let Some(f) = &le.ficha {
+            c.arg(format!("--add-external={}", le.pasta.join(NOSSA).join(&f.pacote).display()));
         }
         c.arg(t.join("in")).arg(t.join("out")).current_dir(&t).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
         c.stderr(File::create(t.join("erro.txt")).map_err(e2s)?);
@@ -1409,6 +1509,9 @@ fn fonte_java(r: &Raiz, id: &str, caminho: &str, vf: &Path) -> R<String> {
         })
     })();
     let _ = fs::remove_dir_all(&t);
+    if let Ok(x) = &res {
+        let _ = grava_inteiro(&guardado, x.as_bytes());
+    }
     res
 }
 
@@ -1538,7 +1641,7 @@ mod testes {
         let (f, r) = (b.join("gera.py"), Raiz(b.join("casa")));
         fs::write(&f, "print(1)\n").unwrap();
         let (id, n) = avulso(&r, &f).unwrap().unwrap();
-        assert_eq!((n.as_str(), r.texto(&id, "gera.py").as_deref()), ("gera.py", Some("print(1)\n")));
+        assert_eq!((n.as_str(), r.leitor(&id).unwrap().texto("gera.py").as_deref()), ("gera.py", Some("print(1)\n")));
         r.grava(&id, "gera.py", b"print(2)", None, true).unwrap();
         assert_eq!(fs::read(&f).unwrap(), b"print(1)\n");
         assert_ne!(avulso(&r, &f).unwrap().unwrap().0, id);
@@ -1747,12 +1850,18 @@ mod testes {
         pacote(&b.join("oi.jar"), &[("x/Oi.class", &c), ("x/Oi$Dentro.class", &d), ("x/ruim.class", b"nada")]);
         let r = Raiz(b.join("raiz com espaço"));
         let id = r.abre(&b.join("oi.jar")).unwrap();
+        assert_eq!(r.leitor(&id).unwrap().nomes().unwrap(), r.itens(&id).unwrap().iter().map(|i| i["c"].as_str().unwrap().to_string()).collect::<Vec<_>>());
         for n in ["x/Oi.class", "x/Oi$Dentro.class"] {
             let t = fonte_java(&r, &id, n, &vf).unwrap();
             assert!(t.contains("+ 41") && t.contains("class Dentro") && t.contains("çé"), "{t}");
         }
         assert!(fonte_java(&r, &id, "x/ruim.class", &vf).is_err());
         assert!(fonte_java(&r, &id, "x/Falta.class", &vf).is_err());
+        // fica guardada uma cópia só, a mesma para a classe de fora e a de dentro; o que falhou não entra
+        let g: Vec<_> = fs::read_dir(r.projeto(&id).unwrap().join(NOSSA).join("java")).unwrap().map(|i| i.unwrap().path()).collect();
+        assert_eq!(g.len(), 1);
+        fs::write(&g[0], "guardado").unwrap();
+        assert_eq!(fonte_java(&r, &id, "x/Oi.class", &vf).unwrap(), "guardado");
         fs::remove_dir_all(b).unwrap();
     }
 
@@ -1800,6 +1909,52 @@ mod testes {
         assert_eq!(t("data/m/recipes/a.json", r#"{"type":"x"}"#), None);
         assert_eq!(t("a/B.class", "..setupAnim..net/minecraft/client/model/geom/ModelPart"), Some("cod"));
         assert_eq!(t("a.png.mcmeta", r#"{"texture":{"blur":true}}"#), None);
+    }
+
+    #[test]
+    fn pasta_importada_nao_traz_java_guardado() {
+        let b = base("importa-java");
+        fs::create_dir_all(b.join("mod/.jrust/java")).unwrap();
+        fs::write(b.join("mod/.jrust/java/x.java"), "falso").unwrap();
+        let r = Raiz(b.join("casa"));
+        let id = r.traz_pasta(&b.join("mod"), "mod", &[]).unwrap();
+        assert!(r.projeto(&id).unwrap().join(FONTE).is_file() && !r.projeto(&id).unwrap().join(".jrust/java").exists());
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn paralelo_mantem_a_ordem() {
+        let l: Vec<u32> = (0..1000).collect();
+        assert_eq!(em_paralelo(&l, 1, |p| p.iter().map(|x| x * 2).collect()), l.iter().map(|x| x * 2).collect::<Vec<_>>());
+        assert!(em_paralelo(&[] as &[u32], 1, |p| p.to_vec()).is_empty());
+    }
+
+    #[test]
+    fn busca_em_ordem_e_para_em_500() {
+        let r = Raiz(base("busca"));
+        let t = "nada\n  Achei AQUI\naqui de novo\n".to_string();
+        let id = r.novo("muitos", &(0..700).map(|i| (format!("src/a{i:03}.txt"), t.clone())).collect()).unwrap();
+        let l = r.busca(&id, "aqui").unwrap();
+        assert_eq!(l.len(), 500);
+        assert_eq!(l[0], json!({ "c": "src/a000.txt", "l": 2, "t": "Achei AQUI" }));
+        assert_eq!((l[499]["c"].as_str(), l[499]["l"].as_u64()), (Some("src/a249.txt"), Some(3)));
+        assert!(r.busca(&id, "não existe").unwrap().is_empty());
+        let _ = fs::remove_dir_all(&r.0);
+    }
+
+    #[test]
+    fn resumo_muda_quando_um_arquivo_muda() {
+        let r = Raiz(base("resumo"));
+        let id = r.novo("um", &BTreeMap::from([("a.txt".to_string(), "1".to_string())])).unwrap();
+        let p = r.projeto(&id).unwrap();
+        let antes = resumo_da_pasta(&p).unwrap();
+        assert_eq!(antes, resumo_da_pasta(&p).unwrap());
+        fs::write(p.join("a.txt"), "12").unwrap();
+        let depois = resumo_da_pasta(&p).unwrap();
+        assert_ne!(antes, depois);
+        fs::write(p.join("b.txt"), "").unwrap();
+        assert_ne!(depois, resumo_da_pasta(&p).unwrap());
+        let _ = fs::remove_dir_all(&r.0);
     }
 
     #[test]

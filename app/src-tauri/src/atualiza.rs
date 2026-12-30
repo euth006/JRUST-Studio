@@ -1,5 +1,5 @@
 //! Atualizações pelas versões publicadas no GitHub: procura, baixa, confere e só instala com o sim da pessoa.
-use crate::github::{agente, fora, R};
+use crate::github::{fora, manda, R};
 use semver::Version;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -91,11 +91,12 @@ fn oferta<'a>(v: &'a [Pacote], atual: &Version, beta: bool) -> Option<&'a Pacote
 }
 
 fn consulta(repo: &str, beta: bool) -> R<Vec<Pacote>> {
-    let mut r = agente(20)
-        .get(format!("https://api.github.com/repos/{repo}/releases?per_page=100"))
+    let p = ureq::http::Request::get(format!("https://api.github.com/repos/{repo}/releases?per_page=100"))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .call()
+        .body(())
+        .map_err(|e| e.to_string())?;
+    let mut r = manda(20, p)
         .map_err(|_| SEM_REDE.to_string())?;
     match r.status().as_u16() {
         200 => r.body_mut().read_json().map(|v| pacotes(repo, &v, beta)).map_err(|_| "Não entendi a resposta do GitHub".into()),
@@ -126,7 +127,7 @@ fn hexa(s: Sha256) -> String {
 }
 
 fn baixa(url: &str, digest: &str, tamanho: u64, destino: &Path, anda: impl Fn(u64)) -> R<()> {
-    let mut r = agente(1800).get(url).call().map_err(|_| "A internet caiu durante o download".to_string())?;
+    let mut r = manda(1800, ureq::http::Request::get(url).body(()).map_err(|e| e.to_string())?).map_err(|_| "A internet caiu durante o download".to_string())?;
     if r.status().as_u16() != 200 {
         return Err(format!("O GitHub não entregou o arquivo ({})", r.status().as_u16()));
     }
@@ -278,7 +279,7 @@ mod testes {
     #[test]
     #[ignore]
     fn baixa_e_confere() {
-        let mut r = agente(20).get("https://api.github.com/repos/BurntSushi/ripgrep/releases/latest").call().unwrap();
+        let mut r = manda(20, ureq::http::Request::get("https://api.github.com/repos/BurntSushi/ripgrep/releases/latest").body(()).unwrap()).unwrap();
         let j: Value = r.body_mut().read_json().unwrap();
         let a = j["assets"].as_array().unwrap().iter().filter(|a| a["digest"].is_string()).min_by_key(|a| a["size"].as_u64()).unwrap();
         let (url, d, t) = (a["browser_download_url"].as_str().unwrap(), &a["digest"].as_str().unwrap()[7..], a["size"].as_u64().unwrap());

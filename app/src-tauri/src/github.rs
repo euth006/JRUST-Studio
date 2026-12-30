@@ -18,6 +18,8 @@ const SITE: &str = "https://github.com";
 const API: &str = "https://api.github.com";
 const COFRE: &str = "JRUST Studio GitHub";
 const MAX_PAGINAS: usize = 10;
+/// Leituras simultâneas. O GitHub pede que as gravações continuem uma de cada vez.
+const AO_MESMO_TEMPO: usize = 6;
 
 pub(crate) type R<T> = Result<T, String>;
 
@@ -114,23 +116,32 @@ fn limpa_cofre() -> R<()> {
     }
 }
 
-pub(crate) fn agente(segundos: u64) -> ureq::Agent {
+/// Um agente só para o programa todo: pedidos seguidos ao mesmo endereço aproveitam a conexão aberta.
+fn conexoes() -> &'static ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
+    static UM: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    UM.get_or_init(|| ureq::Agent::config_builder()
         .https_only(true)
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(segundos)))
+        // quem esquecer de dizer o prazo não fica esperando para sempre
+        .timeout_global(Some(Duration::from_secs(20)))
         .user_agent(concat!("JRUST-Studio/", env!("CARGO_PKG_VERSION")))
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .build()
-        .into()
+        .into())
+}
+
+/// Faz o pedido com este prazo, do começo ao fim da resposta.
+pub(crate) fn manda<B: ureq::AsSendBody>(segundos: u64, pedido: ureq::http::Request<B>) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let a = conexoes();
+    a.run(a.configure_request(pedido).timeout_global(Some(Duration::from_secs(segundos))).build())
 }
 
 pub(crate) const ESPERE: &str = "O GitHub recusou por enquanto. Espere alguns minutos e tente de novo";
 const SEM_REDE: &str = "Não consegui falar com o GitHub. Confira a internet";
 
 fn posta(caminho: &str, campos: &[(&str, &str)]) -> R<Value> {
-    let mut r = agente(20)
+    let mut r = conexoes()
         .post(format!("{SITE}{caminho}"))
         .header("Accept", "application/json")
         .send_form(campos.iter().copied())
@@ -166,9 +177,9 @@ fn fala(token: &str, metodo: &str, caminho: &str, corpo: Option<&Value>) -> Resu
             p = p.header("Content-Type", "application/json");
             // conta com pelo menos 32 KB por segundo de envio
             let b = v.to_string();
-            agente(120 + b.len() as u64 / 32768).run(p.body(b).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?
+            manda(120 + b.len() as u64 / 32768, p.body(b).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?
         }
-        None => agente(20).run(p.body(()).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?,
+        None => manda(20, p.body(()).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?,
     };
     match r.status().as_u16() {
         401 => Err(Falha::Venceu),
@@ -330,35 +341,54 @@ impl Conta {
         tranca(&self.dentro).acesso.as_ref().filter(|a| a.falta_gravar).map(|_| "O Windows não deixou guardar o acesso. Ao fechar o programa, você vai precisar entrar de novo")
     }
 
-    /// Lê todas as páginas até o limite. O segundo valor diz se ficou algo de fora.
-    fn paginas(&self, caminho: &str, campo: &str) -> Result<(Vec<Value>, bool), Falha> {
-        let mut tudo = vec![];
-        let mut total = usize::MAX;
-        for p in 1..=MAX_PAGINAS {
-            let mut v = self.consulta(&format!("{caminho}?per_page=100&page={p}"))?;
-            total = v["total_count"].as_u64().map_or(total, |t| t as usize);
-            let Value::Array(l) = v[campo].take() else { break };
-            let n = l.len();
-            tudo.extend(l);
-            if n < 100 || tudo.len() >= total {
-                return Ok((tudo, false));
+    /// Várias consultas ao mesmo tempo, com as respostas na ordem pedida.
+    fn consultas(&self, caminhos: &[String]) -> Result<Vec<Value>, Falha> {
+        let t = self.token(false)?;
+        let mut v = vec![];
+        for lote in caminhos.chunks(AO_MESMO_TEMPO) {
+            let r: Vec<_> = std::thread::scope(|s| {
+                let f: Vec<_> = lote.iter().map(|c| s.spawn(|| pega(&t, c))).collect();
+                f.into_iter().map(|f| f.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+            });
+            for (c, r) in lote.iter().zip(r) {
+                // o acesso venceu no meio: renova uma vez só, fora das threads
+                v.push(if r == Err(Falha::Venceu) { self.consulta(c)? } else { r? });
             }
         }
-        Ok((tudo, true))
+        Ok(v)
+    }
+
+    /// Lê todas as páginas de cada caminho até o limite. O segundo valor diz se ficou algo de fora.
+    fn paginas(&self, caminhos: &[String], campo: &str) -> Result<Vec<(Vec<Value>, bool)>, Falha> {
+        let url = |c: &str, p: usize| format!("{c}?per_page=100&page={p}");
+        let primeiras = self.consultas(&caminhos.iter().map(|c| url(c, 1)).collect::<Vec<_>>())?;
+        let restam: Vec<usize> = primeiras.iter().map(|v| paginas_de(v, campo)).collect();
+        let outras: Vec<String> = caminhos.iter().zip(&restam).flat_map(|(c, n)| (2..=(*n).min(MAX_PAGINAS)).map(|p| url(c, p))).collect();
+        let mut outras = self.consultas(&outras)?.into_iter();
+        Ok(primeiras.into_iter().zip(restam).map(|(v, n)| {
+            let l = std::iter::once(v).chain(outras.by_ref().take(n.min(MAX_PAGINAS).saturating_sub(1)));
+            (l.flat_map(|mut v| if let Value::Array(l) = v[campo].take() { l } else { vec![] }).collect(), n > MAX_PAGINAS)
+        }).collect())
     }
 
     fn lista(&self) -> Result<Value, Falha> {
         let mut repos = vec![];
-        let (inst, mut cortou) = self.paginas("/user/installations", "installations")?;
-        for i in &inst {
-            let Some(id) = i["id"].as_u64() else { continue };
-            let (l, c) = self.paginas(&format!("/user/installations/{id}/repositories"), "repositories")?;
-            repos.extend(l.iter().map(|r| resumo(r, i["permissions"]["contents"] == "write")));
+        let (inst, mut cortou) = self.paginas(&["/user/installations".into()], "installations")?.remove(0);
+        let inst: Vec<_> = inst.iter().filter_map(|i| Some((i["id"].as_u64()?, i["permissions"]["contents"] == "write"))).collect();
+        let caminhos: Vec<_> = inst.iter().map(|(id, _)| format!("/user/installations/{id}/repositories")).collect();
+        for ((_, grava), (l, c)) in inst.iter().zip(self.paginas(&caminhos, "repositories")?) {
+            repos.extend(l.iter().map(|r| resumo(r, *grava)));
             cortou |= c;
         }
         repos.sort_by(|a, b| b["quando"].as_str().cmp(&a["quando"].as_str()));
         Ok(json!({ "repos": repos, "cortou": cortou }))
     }
+}
+
+/// Quantas páginas de 100 a lista tem. Sem `total_count`, vale o tamanho da primeira.
+fn paginas_de(v: &Value, campo: &str) -> usize {
+    let n = v[campo].as_array().map_or(0, Vec::len);
+    if n < 100 { 1 } else { v["total_count"].as_u64().map_or(1, |t| (t as usize).div_ceil(100).max(1)) }
 }
 
 fn pessoa(u: &Value) -> Value {
@@ -688,6 +718,16 @@ mod testes {
         assert_eq!(resumo(&r(false, false), true)["falta"], "acesso");
         assert_eq!(resumo(&r(true, true), true)["falta"], "arquivado");
         assert_eq!(resumo(&json!({}), true)["falta"], "acesso");
+    }
+
+    #[test]
+    fn conta_as_paginas_que_faltam() {
+        let v = |n: usize, t: Value| json!({ "l": vec![0; n], "total_count": t });
+        assert_eq!(paginas_de(&v(3, json!(3)), "l"), 1);
+        assert_eq!(paginas_de(&v(100, json!(100)), "l"), 1);
+        assert_eq!(paginas_de(&v(100, json!(101)), "l"), 2);
+        assert_eq!(paginas_de(&v(100, json!(1250)), "l"), 13);
+        assert_eq!(paginas_de(&json!({}), "l"), 1);
     }
 
     #[test]

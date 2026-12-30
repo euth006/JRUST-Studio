@@ -40,6 +40,10 @@ const tela = async nome => {
 await cdp('Runtime.enable');
 await ate('a interface carregou', `typeof GHI == 'function' && typeof V == 'object'`);
 
+// vídeos e fotos ficam em arquivos ao lado da página, e a segurança do app precisa deixar abrir
+await ate('o vídeo da entrada abriu', `$$('#lgv video').length==2&&$$('#lgv video').every(v=>v.readyState>=2)`);
+for (const f of ['estrada', 'lago', 'costa', 'padrao']) confere(await js(`poeFundo('${f}')`), 'o fundo ' + f + ' abre');
+
 // a versão que a tela mostra
 await js(`go('ajustes')`);
 confere((await js(`document.body.innerText`)).includes('Versão ' + process.env.VERSAO), 'Ajustes mostra a versão ' + process.env.VERSAO);
