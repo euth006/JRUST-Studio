@@ -185,15 +185,23 @@ fn sha(p: &Path) -> R<String> {
 }
 
 /// Todos os arquivos da pasta, menos os nossos e os de ferramentas (.git, .vscode).
+/// Em código-fonte, o que a compilação escreve (build, target) também fica de fora.
 pub(crate) fn anda(base: &Path, pasta: &Path, sai: &mut Vec<(String, PathBuf)>) -> R<()> {
+    anda_em(base, pasta, base.join(FONTE).is_file(), sai)
+}
+
+fn anda_em(base: &Path, pasta: &Path, fonte: bool, sai: &mut Vec<(String, PathBuf)>) -> R<()> {
     let falhou = |_| format!("Não consegui ler a pasta {}", pasta.display());
+    // abaixo da raiz, build e target só são saída ao lado de um script de compilação
+    let saida = |n: &str| fonte && SAIDAS.iter().any(|x| n.eq_ignore_ascii_case(x)) && (pasta == base || ["build.gradle", "build.gradle.kts", "Cargo.toml"].iter().any(|x| pasta.join(x).is_file()));
     for i in fs::read_dir(pasta).map_err(falhou)? {
         let i = i.map_err(falhou)?;
         let (c, t) = (i.path(), i.file_type().map_err(falhou)?);
         let r = c.strip_prefix(base).unwrap_or(&c).to_string_lossy().replace('\\', "/");
         if t.is_dir() {
-            if !i.file_name().to_string_lossy().starts_with('.') {
-                anda(base, &c, sai)?;
+            let n = i.file_name().to_string_lossy().into_owned();
+            if !n.starts_with('.') && !saida(&n) {
+                anda_em(base, &c, fonte, sai)?;
             }
         } else if t.is_file() && !oculto(&r) {
             sai.push((r, c));
@@ -562,7 +570,7 @@ impl Raiz {
             let n = a.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
             n.ends_with(".jar") && !["-sources.jar", "-dev.jar", "-javadoc.jar"].iter().any(|x| n.ends_with(x))
         });
-        let novo = novo.max_by_key(|a| fs::metadata(a).and_then(|m| m.modified()).ok()).ok_or("Este projeto é código-fonte e ainda não foi compilado. Rode gradlew build no terminal do VS Code e teste de novo")?;
+        let novo = novo.max_by_key(|a| fs::metadata(a).and_then(|m| m.modified()).ok()).ok_or("Este projeto é código-fonte e ainda não foi compilado. Aperte Compilar e teste de novo")?;
         fs::copy(novo, &sai).map(|_| sai).map_err(|_| "Não consegui copiar o mod para a instância".into())
     }
 
@@ -1419,6 +1427,20 @@ mod testes {
         fs::remove_dir_all(r.lixo(&k).unwrap()).unwrap();
         assert!(r.lixeira().is_empty() && r.lixo("..").is_err() && r.lixo("").is_err() && f.join("src/main/java/A.java").exists());
         fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn saida_da_compilacao_nao_entra_no_projeto() {
+        let b = base("saida");
+        let r = Raiz(b.join("raiz"));
+        let id = r.novo("m", &["build.gradle", "src/main/java/build/B.java", "build/libs/m.jar", "target/x", "fabric/build.gradle", "fabric/build/y", "fabric/src/A.java"].map(|c| (c.to_string(), String::new())).into()).unwrap();
+        let l: Vec<_> = r.itens(&id).unwrap().iter().map(|i| i["c"].as_str().unwrap().to_string()).collect();
+        assert_eq!(l, ["build.gradle", "fabric/build.gradle", "fabric/src/A.java", "src/main/java/build/B.java"]);
+        // num pacote aberto, uma pasta com esse nome é do mod
+        pacote(&b.join("p.jar"), &[("build/a.txt", b"x")]);
+        let id = r.abre(&b.join("p.jar")).unwrap();
+        assert_eq!(r.itens(&id).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&b);
     }
 
     #[test]

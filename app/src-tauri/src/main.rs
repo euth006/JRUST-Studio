@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod atualiza;
+mod compila;
 mod github;
 mod jogo;
 mod plugin;
@@ -45,6 +46,7 @@ fn main() {
             app.manage(raiz);
             app.manage(SemSalvar::default());
             app.manage(jogo::Jogos::default());
+            app.manage(compila::Obras::default());
             app.manage(github::Conta::nova(pasta));
             app.manage(atualiza::Atualizador::default());
             Ok(())
@@ -99,6 +101,9 @@ fn main() {
             projeto::pr_java,
             projeto::pr_mapa,
             projeto::pr_modelos,
+            compila::cp_abre,
+            compila::cp_ve,
+            compila::cp_para,
             jogo::jg_versoes,
             jogo::jg_abre,
             jogo::jg_ve,
@@ -136,6 +141,7 @@ fn main() {
         .run(|app, evento| {
             if let tauri::RunEvent::Exit = evento {
                 app.state::<plugin::Plugins>().para_todos();
+                app.state::<compila::Obras>().para_todas();
             }
         });
 }

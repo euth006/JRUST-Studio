@@ -13,6 +13,7 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 - Ler classes Java compiladas como Java, estrutura ou bytecode.
 - Editar código com cores, pintar texturas e gerar um pacote novo.
 - Ver modelos 3D e animações sem abrir o jogo.
+- Compilar o código-fonte de um mod com o Gradle ou o Cargo do próprio projeto, sem terminal. O progresso aparece na tela, e cada erro abre o arquivo na linha certa.
 - Mapa do que depende do quê dentro do mod.
 - Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
 - Plugins locais que mudam a leitura de arquivos e a interface.
@@ -20,7 +21,7 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 
 ## O que ainda não funciona
 
-- As IAs, a compilação de código-fonte e a publicação de mods são exemplos na tela.
+- As IAs e a publicação de mods são exemplos na tela.
 - Com o GitHub conectado, o app lê os repositórios que você escolher. Salvar e publicar por ele ainda são exemplos.
 - A conversão de Java para Rust gera um rascunho da estrutura. A lógica é escrita por você.
 

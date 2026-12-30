@@ -568,7 +568,7 @@ A etapa 2 já serve para criar mods de verdade. Cada etapa terá o próprio plan
 | Menu de perfil com o status da conta do GitHub, atalhos do teclado e sair | Pronto no app 0.4.2 |
 | Login do GitHub sem registro: avisa o motivo e continua sem login, em vez de usar a conta de exemplo | Corrigido no app 0.4.2 |
 | Login real do GitHub, com o registro do JRUST já dentro do programa | Pronto no app 0.4.3. Quem usa não vê nada sobre registro |
-| Compilar um projeto de código-fonte pelo JRUST | Falta. Hoje é pelo terminal do VS Code; os scripts do Gradle ou do Cargo vêm do modelo oficial do loader |
+| Compilar um projeto de código-fonte pelo JRUST | Pronto no código, para a próxima versão. Roda o Gradle do projeto (ou o do PC), o `cargo build` ou o `cargo horizon-mod build`, mostra o registro ao vivo e lista os erros com arquivo e linha. Os scripts do Gradle ou do Cargo continuam vindo do modelo oficial do loader |
 
 Direção do produto: estúdio profissional para quem já faz mods. Interface densa, termos técnicos, atalhos e menu de contexto, sem telas de passo a passo.
 
