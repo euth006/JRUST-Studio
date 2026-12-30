@@ -117,6 +117,8 @@ pub struct Projeto {
     /// Os arquivos do mod que o código abre, e se cada um existe.
     pub recursos: HashMap<String, bool>,
     pub usa_recursos: std::cell::Cell<bool>,
+    /// Classes abstratas que foram inteiras para dentro das que as estendem. Delas só sobra o que é estático.
+    absorvidas: HashSet<usize>,
     /// O mod é para o Minecraft 26.3 ou mais novo.
     pub atual: bool,
     /// Campos `final` que só recebem valor depois de o objeto existir.
@@ -448,6 +450,11 @@ impl Projeto {
             let Some(m) = self.cs[i].c.mae.clone() else { continue };
             self.cs[i].raiz = raiz_de(&self.fqn_lib(i, &m.nome));
         }
+        self.absorvidas = (0..self.cs.len()).filter(|i| {
+            let c = &self.cs[*i];
+            let sobrou = |k: usize| self.cs[k].c.mae.as_ref().is_some_and(|m| self.acha(k, &m.nome) == Some(*i));
+            c.c.abstrata && !c.aberta && !c.excecao && self.cs.iter().any(|x| x.herda.contains(i)) && !(0..self.cs.len()).any(sobrou)
+        }).collect();
     }
     /// Descobre quem está acima de quem e quais tipos precisam ser abertos.
     fn relaciona(&mut self) {
@@ -668,6 +675,31 @@ impl Projeto {
         }
         Some(imp)
     }
+    /// A classe `m` como a filha `i` a vê: em `extends Mae<Item>`, o `E` dela é `Item`.
+    fn com_argumentos(&self, i: usize, m: usize) -> Option<Classe> {
+        let mut c = self.cs[m].c.clone();
+        if !c.generica {
+            return Some(c);
+        }
+        let args = &self.cs[i].c.mae.as_ref()?.args;
+        // uma variável do tipo `E` no meio do código ficaria sem troca
+        let corpos = format!("{:?}", c.metodos.iter().filter(|x| !x.estatico).map(|x| &x.corpo).collect::<Vec<_>>());
+        if args.len() != c.parametros.len() || c.parametros.iter().any(|p| corpos.contains(&format!("TipoJ {{ nome: {p:?},"))) {
+            return None;
+        }
+        fn troca(t: &mut TipoJ, ps: &[String], args: &[TipoJ]) {
+            if let Some(k) = ps.iter().position(|p| *p == t.nome) {
+                *t = TipoJ { dims: t.dims + args[k].dims, ..args[k].clone() };
+                return;
+            }
+            t.args.iter_mut().for_each(|x| troca(x, ps, args));
+        }
+        let ps = std::mem::take(&mut c.parametros);
+        let doc = c.metodos.iter_mut().filter(|x| !x.estatico).flat_map(|x| x.params.iter_mut().map(|p| &mut p.0).chain([&mut x.volta]));
+        doc.chain(c.campos.iter_mut().filter(|f| !f.estatico).map(|f| &mut f.tipo)).chain(&mut c.mae).for_each(|t| troca(t, &ps, args));
+        c.generica = false;
+        Some(c)
+    }
     fn achata_uma(&mut self, i: usize, feitas: &mut HashSet<usize>) {
         if !feitas.insert(i) || self.cs[i].excecao {
             return;
@@ -677,10 +709,10 @@ impl Projeto {
         if self.cs[m].aberta {
             return self.achata_comum(i, m);
         }
-        let (mae, mut c) = (self.cs[m].c.clone(), self.cs[i].c.clone());
+        let (Some(mae), mut c) = (self.com_argumentos(i, m), self.cs[i].c.clone()) else { return };
         // sem mãe do jogo não há o que ganhar, e classe comum pode ser usada como tipo
         let Some(avo) = &mae.mae else { return };
-        if (!mae.abstrata && raiz_de(&self.fqn_lib(m, &avo.nome)).is_none()) || mae.generica || mae.bloco_estatico || self.ligada(m) {
+        if (!mae.abstrata && raiz_de(&self.fqn_lib(m, &avo.nome)).is_none()) || mae.bloco_estatico || self.ligada(m) {
             return;
         }
         let igual = |a: &Metodo, b: &Metodo| a.nome == b.nome && a.params.len() == b.params.len();
@@ -715,9 +747,13 @@ impl Projeto {
                 }
                 _ => vec![],
             };
-            let mut bons = mae.metodos.iter().filter(|y| y.nome.is_empty() && y.params.len() == args.len());
+            // a mãe sem construtor tem o que o Java cria: vazio
+            let padrao = Metodo { nome: String::new(), generico: false, volta: x.volta.clone(), params: vec![], estatico: false, privado: false, varia: false, corpo: Some(vec![]) };
+            let deles = || mae.metodos.iter().filter(|y| y.nome.is_empty());
+            let mut bons = deles().chain((deles().count() == 0).then_some(&padrao)).filter(|y| y.params.len() == args.len());
             let (Some(y), None) = (bons.next(), bons.next()) else { return };
             let mut novo = vec![];
+            let mut corpo_dela = y.corpo.clone().unwrap_or_default();
             for ((t, n), a) in y.params.iter().zip(&args) {
                 if *a == E::Nome(n.clone()) {
                     if !fica_igual(y, n, t, x) {
@@ -725,12 +761,18 @@ impl Projeto {
                     }
                     continue;
                 }
-                if x.params.iter().any(|p| p.1 == *n) {
-                    return;
+                // o nome já é de um parâmetro da filha, ou aparece no que falta calcular: o da mãe ganha outro
+                let mut n = n.clone();
+                if x.params.iter().any(|p| p.1 == n) || args.iter().any(|a| format!("{a:?}").contains(&format!("Nome({n:?})"))) {
+                    let outro = format!("{n}DaMae");
+                    if x.params.iter().chain(&y.params).any(|p| p.1 == outro) || !corpo_dela.iter_mut().all(|s| renomeia_no(s, &n, &outro)) {
+                        return;
+                    }
+                    n = outro;
                 }
-                novo.push(S::Local(t.clone(), n.clone(), Some(a.clone())));
+                novo.push(S::Local(t.clone(), n, Some(a.clone())));
             }
-            novo.extend(y.corpo.clone().unwrap_or_default());
+            novo.extend(corpo_dela);
             novo.extend(corpo);
             construtores.push((k, novo));
         }
@@ -755,7 +797,7 @@ impl Projeto {
     /// Motivo para nem tentar a classe.
     fn recusa(&self, i: usize) -> Option<String> {
         let c = &self.cs[i].c;
-        if c.generica {
+        if c.generica && !self.absorvidas.contains(&i) {
             return Some("a classe é genérica".into());
         }
         if c.especie == Especie::Interface {
@@ -933,6 +975,9 @@ impl Projeto {
             if self.sem.contains_key(&i) {
                 return Err(self.falta_classe(i));
             }
+            if self.absorvidas.contains(&i) {
+                return Err(format!("usa {} como tipo, e ela virou parte de cada classe que a estende", self.cs[i].c.nome));
+            }
             return Ok(if self.cs[i].excecao {
                 Ex(self.cs[i].fqn.clone())
             } else if self.funcional(i).is_some() {
@@ -1095,7 +1140,7 @@ impl Projeto {
             L("Hud" | "Fila" | "Registro" | "Hexa" | "Linha_" | "LeitorToml" | "Mods" | "Texturas" | "Avisos" | "IdAviso", _) => "()".into(),
             L("Leitor" | "Versao", _) => "String".into(),
             L("Arquivo", _) => "Caminho".into(),
-            L("Textura", _) => "Imagem".into(),
+            L("Textura" | "Recursos", _) => "Imagem".into(),
             L("Pose", _) => "Pincel".into(),
             L("Campo", _) => "Rc<Campo>".into(),
             L("Fluxo", a) => format!("Fluxo<'static, {}>", self.rs(&a[0])),
@@ -1200,7 +1245,7 @@ impl Projeto {
     /// O construtor que o Java cria sozinho. Vem antes de tudo, porque uma classe pode criar outra que ainda não passou.
     fn poe_construtor(&mut self, i: usize) {
         let c = &self.cs[i].c;
-        if c.metodos.iter().any(|m| m.nome.is_empty()) || matches!(c.especie, Especie::Enum | Especie::Interface) || (self.cs[i].aberta && c.abstrata) || self.cs[i].excecao {
+        if c.metodos.iter().any(|m| m.nome.is_empty()) || matches!(c.especie, Especie::Enum | Especie::Interface) || (self.cs[i].aberta && c.abstrata) || self.cs[i].excecao || self.absorvidas.contains(&i) {
             return;
         }
         let corpo = c.partes.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))).collect();
@@ -1257,7 +1302,8 @@ impl Projeto {
         let (aberta, funcional) = (self.cs[i].aberta, self.funcional(i));
         let nome = self.lar(i);
         let mut campos = vec![];
-        for f in self.campos(i) {
+        let absorvida = self.absorvidas.contains(&i);
+        for f in self.campos(i).into_iter().filter(|_| !absorvida) {
             match self.campo_ty(i, &f) {
                 Ok(t) => campos.push((f, t)),
                 Err(e) => return falta(self, e),
@@ -1265,6 +1311,8 @@ impl Projeto {
         }
         campos.iter().for_each(|(_, t)| usa(t, &mut p.usa));
         if funcional.is_some() {
+        } else if absorvida {
+            o += &format!("pub struct {nome};\n");
         } else if aberta && (c.abstrata || c.especie == Especie::Interface) {
             o += &format!("pub struct {nome};\n");
         } else if c.especie == Especie::Enum {
@@ -1349,6 +1397,9 @@ impl Projeto {
             if (aberta || funcional.is_some()) && (c.metodos[m].corpo.is_none() || (c.abstrata && c.metodos[m].nome.is_empty())) {
                 continue;
             }
+            if absorvida && !c.metodos[m].estatico {
+                continue;
+            }
             // construtor privado e vazio: a classe só tem métodos estáticos
             let s = self.metodo(i, m, &mut p.usa);
             let a = o.lines().count();
@@ -1357,7 +1408,7 @@ impl Projeto {
             p.metodos.push(s);
         }
         o += "}\n";
-        if let Some(r) = self.cs[i].raiz {
+        if let Some(r) = self.cs[i].raiz.filter(|_| !absorvida) {
             o += &self.ligacao(i, r, &p.metodos, &mut p.avisos);
         }
         if let Some(m) = self.metodo_igual(i).filter(|_| self.concreta(i)) {
@@ -1577,26 +1628,30 @@ impl Projeto {
         }
         let lista = TROCAS.iter().find(|x| x.0 == raiz).map_or(&[][..], |x| x.1);
         for (m, me) in self.cs[i].c.metodos.iter().enumerate().filter(|x| !x.1.estatico) {
-            let Some((_, r, ps, volta)) = lista.iter().find(|x| x.0 == me.nome && x.2.len() == me.params.len()) else {
+            let Some((_, r, ps, volta)) = lista.iter().find(|x| x.0 == me.nome && (x.2.len() == me.params.len() || sem_ponteiro(x.2).is_some_and(|c| c.len() == me.params.len()))) else {
                 if SEM_CHAMADA.contains(&me.nome.as_str()) {
                     avisos.push(format!("{}: o código foi lido, mas o jogo ainda não chama esse método no Horizon", me.nome));
                 }
                 continue;
             };
             let volta = &if *volta == PECAS { L("Lista", vec![L("Peca", vec![])]) } else { volta.clone() };
-            if self.params(i, m).ok().as_deref() != Some(*ps) || self.volta(i, m).ok().as_ref() != Some(volta) || !ms.iter().any(|s| s.chave == format!("{i}#{m}")) {
+            // na 26.4.1 o ponteiro e a parte do tique vêm dentro do `GuiGraphicsExtractor`
+            let curta = sem_ponteiro(ps).filter(|_| ps.len() != me.params.len());
+            let leva = curta.clone().unwrap_or((0..ps.len()).collect());
+            if self.params(i, m).ok() != Some(leva.iter().map(|k| ps[*k].clone()).collect()) || self.volta(i, m).ok().as_ref() != Some(volta) || !ms.iter().any(|s| s.chave == format!("{i}#{m}")) {
                 avisos.push(format!("{}: o jogo não consegue chamar esta versão do método", me.nome));
                 continue;
             }
             let a: Vec<String> = ps.iter().enumerate().map(|(k, t)| format!(", a{k}: {}", self.rs(t))).collect();
-            let b: Vec<String> = (0..ps.len()).map(|k| format!(", a{k}")).collect();
+            let b: Vec<String> = leva.iter().map(|k| format!(", a{k}")).collect();
             let c = format!("{n}::{}(&self{})", self.metodo_rust(i, m), b.concat());
+            let aponta = curta.map_or(String::new(), |_| format!("a0.aponta(a1, a2, {});\n        ", ps.iter().position(|t| *t == F32).map_or("a0.quadro().3".into(), |k| format!("a{k}"))));
             let c = match (self.lancam.contains(&format!("{i}#{m}")), volta) {
                 (true, _) => c,
                 (_, Nada) => format!("{c};\n        Ok(())"),
                 _ => format!("Ok({c})"),
             };
-            o += &format!("    fn {r}(self: Rc<Self>{}) -> J<{}> {{\n        {c}\n    }}\n", a.concat(), self.rs(volta));
+            o += &format!("    fn {r}(self: Rc<Self>{}) -> J<{}> {{\n        {aponta}{c}\n    }}\n", a.concat(), self.rs(volta));
         }
         o + "}\n"
     }
@@ -1850,6 +1905,33 @@ fn usa(t: &Ty, s: &mut BTreeSet<usize>) {
         _ => {}
     }
 }
+/// Troca o nome de uma variável. Devolve `false` se achou algo que não sabe percorrer.
+fn renomeia_no(s: &mut S, de: &str, para: &str) -> bool {
+    match s {
+        S::Expr(e) => renomeia(e, de, para),
+        S::Local(_, n, e) => n != de && n != para && e.as_mut().is_none_or(|e| renomeia(e, de, para)),
+        S::Bloco(v) => v.iter_mut().all(|s| renomeia_no(s, de, para)),
+        S::Se(e, a, b) => renomeia(e, de, para) && renomeia_no(a, de, para) && b.as_mut().is_none_or(|b| renomeia_no(b, de, para)),
+        _ => !format!("{s:?}").contains(&format!("{de:?}")),
+    }
+}
+fn renomeia(e: &mut E, de: &str, para: &str) -> bool {
+    let r = |e: &mut E| renomeia(e, de, para);
+    match e {
+        E::Nome(n) => {
+            if n == de {
+                *n = para.into();
+            }
+            true
+        }
+        E::Campo(a, _) | E::Un(_, a) | E::Pos(_, a) | E::Cast(_, a) => r(a),
+        E::Bin(_, a, b) | E::Atrib(_, a, b) | E::Indice(a, b) => r(a) && r(b),
+        E::Cond(a, b, c) => r(a) && r(b) && r(c),
+        E::Chama(a, _, v) => a.as_mut().is_none_or(|a| r(a)) && v.iter_mut().all(r),
+        E::Ctor(_, v) | E::Novo(_, v, _) => v.iter_mut().all(r),
+        _ => !format!("{e:?}").contains(&format!("{de:?}")),
+    }
+}
 /// Se o código muda a variável `n` depois de criada.
 fn muda(d: &str, n: &str) -> bool {
     let alvo = format!("Nome({n:?})");
@@ -1869,6 +1951,7 @@ fn do_jogo(fqn: &str) -> Option<&'static str> {
         "client.gui.screens.Screen" => "Tela",
         "client.gui.components.AbstractWidget" | "client.gui.components.AbstractButton" => "Peca",
         "client.gui.components.Tooltip" => "Dica",
+        "client.renderer.texture.TextureResources" => "Recursos",
         "client.gui.narration.NarrationElementOutput" => "Narracao",
         "client.input.InputWithModifiers" => "Modos",
         "client.KeyMapping" => "Atalho",
@@ -1916,6 +1999,11 @@ const PINCEL: Ty = L("Pincel", vec![]);
 const CLIQUE: Ty = L("Clique", vec![]);
 /// `List<GuiEventListener>`: uma constante do Rust não guarda o tipo inteiro.
 const PECAS: Ty = L("Pecas", vec![]);
+/// Quais parâmetros sobram quando o `Pincel` já diz onde está o ponteiro.
+fn sem_ponteiro(ps: &[Ty]) -> Option<Vec<usize>> {
+    let v: Vec<usize> = (0..ps.len()).filter(|k| !matches!(ps[*k], I32 | F32)).collect();
+    (ps.first() == Some(&PINCEL) && v.len() < ps.len()).then_some(v)
+}
 const TROCAS: &[(&str, &[Troca])] = &[
     ("Rolo", &[
         ("getRowWidth", "largura_da_linha", &[], I32),
@@ -1929,9 +2017,11 @@ const TROCAS: &[(&str, &[Troca])] = &[
         ("extractContent", "conteudo", &[PINCEL, I32, I32, Bool, F32], Nada),
         ("mouseClicked", "clica", &[CLIQUE, Bool], Bool),
         ("children", "filhos", &[], PECAS),
+        ("narratables", "faladas", &[], PECAS),
     ]),
     ("Tela", &[
         ("init", "init", &[], Nada),
+        ("getNarrationMessage", "falado", &[], L("Componente", vec![])),
         ("extractRenderState", "desenha", &[PINCEL, I32, I32, F32], Nada),
         ("extractBackground", "fundo", &[PINCEL, I32, I32, F32], Nada),
         ("mouseScrolled", "rola", &[F64, F64, F64, F64], Bool),
@@ -1942,6 +2032,7 @@ const TROCAS: &[(&str, &[Troca])] = &[
     ]),
     ("Peca", &[
         ("onPress", "aperta", &[L("Modos", vec![])], Nada),
+        ("updateWidgetNarration", "fala", &[L("Narracao", vec![])], Nada),
         ("extractContents", "conteudo", &[PINCEL, I32, I32, F32], Nada),
     ]),
 ];
@@ -1977,7 +2068,7 @@ struct Local {
 /// Quantas expressões um método pode ter, contando as que são lidas mais de uma vez.
 const EXPRESSOES: usize = 300_000;
 /// Métodos do Java que devolvem uma vista: ela acompanha a coleção de onde saiu.
-const VISTAS: &[&str] = &["subList", "keySet", "reversed", "entrySet", "values"];
+const VISTAS: &[&str] = &["subList", "keySet", "reversed", "entrySet", "values", "valueMap"];
 /// Métodos que só leem a coleção, na hora.
 const LEITURAS: &[&str] = &["size", "isEmpty", "contains", "stream", "forEach", "get", "getFirst", "getLast", "indexOf", "toString", "equals"];
 
@@ -2516,7 +2607,7 @@ impl<'a> Gera<'a> {
             _ => x,
         };
         if let E::Chama(Some(_), n, _) = e {
-            if !so_le && VISTAS.contains(&n.as_str()) && x.vaga.is_none() && matches!(x.t, L("Lista" | "Conjunto", _)) {
+            if !so_le && VISTAS.contains(&n.as_str()) && x.vaga.is_none() && (matches!(x.t, L("Lista" | "Conjunto", _)) || n == "valueMap") {
                 return Err(format!("guarda o resultado de {n}, que no Java acompanha a coleção"));
             }
         }
@@ -3576,9 +3667,8 @@ impl<'a> Gera<'a> {
         let r = self.p.cs[i].raiz.ok_or_else(|| format!("não achei o método {n}"))?;
         let b = format!("{}.mae_", x.c);
         let g = || L("Pincel", vec![]);
-        if let ("Peca" | "Rolo", "extractRenderState", [a, x_, y, p]) = (r, n, args) {
-            let c = [self.como(a, &g())?, self.como(x_, &I32)?, self.como(y, &I32)?, self.como(p, &F32)?].join(", ");
-            return Ok(v(self.falha(format!("({}.clone() as Peca).desenha({c})", x.c)), Nada));
+        if let ("Peca" | "Rolo", "extractRenderState", [_] | [_, _, _, _]) = (r, n, args) {
+            return Ok(v(self.pinta(&format!("({}.clone() as Peca).desenha", x.c), args)?, Nada));
         }
         match r {
             "Peca" => return self.peca(&b, n, args),
@@ -3610,14 +3700,22 @@ impl<'a> Gera<'a> {
             ("setFocused", [a]) => v(format!("{b}.foca({})", self.como(a, &L("Peca", vec![]).com_opt())?), Nada),
             ("getTitle", []) => v(format!("{b}.title.clone()"), L("Componente", vec![])),
             ("onClose", []) => v(self.falha(format!("{b}.fecha()")), Nada),
+            ("extractPanorama", [a]) => v(format!("{b}.panorama(&{}, 0.0)", self.como(a, &g())?), Nada),
             ("extractPanorama", [a, c]) => v(format!("{b}.panorama(&{}, {})", self.como(a, &g())?, self.como(c, &F32)?), Nada),
             ("extractBlurredBackground", [a]) => v(format!("{b}.borra(&{})", self.como(a, &g())?), Nada),
-            ("extractRenderState" | "extractBackground", [a, x, y, p]) => {
-                let c = [self.como(a, &g())?, self.como(x, &I32)?, self.como(y, &I32)?, self.como(p, &F32)?].join(", ");
-                v(self.falha(format!("{b}.{}({c})", if n == "extractBackground" { "fundo" } else { "desenha" })), Nada)
-            }
+            ("extractRenderState" | "extractBackground", [_] | [_, _, _, _]) => v(self.pinta(&format!("{b}.{}", if n == "extractBackground" { "fundo" } else { "desenha" }), args)?, Nada),
             _ => return Err(format!("usa Screen.{n}, do Minecraft")),
         })
+    }
+    /// Chama `f(pincel, x, y, parte)`. Até a 26.3 o Java passa os quatro; depois, só o primeiro.
+    fn pinta(&mut self, f: &str, args: Args) -> R<String> {
+        let g = self.como(&args[0], &L("Pincel", vec![]))?;
+        let [_, x, y, p] = args else {
+            let c = self.falha(format!("{f}(q_.0, q_.1, q_.2, q_.3)"));
+            return Ok(format!("{{ let q_ = {g}.quadro(); {c} }}"));
+        };
+        let c = [g, self.como(x, &I32)?, self.como(y, &I32)?, self.como(p, &F32)?].join(", ");
+        Ok(self.falha(format!("{f}({c})")))
     }
     /// Métodos de `ContainerObjectSelectionList`; `x` é a lista do mod.
     fn rolo(&mut self, i: usize, x: &str, n: &str, args: Args) -> R<V> {
@@ -3698,7 +3796,8 @@ impl<'a> Gera<'a> {
             ("isFocused", []) => v(format!("valor_de(&{b}.focused)"), Bool),
             ("isHovered", []) => v(format!("valor_de(&{b}.isHovered)"), Bool),
             ("isHoveredOrFocused", []) => v(format!("(valor_de(&{b}.isHovered) || valor_de(&{b}.focused))"), Bool),
-            ("defaultButtonNarrationText", [_]) => v("()", Nada),
+            ("isHighlighted", []) => v(format!("{b}.destacada()"), Bool),
+            ("defaultButtonNarrationText", [o]) => v(format!("{b}.fala_de_botao(&{})", self.como(o, &L("Narracao", vec![]))?), Nada),
             _ => return Err(format!("usa AbstractWidget.{n}, do Minecraft")),
         })
     }
@@ -3719,18 +3818,32 @@ impl<'a> Gera<'a> {
         let l = |n| L(n, vec![]);
         let c = &x.c;
         Ok(match (t, n, args) {
-            ("Peca", "extractRenderState", [a, p, q, r]) => {
-                let a = [self.como(a, &l("Pincel"))?, self.como(p, &I32)?, self.como(q, &I32)?, self.como(r, &F32)?].join(", ");
-                v(self.falha(format!("{c}.clone().desenha({a})")), Nada)
-            }
+            ("Peca", "extractRenderState", [_] | [_, _, _, _]) => v(self.pinta(&format!("{c}.clone().desenha"), args)?, Nada),
             ("Peca", _, _) => return self.peca(&format!("{c}.base()"), n, args),
             ("Campo", _, _) => return self.escreve(c, n, args),
             ("Clique", "x" | "y", []) => v(format!("{c}.{n}"), F64),
+            ("Narracao", "add", [E::Campo(tipo, k), a]) if self.nome_tipo(tipo).is_some_and(|t| self.p.fqn_lib(self.i, &t) == "net.minecraft.client.gui.narration.NarratedElementType") => {
+                let k = ["TITLE", "POSITION", "HINT", "USAGE"].iter().position(|x| x == k).ok_or_else(|| format!("não achei {k}"))?;
+                let a = self.expr(a, None)?;
+                let a = self.cheio(a);
+                let a = match a.t {
+                    Str => self.dono(a),
+                    L("Componente", _) => format!("{}.puro()", a.c),
+                    _ => return Err("narra algo que não é texto".into()),
+                };
+                v(format!("{{ let dito = {a}; {c}.poe({k}, dito) }}"), Nada)
+            }
+            ("Clique", "button", []) if self.p.atual => v(format!("{c}.numero()"), I32),
+            ("Clique", "modifiers", []) if self.p.atual => v(format!("{c}.teclas()"), I32),
             ("Clique", "button" | "modifiers", []) => v(format!("{c}.{}", if n == "button" { "botao" } else { "modos" }), I32),
             ("Gui", "toastManager", []) | ("Jogo", "getToastManager", []) => v("()", l("Avisos")),
             ("Jogo", "stop", []) => v("Jogo.fecha()", Nada),
             ("Jogo", "getTextureManager", []) => v("()", l("Texturas")),
             ("Texturas", "register", [a, b]) => v(format!("textura({}, {})", self.como(a, &l("Id"))?, self.como(b, &l("Textura"))?), Nada),
+            ("Texturas", "registerProvider", [a, b]) => v(format!("textura({}, {})", self.como(a, &l("Id"))?, self.como(b, &l("Textura"))?), Nada),
+            ("Pincel", "mouseX", []) => v(format!("{c}.quadro().1"), I32),
+            ("Pincel", "mouseY", []) => v(format!("{c}.quadro().2"), I32),
+            ("Pincel", "partialTicks", []) => v(format!("{c}.quadro().3"), F32),
             ("Pincel", "pose", []) => V { lugar: true, ..v(c.clone(), l("Pose")) },
             ("Pose", "pushMatrix", []) => v(format!("{c}.guarda_pose()"), Nada),
             ("Pose", "popMatrix", []) => v(self.falha(format!("{c}.volta_pose()")), Nada),
@@ -4165,6 +4278,7 @@ impl<'a> Gera<'a> {
                 let f = self.funcao(f, &Func(vec![], Box::new(t.clone()), "get"))?;
                 v(format!("Futuro::novo({})", f.c), L("Futuro", vec![t]))
             }
+            ("net.minecraft.client.renderer.texture.TextureResources", "from2dImage", [E::Lambda(..) | E::Ref(..), a]) => v(self.como(a, &L("Imagem", vec![]))?, L("Recursos", vec![])),
             ("com.mojang.blaze3d.platform.NativeImage", "read", [a]) => {
                 self.p.pacotes.set(true);
                 let a = self.como(a, &Vet(Box::new(I8)))?;
@@ -4421,7 +4535,7 @@ impl<'a> Gera<'a> {
         let s = if x.lit { c.clone() } else { format!("&{c}") };
         let nao = |g: &Self| format!("usa {}.{n}", g.p.nome(t));
         if let L(j, _) = t {
-            if ["Jogo", "Gui", "Hud", "Fonte", "Pincel", "Tela", "Peca", "Componente", "Frase", "Id", "Atalho", "Eventos", "EvTela", "EvTique", "EvTeclas", "Fila", "Campo", "Clique", "Avisos", "Texturas", "Pose"].contains(j) {
+            if ["Jogo", "Gui", "Hud", "Fonte", "Pincel", "Tela", "Peca", "Componente", "Frase", "Id", "Atalho", "Eventos", "EvTela", "EvTique", "EvTeclas", "Fila", "Campo", "Clique", "Avisos", "Texturas", "Pose", "Narracao"].contains(j) {
                 return self.do_jogo(&x, j, n, args);
             }
         }
@@ -4442,7 +4556,7 @@ impl<'a> Gera<'a> {
             (L("JsonLido", _), "item", [i]) => v(format!("{c}.item({})", self.como(i, &I32)?), t.clone()),
             (L("PastaFml", _), "get", []) => v(c, cam()),
             (L("Caminho", _), "toFile", []) => V { lugar: x.lugar, ..v(c, L("Arquivo", vec![])) },
-            (L("Zip" | "ZipFluxo" | "Imagem", _), "close", []) => v("()", Nada),
+            (L("Zip" | "ZipFluxo" | "Imagem" | "Recursos", _), "close", []) => v("()", Nada),
             (L("Zip", _), "stream", []) => v(format!("{c}.itens()"), L("Fluxo", vec![L("ZipItem", vec![])])),
             (L("Zip", _), "getEntry", [a]) => v(format!("{c}.item({})", self.txt(a)?), L("ZipItem", vec![]).com_opt()),
             (L("Zip", _), "getInputStream", [a]) => {
@@ -4471,6 +4585,7 @@ impl<'a> Gera<'a> {
                 let y = self.refe(y);
                 v(self.falha(format!("le_toml({y})")), L("Config", vec![]))
             }
+            (L("Config", _), "valueMap", []) => v(format!("Mapa::fixo({c}.pares())"), L("Mapa", vec![Str, L("Valor", vec![])])),
             (L("Config", _), "get", [a]) => {
                 let y = self.expr(a, Some(&L("Lista", vec![Str])))?;
                 let y = self.cheio(y);
@@ -4593,6 +4708,8 @@ impl<'a> Gera<'a> {
             (Vet(_), "clone", []) => v(format!("Vetor::de({c}.itens())"), t.clone()),
             (Str, "chars", []) => v(format!("letras({s})"), L("Fluxo", vec![I32])),
             (Ex(_), "getMessage", []) => v(format!("{c}.msg.clone()"), Str.com_opt()),
+            // só o registro completo do Java mostra as exceções guardadas assim
+            (Ex(_), "addSuppressed", [a]) => v(format!("drop({})", self.como(a, &Ex("java.lang.Throwable".into()))?), Nada),
             (Ex(_), "printStackTrace", []) => v(format!("eprintln!(\"{{}}\", {c}.texto())"), Nada),
             (L("Montador", _), "append", [a]) => {
                 let y = self.expr_lida(a)?;
@@ -5212,6 +5329,7 @@ impl<'a> Gera<'a> {
                 v("Gson { bonito: false }", L("Gson", vec![]))
             }
             // o nome da textura só aparece no registro do jogo
+            ("net.minecraft.client.renderer.texture.ExternalTextureProvider", [a]) => v(self.como(a, &L("Recursos", vec![]))?, L("Textura", vec![])),
             ("net.minecraft.client.renderer.texture.DynamicTexture", [E::Lambda(..) | E::Ref(..), a]) => v(self.como(a, &L("Imagem", vec![]))?, L("Textura", vec![])),
             ("net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId", []) => v("()", L("IdAviso", vec![])),
             ("net.minecraft.client.gui.components.EditBox", [_, r @ .., m]) if r.len() == 4 => {
@@ -5638,6 +5756,18 @@ impl<'a> Gera<'a> {
                     self.ident -= 1;
                     self.l("}");
                     return Ok(());
+                }
+                for s in rec {
+                    let S::Expr(E::Nome(n)) = s else { continue };
+                    let x = self.expr(&E::Nome(n.clone()), None)?;
+                    if !matches!(x.t.sem_opt(), L("Imagem" | "Zip" | "ZipFluxo" | "Recursos", _)) {
+                        return Err(format!("try com {n}, que já existia e precisa ser fechado no fim"));
+                    }
+                }
+                let rec: &Vec<S> = &rec.iter().filter(|s| !matches!(s, S::Expr(_))).cloned().collect();
+                let do_mod = |g: &Self, s: &S| matches!(s, S::Local(t, _, _) if g.p.acha(g.i, &t.nome).is_some());
+                if rec.iter().any(|s| do_mod(self, s)) {
+                    return Err("try com um recurso do mod, que precisa do close() dele no fim".into());
                 }
                 if pegas.is_empty() {
                     self.l("{");

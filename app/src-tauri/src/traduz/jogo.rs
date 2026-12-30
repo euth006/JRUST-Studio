@@ -94,12 +94,19 @@ struct Estado {
     presa: Option<Peca>,
     /// Quando, com que botão e em que tela foi o último clique que alguém recebeu.
     ultimo: Option<(i64, i32, Weak<dyn TelaV>)>,
+    /// `getLastInputType`: o teclado foi o último a mexer na tela.
+    teclado: bool,
+    /// Onde o ponteiro está, e onde estava quando o teclado passou a valer.
+    ponteiro: [i32; 2],
+    ancora: [i32; 2],
+    /// O que o narrador ainda vai dizer.
+    falas: Vec<String>,
 }
 thread_local! {
     static JOGO: RefCell<Estado> = RefCell::new(Estado {
         motor: Rc::new(SemJogo), tela: None, tamanho: (0, 0), trocou: false, fila: vec![], erros: vec![], atalhos: vec![],
         em_tela: vec![], em_tique: vec![], em_teclas: vec![], cliques: 0,
-        texturas: vec![], avisos: vec![], clicada: None, presa: None, ultimo: None,
+        texturas: vec![], avisos: vec![], clicada: None, presa: None, ultimo: None, teclado: false, ponteiro: [0; 2], ancora: [0; 2], falas: vec![],
     });
 }
 fn com<X>(f: impl FnOnce(&mut Estado) -> X) -> X {
@@ -167,6 +174,9 @@ impl Gui {
     pub fn abre(&self, t: Option<Tela>) -> J<()> {
         if let Some(a) = self.tela() {
             a.saiu()?;
+        } else {
+            // quem estava jogando usava o mouse
+            com(|e| e.teclado = false);
         }
         // fora de um mundo, sem tela é a tela inicial
         let t = t.or_else(|| (!motor().no_mundo()).then(|| Nativa::nova("title") as Tela));
@@ -183,7 +193,128 @@ fn prepara(t: &Tela) -> J<()> {
     *b.eu.borrow_mut() = Some(Rc::downgrade(t));
     let (l, a) = com(|e| e.tamanho);
     (*b.width.borrow_mut(), *b.height.borrow_mut()) = (l, a);
-    b.refaz()
+    b.refaz()?;
+    // ao abrir, a tela inteira de uma vez; depois, dois segundos de silêncio
+    fala_da_tela(t, false, Por::Jogo)?;
+    b.calada.set(if com(|e| e.teclado) { i64::MAX } else { milis() + 2000 });
+    Ok(())
+}
+
+// ---- narrador ----
+
+/// `NarrationTrigger`: o que mexeu na tela.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Por {
+    Jogo,
+    Mouse,
+    Teclado,
+}
+/// `ScreenNarrationCollector`: por tipo e profundidade, o texto, a vez em que apareceu e se já foi dito.
+#[derive(Default)]
+struct Falas {
+    vez: Cell<i64>,
+    v: RefCell<std::collections::BTreeMap<(usize, usize), (String, i64, bool)>>,
+}
+/// `NarrationElementOutput`.
+#[derive(Clone)]
+pub struct Narracao(Rc<Falas>, usize, Por);
+impl Narracao {
+    /// `add`: 0 é o título, 1 a posição, 2 a dica e 3 o uso.
+    pub fn poe(&self, tipo: usize, texto: String) {
+        let vez = self.0.vez.get();
+        let mut v = self.0.v.borrow_mut();
+        let x = v.entry((tipo, self.1)).or_insert((String::new(), -1, false));
+        let dito = x.2 && x.0 == texto && x.1 + 1 >= vez;
+        *x = (texto, vez, dito);
+    }
+    fn chave(&self, tipo: usize, k: &str, a: &[i32]) {
+        self.poe(tipo, Componente::chave(k, a.iter().map(|n| Componente::letra(&n.to_string())).collect()).puro());
+    }
+    /// `nest`.
+    fn dentro(&self) -> Narracao {
+        Narracao(self.0.clone(), self.1 + 1, self.2)
+    }
+}
+/// `NarrationPriority.of`: 2 com o foco, 1 embaixo do mouse, 0 nenhum.
+fn prioridade(foco: bool, sobre: bool, por: Por) -> u8 {
+    match (foco, sobre) {
+        (_, false) if por == Por::Mouse => 0,
+        (true, _) => 2,
+        (_, s) => s as u8,
+    }
+}
+/// `Screen.findNarratableWidget`.
+fn acha_falada(v: &[Peca], ultima: Option<&Peca>, por: Por) -> J<Option<(usize, u8)>> {
+    let (mut melhor, mut reserva) = (None::<(usize, u8)>, None);
+    for (i, p) in v.iter().enumerate() {
+        match p.clone().importa(por)? {
+            2 if ultima.is_none_or(|u| **u != **p) => return Ok(Some((i, 2))),
+            2 => reserva = Some((i, 2)),
+            n if n > melhor.map_or(0, |m| m.1) => melhor = Some((i, n)),
+            _ => {}
+        }
+    }
+    Ok(melhor.or(reserva))
+}
+/// `AbstractWidget.updateNarration`.
+fn fala_da_peca(p: &Peca, o: Narracao) -> J<()> {
+    p.clone().fala(o.clone())?;
+    if let Some(d) = &*p.base().dica.borrow() {
+        o.poe(2, d.puro());
+    }
+    Ok(())
+}
+/// `Screen.runNarration`. Com `so_novo`, só o que mudou desde a última vez.
+fn fala_da_tela(t: &Tela, so_novo: bool, por: Por) -> J<()> {
+    let b = t.base();
+    let f = b.falas.clone();
+    f.vez.set(f.vez.get() + 1);
+    let o = Narracao(f.clone(), 0, por);
+    o.poe(0, t.clone().falado()?.puro());
+    let v: Vec<Peca> = b.pecas().into_iter().filter(|p| p.base().ativa()).collect();
+    let ultima = b.ultima.borrow().clone().filter(|_| por != Por::Teclado);
+    match acha_falada(&v, ultima.as_ref(), por)? {
+        Some((i, n)) => {
+            if n == 2 {
+                *b.ultima.borrow_mut() = Some(v[i].clone());
+            }
+            if v.len() > 1 {
+                o.chave(1, "narrator.position.screen", &[i as i32 + 1, v.len() as i32]);
+                if n == 2 {
+                    o.chave(3, "narration.component_list.usage", &[]);
+                }
+            }
+            fala_da_peca(&v[i], o.dentro())?;
+        }
+        None => o.chave(3, "narrator.screen.usage", &[]),
+    }
+    let vez = f.vez.get();
+    let mut ditas = vec![];
+    for (t, q, dito) in f.v.borrow_mut().values_mut() {
+        if *q == vez && !(so_novo && *dito) {
+            *dito = true;
+            ditas.push(t.clone());
+        }
+    }
+    let texto = ditas.join(". ");
+    if !texto.is_empty() {
+        com(|e| e.falas.push(texto));
+    }
+    Ok(())
+}
+/// `Screen.scheduleNarration`: daqui a `ms`. `ja` acaba com o silêncio de quando a tela abriu.
+fn agenda_fala(ms: i64, ja: bool, por: Por) {
+    if let Some(t) = Gui.tela().filter(|t| t.nativa().is_none()) {
+        let b = t.base();
+        b.proxima.set((milis() + ms, por));
+        if ja {
+            b.calada.set(i64::MIN);
+        }
+    }
+}
+/// O que o narrador tem a dizer agora.
+pub fn falas() -> Vec<String> {
+    com(|e| std::mem::take(&mut e.falas))
 }
 
 pub fn em_segundo_plano(a: Acao) {
@@ -404,7 +535,7 @@ pub enum Traco {
 
 /// `GuiGraphicsExtractor`: anota o desenho, que `horizon.rs` repete no jogo.
 #[derive(Clone, Default)]
-pub struct Pincel(Rc<RefCell<Vec<Traco>>>, Rc<RefCell<Vec<[i32; 4]>>>, Rc<RefCell<Vec<Pose>>>);
+pub struct Pincel(Rc<RefCell<Vec<Traco>>>, Rc<RefCell<Vec<[i32; 4]>>>, Rc<RefCell<Vec<Pose>>>, Rc<Cell<(i32, i32, f32)>>);
 /// Quanto a pose aumenta e desloca: x e y de cada um.
 #[derive(Clone, Copy, PartialEq)]
 struct Pose([f32; 2], [f32; 2]);
@@ -419,6 +550,15 @@ impl Pose {
     }
 }
 impl Pincel {
+    /// Guarda onde está o ponteiro e em que parte do tique o jogo está.
+    pub fn aponta(&self, x: i32, y: i32, parte: f32) {
+        self.3.set((x, y, parte));
+    }
+    /// O desenho com `mouseX`, `mouseY` e `partialTicks`.
+    pub fn quadro(&self) -> (Pincel, i32, i32, f32) {
+        let (x, y, p) = self.3.get();
+        (self.clone(), x, y, p)
+    }
     /// A última pose é a que vale; a lista guarda as que esperam a volta.
     fn pose(&self) -> Pose {
         self.2.borrow().last().copied().unwrap_or(Pose::NADA)
@@ -531,6 +671,10 @@ pub trait TelaV {
     fn fundo(self: Rc<Self>, g: Pincel, mx: i32, my: i32, a: f32) -> J<()> {
         self.base().fundo(g, mx, my, a)
     }
+    /// `getNarrationMessage`.
+    fn falado(self: Rc<Self>) -> J<Componente> {
+        Ok(self.base().title.clone())
+    }
     fn rola(self: Rc<Self>, _x: f64, _y: f64, _dx: f64, _dy: f64) -> J<bool> {
         Ok(false)
     }
@@ -563,10 +707,15 @@ pub struct TelaBase {
     pecas: RefCell<Vec<Peca>>,
     foco: RefCell<Option<Peca>>,
     eu: RefCell<Option<Weak<dyn TelaV>>>,
+    falas: Rc<Falas>,
+    ultima: RefCell<Option<Peca>>,
+    /// Quando falar de novo e por quê, e até quando ficar em silêncio.
+    proxima: Cell<(i64, Por)>,
+    calada: Cell<i64>,
 }
 impl TelaBase {
     pub fn nova(title: Componente) -> TelaBase {
-        TelaBase { width: RefCell::new(0), height: RefCell::new(0), title, font: Fonte, minecraft: Jogo, pecas: RefCell::default(), foco: RefCell::default(), eu: RefCell::new(None) }
+        TelaBase { width: RefCell::new(0), height: RefCell::new(0), title, font: Fonte, minecraft: Jogo, pecas: RefCell::default(), foco: RefCell::default(), eu: RefCell::new(None), falas: Rc::default(), ultima: RefCell::default(), proxima: Cell::new((i64::MAX, Por::Jogo)), calada: Cell::new(i64::MIN) }
     }
     pub fn pecas(&self) -> Vec<Peca> {
         self.pecas.borrow().clone()
@@ -660,6 +809,15 @@ pub trait PecaV {
     fn conteudo(self: Rc<Self>, _g: Pincel, _mx: i32, _my: i32, _a: f32) -> J<()> {
         Ok(())
     }
+    /// `updateWidgetNarration`.
+    fn fala(self: Rc<Self>, _o: Narracao) -> J<()> {
+        Ok(())
+    }
+    /// `narrationPriority`.
+    fn importa(self: Rc<Self>, por: Por) -> J<u8> {
+        let b = self.base();
+        Ok(prioridade(*b.focused.borrow(), *b.isHovered.borrow(), por))
+    }
     /// `extractRenderState`.
     fn desenha(self: Rc<Self>, g: Pincel, mx: i32, my: i32, a: f32) -> J<()> {
         pinta(&self, &g, mx, my, a)
@@ -724,9 +882,21 @@ pub struct Clique {
     pub botao: i32,
     pub modos: i32,
 }
-/// `NarrationElementOutput`.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Narracao;
+impl Clique {
+    /// `button()` da 26.3 em diante, na conta do SDL: 1 esquerdo, 2 meio, 3 direito.
+    pub fn numero(&self) -> i32 {
+        match self.botao {
+            0 => 1,
+            1 => 3,
+            2 => 2,
+            n => n + 1,
+        }
+    }
+    /// `modifiers()` da 26.3 em diante. O Horizon não diz de que lado do teclado: vale o esquerdo.
+    pub fn teclas(&self) -> i32 {
+        [(1, 1), (2, 64), (4, 256), (8, 1024)].iter().filter(|(m, _)| self.modos & m != 0).map(|x| x.1).sum()
+    }
+}
 
 /// O que `AbstractWidget` guarda.
 pub struct PecaBase {
@@ -755,6 +925,17 @@ impl PecaBase {
         let c = self.caixa();
         self.ativa() && x >= c[0] as f64 && y >= c[1] as f64 && x < c[2] as f64 && y < c[3] as f64
     }
+    /// `defaultButtonNarrationText`.
+    pub fn fala_de_botao(&self, o: &Narracao) {
+        o.poe(0, Componente::chave("gui.narrate.button", vec![self.message.borrow().clone()]).puro());
+        if *self.active.borrow() {
+            o.chave(3, if *self.focused.borrow() { "narration.button.usage.focused" } else { "narration.button.usage.hovered" }, &[]);
+        }
+    }
+    /// `isHighlighted`: com o mouse, a peça embaixo dele; com o teclado, a que tem o foco.
+    pub fn destacada(&self) -> bool {
+        *if com(|e| e.teclado) { &self.focused } else { &self.isHovered }.borrow()
+    }
     /// `isActive`.
     pub fn ativa(&self) -> bool {
         *self.visible.borrow() && *self.active.borrow()
@@ -766,7 +947,7 @@ fn pinta<T: PecaV + ?Sized>(p: &Rc<T>, g: &Pincel, mx: i32, my: i32, a: f32) -> 
     if !*b.visible.borrow() {
         return Ok(());
     }
-    let sobre = g.aparece(mx, my) && dentro(b.caixa(), mx, my);
+    let sobre = !com(|e| e.teclado) && g.aparece(mx, my) && dentro(b.caixa(), mx, my);
     *b.isHovered.borrow_mut() = sobre;
     p.clone().conteudo(g.clone(), mx, my, a)?;
     if sobre {
@@ -785,6 +966,15 @@ fn pinta<T: PecaV + ?Sized>(p: &Rc<T>, g: &Pincel, mx: i32, my: i32, a: f32) -> 
 /// Desenha a tela inteira: fundo, conteúdo e botões.
 pub fn desenha(t: &Tela, mx: i32, my: i32, a: f32) -> Vec<Traco> {
     let g = Pincel::default();
+    g.aponta(mx, my, a);
+    // depois de uma tecla, o mouse só volta a valer quando anda mais de 7 pontos
+    com(|e| {
+        let [x, y] = [mx - e.ancora[0], my - e.ancora[1]];
+        e.teclado &= x * x + y * y <= 49;
+    });
+    if com(|e| std::mem::replace(&mut e.ponteiro, [mx, my])) != [mx, my] {
+        agenda_fala(750, false, Por::Mouse);
+    }
     // numa tela do jogo, só os botões dos mods são nossos
     if t.nativa().is_none() {
         roda(t.clone().fundo(g.clone(), mx, my, a));
@@ -841,7 +1031,14 @@ pub fn tique() {
         roda(f());
     }
     if let Some(t) = Gui.tela() {
-        roda(t.tique());
+        roda(t.clone().tique());
+        // `handleDelayedNarration`
+        let (b, agora) = (t.base(), milis());
+        let (quando, por) = b.proxima.get();
+        if t.nativa().is_none() && agora > quando && agora > b.calada.get() {
+            b.proxima.set((i64::MAX, por));
+            roda(fala_da_tela(&t, true, por));
+        }
     }
     for f in com(|e| e.em_tique.clone()) {
         roda(f(EvTique));
@@ -860,9 +1057,11 @@ fn clica_em(v: &[Peca], c: Clique, duplo: bool) -> J<Option<(Peca, bool)>> {
 /// Clique do mouse. Devolve se o mod ficou com ele.
 pub fn clica(x: f64, y: f64, botao: i32, modos: i32) -> bool {
     let Some(t) = Gui.tela() else { return false };
+    agenda_fala(200, true, Por::Mouse);
     let agora = milis();
     // como em `MouseHandler`: vale o mesmo botão na mesma tela, mesmo que em outra peça
     let duplo = com(|e| {
+        e.teclado = false;
         (e.clicada, e.presa) = (None, None);
         e.ultimo.as_ref().is_some_and(|(q, b, u)| *b == botao && agora - q < 250 && std::ptr::addr_eq(u.as_ptr(), Rc::as_ptr(&t)))
     });
@@ -911,17 +1110,29 @@ pub fn solta(botao: i32) -> bool {
 }
 pub fn rola(x: f64, y: f64, dx: f64, dy: f64) -> bool {
     let Some(t) = Gui.tela() else { return false };
+    com(|e| e.teclado = false);
     let r = t.clone().rola(x, y, dx, dy).and_then(|r| {
         // a tela que não troca `mouseScrolled` passa a roda para a peça embaixo do ponteiro
         let p = t.base().pecas().into_iter().find(|p| p.base().recebe(x, y)).filter(|_| !r);
         p.map_or(Ok(r), |p| p.rola(dx, dy))
     });
+    agenda_fala(200, true, Por::Mouse);
     respondeu(r)
 }
 /// `Screen.keyPressed`: Esc fecha, a peça com o foco recebe a tecla, e Tab e setas andam pelas peças.
 pub fn tecla(nome: &str, modos: i32) -> bool {
     let Some(t) = Gui.tela() else { return false };
-    respondeu(tecla_na(&t, nome.trim_start_matches("key.keyboard."), modos))
+    let nome = nome.trim_start_matches("key.keyboard.");
+    // Tab, setas, Enter e espaço, como em `KeyboardHandler`
+    if matches!(nome, "tab" | "left" | "right" | "up" | "down" | "enter" | "keypad.enter" | "space") {
+        com(|e| {
+            if !std::mem::replace(&mut e.teclado, true) {
+                e.ancora = e.ponteiro;
+            }
+        });
+    }
+    agenda_fala(200, true, Por::Teclado);
+    respondeu(tecla_na(&t, nome, modos))
 }
 fn tecla_na(t: &Tela, nome: &str, modos: i32) -> J<bool> {
     let b = t.base();
@@ -1068,9 +1279,46 @@ fn arruma<T: RoloV + ?Sized>(r: &Rc<T>) -> J<Vec<Linha>> {
     }
     Ok(v)
 }
+/// A linha embaixo do mouse e a que tem o foco.
+fn linhas_vivas<T: RoloV + ?Sized>(r: &Rc<T>) -> J<(Option<usize>, Option<usize>)> {
+    let (v, [x, y]) = (arruma(r)?, com(|e| e.ponteiro));
+    let sobre = v.iter().position(|l| dentro(l.linha().caixa(), x, y)).filter(|_| r.rolo().recebe(x as f64, y as f64));
+    let mut foco = None;
+    for (i, l) in v.iter().enumerate() {
+        if l.clone().filhos()?.itens().iter().any(|p| *p.base().focused.borrow()) {
+            foco = Some(i);
+        }
+    }
+    Ok((sobre, foco))
+}
 impl<T: RoloV + 'static> PecaV for T {
     fn base(&self) -> &PecaBase {
         &self.rolo().peca
+    }
+    fn importa(self: Rc<Self>, por: Por) -> J<u8> {
+        let (sobre, foco) = linhas_vivas(&self)?;
+        Ok(prioridade(foco.is_some(), sobre.is_some(), por))
+    }
+    /// `ContainerObjectSelectionList.updateWidgetNarration`, e o `updateNarration` da linha.
+    fn fala(self: Rc<Self>, o: Narracao) -> J<()> {
+        let (sobre, foco) = linhas_vivas(&self)?;
+        let Some(i) = (if o.2 == Por::Teclado { foco } else { sobre.or(foco) }) else { return Ok(()) };
+        let (v, q) = (self.rolo().linhas(), o.dentro());
+        let ps = v[i].clone().faladas()?.itens();
+        let ultima = v[i].linha().ultima.borrow().clone();
+        if let Some((k, n)) = acha_falada(&ps, ultima.as_ref(), o.2)? {
+            if n == 2 {
+                *v[i].linha().ultima.borrow_mut() = Some(ps[k].clone());
+            }
+            if ps.len() > 1 {
+                q.chave(1, "narrator.position.object_list", &[k as i32 + 1, ps.len() as i32]);
+            }
+            fala_da_peca(&ps[k], q.dentro())?;
+        }
+        if v.len() > 1 {
+            o.chave(1, "narrator.position.list", &[i as i32 + 1, v.len() as i32]);
+        }
+        Ok(())
     }
     fn conteiner(&self) -> bool {
         true
@@ -1164,6 +1412,10 @@ pub trait LinhaV {
     fn filhos(self: Rc<Self>) -> J<Lista<Peca>> {
         Ok(Lista::nova(vec![]))
     }
+    /// `narratables`.
+    fn faladas(self: Rc<Self>) -> J<Lista<Peca>> {
+        Ok(Lista::nova(vec![]))
+    }
 }
 /// O que uma linha guarda.
 #[derive(Default)]
@@ -1172,6 +1424,7 @@ pub struct LinhaBase {
     pub y: RefCell<i32>,
     pub width: RefCell<i32>,
     pub height: RefCell<i32>,
+    ultima: RefCell<Option<Peca>>,
 }
 impl LinhaBase {
     fn caixa(&self) -> [i32; 4] {
@@ -1340,6 +1593,11 @@ impl PecaV for Campo {
     }
     fn ponteiro(&self) -> Option<Traco> {
         Some(Traco::Escreve)
+    }
+    fn fala(self: Rc<Self>, o: Narracao) -> J<()> {
+        let nome = self.peca.message.borrow().clone();
+        o.poe(0, Componente::chave("gui.narrate.editBox", vec![nome, Componente::letra(&self.valor())]).puro());
+        Ok(())
     }
     fn focou(&self) {
         self.desde.set(milis());

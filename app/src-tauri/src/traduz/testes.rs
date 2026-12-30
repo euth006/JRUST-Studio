@@ -32,9 +32,14 @@ fn roda_de(n: &str, java: &[(&str, &str)], pacote: &Pacote, uso: &dyn Fn(&str) -
     std::fs::write(p.join("src/main.rs"), format!("use teste::apoio::*;\nfn main() {{\n{uso}\n}}\n")).unwrap();
     let o = cargo(&p, &["run", "--quiet"]);
     let s = String::from_utf8_lossy(&o.stdout).to_string();
-    assert!(o.status.success(), "{}\n{s}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{}\n{s}\n{:#?}", String::from_utf8_lossy(&o.stderr), motivos(&t.classes));
     std::fs::remove_dir_all(p).unwrap();
     (s, t.classes)
+}
+/// O que ficou de fora e por quê.
+fn motivos(c: &[Value]) -> Vec<String> {
+    let um = |x: &Value| x["motivo"].as_str().map(|m| format!("{}: {m}", x["nome"]));
+    c.iter().flat_map(|c| um(c).into_iter().chain(c["metodos"].as_array().into_iter().flatten().filter_map(|m| um(m).map(|m| format!("{} {m}", c["nome"]))))).collect()
 }
 fn estado<'a>(c: &'a [Value], n: &str) -> &'a str {
     c.iter().find(|x| x["nome"] == n).unwrap()["estado"].as_str().unwrap()
@@ -106,6 +111,9 @@ public class B {
    static String[] vetor(java.util.List<String> l) { return l.toArray(new String[0]); }
    B.@Nullable E nota(@Nullable String @Nullable [] x) { return null; }
    public static final class E extends java.io.IOException { E(String s) { super("ops " + s); } }
+   static final class R implements AutoCloseable { int n; public void close() { n = 1; } }
+   static int recurso(R r) { try (r) { return r.n; } }
+   static int recurso2() { try (R r = new R()) { return r.n; } }
    static void erra() throws E { throw new E("x"); }
 }"#;
     let tela = "package m; import net.minecraft.world.entity.Mob; public class T extends Mob { T() { super(null); } }";
@@ -118,6 +126,8 @@ public class B {
     let m = |n: &str| b["metodos"].as_array().unwrap().iter().find(|x| x["nome"] == n).unwrap().clone();
     assert!(m("tela")["motivo"].as_str().unwrap().contains("Minecraft"), "{b:#}");
     assert!(m("vetor")["motivo"].is_string() && m("nota")["ok"] == true, "{b:#}");
+    // o close() do mod não pode sumir calado
+    assert!(m("recurso")["motivo"].as_str().unwrap().contains("fechado") && m("recurso2")["motivo"].as_str().unwrap().contains("close()"), "{b:#}");
     // compila, mas chama um que não foi convertido
     assert_eq!((m("usa")["ok"].as_bool(), m("usa")["depende"].as_str()), (Some(true), Some("B.tela")));
     assert!(c.iter().find(|x| x["nome"] == "m.T").unwrap()["motivo"].as_str().unwrap().contains("do Minecraft"));
@@ -909,6 +919,33 @@ fn lista_que_rola_e_campo_de_texto() {
     // busca.txt veio do mesmo código em Java, com uma imitação das telas do Minecraft também em Java
     assert_eq!(s, include_str!("casos/busca.txt").replace('\r', ""));
     assert_eq!([estado(&c, "m.Rolo"), estado(&c, "m.Busca")], ["toda"; 2], "{c:#?}");
+}
+#[test]
+fn mae_abstrata_ou_generica_entre_o_mod_e_o_minecraft() {
+    // a mesma tela de `lista_que_rola_e_campo_de_texto`, com as classes do meio e os métodos de desenho
+    // de um parâmetro só, como na 26.4.1: o resultado tem de ser o mesmo
+    let (s, c) = roda(
+        "maes",
+        &[("m.Rolo", include_str!("casos/RoloFilho.java")), ("m.Busca", include_str!("casos/BuscaFilha.java")), ("m.ListaMae", include_str!("casos/ListaMae.java")), ("m.TelaMae", include_str!("casos/TelaMae.java"))],
+        include_str!("casos/busca.rs"),
+    );
+    assert_eq!(s, include_str!("casos/busca.txt").replace('\r', ""));
+    assert_eq!(["m.Rolo", "m.Busca", "m.ListaMae", "m.TelaMae"].map(|n| estado(&c, n)), ["toda"; 4], "{c:#?}");
+}
+#[test]
+fn destaque_e_texturas_da_26_4_1() {
+    let (s, c) = roda("quadro", &[("m.Quadro", include_str!("casos/Quadro.java")), ("m.TelaMae", include_str!("casos/TelaMae.java")), ("m.BotaoMae", include_str!("casos/BotaoMae.java"))], include_str!("casos/quadro.rs"));
+    // conferido lendo AbstractWidget.isHighlighted, MouseHandler e KeyboardHandler da 26.4.1
+    assert_eq!(s, include_str!("casos/quadro.txt").replace('\r', ""));
+    assert_eq!(["m.Quadro", "m.TelaMae", "m.BotaoMae"].map(|n| estado(&c, n)), ["toda"; 3], "{c:#?}");
+}
+#[test]
+fn narrador_le_a_tela_como_no_minecraft() {
+    let (s, c) = roda("fala", &[("m.Fala", include_str!("casos/Fala.java"))], include_str!("casos/fala.rs"));
+    // feito à mão, lendo Screen, ScreenNarrationCollector, AbstractWidget e ContainerObjectSelectionList da 26.4.1
+    assert_eq!(s, include_str!("casos/fala.txt").replace('\r', ""), "{:#?}", motivos(&c));
+    assert_eq!(["m.Fala", "m.Fala$Botao", "m.Fala$Linha"].map(|n| estado(&c, n)), ["toda"; 3], "{c:#?}");
+    assert!(!format!("{c:?}").contains("ainda não chama"), "{c:#?}");
 }
 #[test]
 fn campos_cliques_e_trabalhos_como_no_minecraft() {

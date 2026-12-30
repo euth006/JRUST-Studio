@@ -10,10 +10,8 @@ impl Motor for Faz {
     fn agora(&self) -> i64 { AGORA.get() }
 }
 fn ve(x: i32, y: i32) {
-    let g = Pincel::default();
-    Gui.tela().unwrap().desenha(g.clone(), x, y, 0.0).unwrap();
     let m = |v: f32| (v * 1000.0) as i64;
-    for t in g.tracos() {
+    for t in jogo::desenha(&Gui.tela().unwrap(), x, y, 0.0) {
         match t {
             Traco::Caixa([a, b, c, d], k) => println!("C {a} {b} {c} {d} {k}"),
             Traco::Texto(t, [x, y], k, s) => println!("T {t}|{x} {y} {k} {s}"),
@@ -22,6 +20,7 @@ fn ve(x: i32, y: i32) {
             Traco::Solta => println!("S"),
             Traco::Mao => println!("M"),
             Traco::Escreve => println!("E"),
+            Traco::Panorama | Traco::Borra => {}
             t => println!("{t:?}"),
         }
     }
