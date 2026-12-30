@@ -2922,6 +2922,7 @@ impl<'a> Gera<'a> {
             (Str, "isEmpty", []) => v(format!("{c}.is_empty()"), Bool),
             (Str, "isBlank", []) => v(format!("em_branco({s})"), Bool),
             (Str, "strip", []) => v(format!("apara({s})"), Str),
+            (Str, "trim", []) => v(format!("apara_simples({s})"), Str),
             (Str, "toLowerCase" | "toUpperCase", [E::Campo(_, l)]) if l == "ROOT" => v(format!("{c}.{}()", if n == "toLowerCase" { "to_lowercase" } else { "to_uppercase" }), Str),
             (Str, "contains" | "startsWith" | "endsWith", [a]) => {
                 let a = self.txt(a)?;

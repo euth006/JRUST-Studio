@@ -578,6 +578,15 @@ fn nomes_que_o_projeto_rust_ja_usa() {
     assert_eq!(s, "654123 789\n");
 }
 
+#[test]
+fn trim_so_tira_ate_o_espaco_comum() {
+    // no Java, `trim` deixa o espaço de largura fixa e o U+2003, e tira os caracteres de controle
+    let java = r#"package m; public class A { public static String nome(String a) { return a.trim() + "!"; } }"#;
+    let (s, c) = roda("trim", &[("m.A", java)], r#"println!("{:?}", teste::a::A::nome(" \t\u{0}oi eu\n ".to_string())); println!("{:?}", teste::a::A::nome("\u{2003}x\u{a0}".to_string()));"#);
+    assert_eq!(estado(&c, "m.A"), "toda", "{c:#?}");
+    assert_eq!(s, "\"oi eu!\"\n\"\\u{2003}x\\u{a0}!\"\n");
+}
+
 const REGRAS: &str = r#"package m;
 
 import java.io.IOException;
