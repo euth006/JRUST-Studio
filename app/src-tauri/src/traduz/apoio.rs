@@ -84,6 +84,11 @@ impl Ex {
 pub fn nulo() -> Ex {
     Ex::nova("java.lang.NullPointerException", None)
 }
+/// Trecho do mod que o tradutor não soube levar. Nenhum `catch` do Java segura.
+pub const NAO_CONVERTIDO: &str = "jrust.NaoConvertido";
+pub fn nao_convertido(motivo: &str) -> Ex {
+    Ex::nova(NAO_CONVERTIDO, Some(motivo.into()))
+}
 fn indice(i: i32, n: usize) -> Ex {
     Ex::nova("java.lang.ArrayIndexOutOfBoundsException", Some(format!("Index {i} out of bounds for length {n}")))
 }
@@ -182,6 +187,18 @@ pub fn divide_i64(a: i64, b: i64) -> J<i64> {
 }
 pub fn resto_i64(a: i64, b: i64) -> J<i64> {
     if b == 0 { Err(Ex::nova("java.lang.ArithmeticException", Some("/ by zero".into()))) } else { Ok(a.wrapping_rem(b)) }
+}
+/// `Math.clamp` de números inteiros.
+pub fn limita(v: i64, a: i32, b: i32) -> J<i32> {
+    if a > b {
+        return Err(Ex::nova("java.lang.IllegalArgumentException", Some(format!("{a} > {b}"))));
+    }
+    Ok(v.clamp(a as i64, b as i64) as i32)
+}
+/// `Math.round`: o meio sempre sobe.
+pub fn arredonda(x: f64) -> i64 {
+    let f = x.floor();
+    (if x - f >= 0.5 { f + 1.0 } else { f }) as i64
 }
 pub fn le_numero<T: std::str::FromStr>(s: &str) -> J<T> {
     // o Java aceita "+5", e o Rust também; os dois recusam espaços
@@ -655,6 +672,24 @@ impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
     }
 }
 
+/// Números que `sum` soma, dando a volta como no Java.
+pub trait Somavel: Sized {
+    const ZERO: Self;
+    fn mais(self, o: Self) -> Self;
+}
+impl Somavel for i32 {
+    const ZERO: i32 = 0;
+    fn mais(self, o: i32) -> i32 {
+        self.wrapping_add(o)
+    }
+}
+impl Somavel for i64 {
+    const ZERO: i64 = 0;
+    fn mais(self, o: i64) -> i64 {
+        self.wrapping_add(o)
+    }
+}
+
 /// `Stream`: cada item passa por todos os passos antes do próximo, como no Java.
 pub struct Fluxo<'a, T>(Box<dyn Iterator<Item = J<T>> + 'a>);
 impl<'a, T: Clone + 'a> Fluxo<'a, T> {
@@ -693,6 +728,12 @@ impl<'a, T: Clone + 'a> Fluxo<'a, T> {
     }
     pub fn primeiro(mut self) -> J<Option<T>> {
         self.0.next().transpose()
+    }
+    pub fn soma(self) -> J<T>
+    where
+        T: Somavel,
+    {
+        Ok(self.itens()?.into_iter().fold(T::ZERO, T::mais))
     }
     pub fn conta(self) -> J<i64> {
         self.itens().map(|v| v.len() as i64)

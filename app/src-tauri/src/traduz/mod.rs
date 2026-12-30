@@ -11,6 +11,38 @@ use std::path::Path;
 pub type R<T> = Result<T, String>;
 
 const APOIO: &str = include_str!("apoio.rs");
+const JOGO: &str = include_str!("jogo.rs");
+const HORIZON: &str = include_str!("horizon.rs");
+/// O começo do mod no Horizon: cada método é um momento do jogo.
+const GANCHOS: &str = r#"
+#[derive(Default)]
+struct DoJrust;
+
+#[mod_api::horizon_mod]
+impl mod_api::Hooks for DoJrust {
+    fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        horizon::registra(r);
+    }
+    fn client_tick_pre(&self, host: &mut dyn mod_api::ClientHost, _: &mut mod_api::ClientTickPreEvent) {
+        horizon::tique(host);
+    }
+    fn screen_init_post(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenInitPostEvent<'_>) {
+        horizon::tela_abriu(host, e.screen);
+    }
+    fn screen_render_post(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenRenderPostEvent<'_>) {
+        horizon::desenha(host, e.draw, e.screen);
+    }
+    fn screen_mouse_button_pressed_pre(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>) -> mod_api::Flow {
+        horizon::clica(host, e.screen, e.button, e.modifiers)
+    }
+    fn screen_mouse_scrolled_pre(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenMouseScrolledPreEvent<'_>) -> mod_api::Flow {
+        horizon::rola(host, e.screen, e.scroll)
+    }
+    fn screen_key_pressed_pre(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::ScreenKeyPressedPreEvent<'_>) -> mod_api::Flow {
+        horizon::tecla(host, e.screen, e.key, e.modifiers)
+    }
+}
+"#;
 /// Quantas vezes o Rust pode recusar métodos antes de o tradutor desistir.
 const RODADAS: usize = 12;
 
@@ -18,13 +50,32 @@ pub struct Traduzido {
     /// Caminho dentro do projeto e conteúdo.
     pub arquivos: BTreeMap<String, String>,
     pub classes: Vec<Value>,
+    /// Como começar o mod, quando a classe `@Mod` dele foi convertida.
+    entrada: Option<String>,
+}
+impl Traduzido {
+    /// Falso quando o código convertido não tem por onde o jogo começar.
+    pub fn tem_entrada(&self) -> bool {
+        self.entrada.is_some()
+    }
+    /// Os arquivos do código dentro de um `.hmod`: o mesmo projeto, ligado ao jogo.
+    pub fn para_horizon(&self, id: &str, nome: &str) -> Option<BTreeMap<String, String>> {
+        let e = self.entrada.as_ref()?;
+        let mut a = self.arquivos.clone();
+        let lib = a.get_mut("src/lib.rs")?;
+        *lib += &format!("mod horizon;\n\nconst ID: &str = {id:?};\nconst NOME: &str = {nome:?};\n\nfn comeca(eventos: jogo::Eventos) -> apoio::J<()> {{\n    {e}\n}}\n{GANCHOS}");
+        a.insert("src/horizon.rs".into(), HORIZON.into());
+        a.insert("Cargo.toml".into(), format!("[package]\nname = \"mod-{id}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\n# o Horizon põe a pasta .horizon/sdk aqui quando compila o mod\nhorizon-mod-api = {{ path = \".horizon/sdk/api/crates/horizon-mod-api\" }}\n"));
+        Some(a)
+    }
 }
 
 /// Confere o projeto gerado. Devolve os erros do Rust: arquivo, linha a partir de 1 e mensagem.
 pub type Confere<'a> = dyn FnMut(&BTreeMap<String, String>) -> R<Vec<(String, usize, String)>> + 'a;
 
-/// `fontes` é o nome de cada classe de fora e o Java dela, ou por que ele não saiu.
-pub fn traduz(id: &str, fontes: &[(String, R<String>)], confere: &mut Confere) -> R<Traduzido> {
+/// `fontes` é o nome de cada classe de fora e o Java dela, ou por que ele não saiu. `atual` diz se o
+/// mod é para o Minecraft 26.3 ou mais novo, que mudou o número das teclas.
+pub fn traduz(id: &str, fontes: &[(String, R<String>)], atual: bool, confere: &mut Confere) -> R<Traduzido> {
     let (mut arqs, mut ruins) = (vec![], vec![]);
     for (n, f) in fontes {
         match f.as_ref().map_err(|e| e.clone()).and_then(|t| java::le(t)) {
@@ -33,12 +84,14 @@ pub fn traduz(id: &str, fontes: &[(String, R<String>)], confere: &mut Confere) -
         }
     }
     let mut p = rust::Projeto::novo(arqs);
+    p.atual = atual;
     for _ in 0..RODADAS {
         let prontas = p.traduz();
         let (arquivos, onde) = monta(id, &p, &prontas);
         let erros = confere(&arquivos)?;
         if erros.is_empty() {
-            return Ok(Traduzido { arquivos, classes: relatorio(&p, &prontas, ruins) });
+            let entrada = p.entrada(&prontas).filter(|_| p.jogo.get());
+            return Ok(Traduzido { arquivos, classes: relatorio(&p, &prontas, ruins), entrada });
         }
         let mut novo = false;
         for (a, l, m) in erros {
@@ -75,7 +128,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
             let mut us: Vec<String> = prontas.iter().enumerate().filter(|(j, _)| p.cs[*j].modulo == c.modulo).filter_map(|(_, x)| x.as_ref()).flat_map(|x| x.usa.iter()).filter(|j| p.cs[**j].modulo != c.modulo && !p.sem.contains_key(j)).map(|j| format!("use crate::{}::{};\n", p.cs[*j].modulo, p.cs[*j].rust)).collect();
             us.sort();
             us.dedup();
-            arqs.insert(a.clone(), format!("use crate::apoio::*;\n{}use std::cell::RefCell;\nuse std::rc::Rc;\n", us.concat()));
+            arqs.insert(a.clone(), format!("use crate::apoio::*;\n{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, us.concat()));
             let mut m = c.modulo.as_str();
             loop {
                 let (pai, f) = m.rsplit_once("::").unwrap_or(("", m));
@@ -101,7 +154,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
     for (pai, v) in &mods {
         let l: String = v.iter().map(|m| format!("pub mod {m};\n")).collect();
         if pai.is_empty() {
-            arqs.insert("src/lib.rs".into(), format!("//! Convertido de Java pelo JRUST Studio. O que ficou para revisar está marcado com `NÃO CONVERTIDO`.\n#![allow(dead_code, unused, unreachable_code, clippy::all)]\n\n#[macro_use]\npub mod apoio;\n{l}"));
+            arqs.insert("src/lib.rs".into(), format!("//! Convertido de Java pelo JRUST Studio. O que ficou para revisar está marcado com `NÃO CONVERTIDO`.\n#![allow(dead_code, unused, unreachable_code, clippy::all)]\n\n#[macro_use]\npub mod apoio;\n{}{l}", if p.jogo.get() { "pub mod jogo;\n" } else { "" }));
         } else {
             let a = arquivo(pai);
             let t = arqs.remove(&a).unwrap_or_default();
@@ -113,7 +166,10 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
     }
     arqs.entry("src/lib.rs".into()).or_insert_with(|| "#[macro_use]\npub mod apoio;\n".into());
     arqs.insert("src/apoio.rs".into(), APOIO.into());
-    arqs.insert("Cargo.toml".into(), format!("[package]\nname = \"{id}\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.89\"\npublish = false\n\n[workspace]\n"));
+    if p.jogo.get() {
+        arqs.insert("src/jogo.rs".into(), JOGO.into());
+    }
+    arqs.insert("Cargo.toml".into(), format!("[package]\nname = \"{id}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.89\"\npublish = false\n\n[workspace]\n"));
     (arqs, onde)
 }
 
@@ -130,7 +186,8 @@ fn relatorio(p: &rust::Projeto, prontas: &[Option<rust::Pronta>], ruins: Vec<(St
             };
             let ms: Vec<Value> = x.metodos.iter().map(|m| json!({ "nome": m.nome, "ok": m.motivo.is_none(), "motivo": m.motivo, "depende": dep.get(&m.chave) })).collect();
             let bons = ms.iter().filter(|m| m["ok"] == true && m["depende"].is_null()).count();
-            let estado = if bons == ms.len() && x.avisos.is_empty() { "toda" } else if bons == 0 && !ms.is_empty() { "nada" } else { "parte" };
+            let algum = bons > 0 || x.metodos.iter().any(|m| m.motivo.as_ref().is_some_and(|m| m.starts_with("em parte")));
+            let estado = if bons == ms.len() && x.avisos.is_empty() { "toda" } else if !algum && !ms.is_empty() { "nada" } else { "parte" };
             json!({ "nome": nome, "estado": estado, "arquivo": arquivo(&p.cs[i].modulo), "motivo": null, "metodos": ms, "avisos": x.avisos })
         })
         .chain(ruins.into_iter().map(|(n, e)| json!({ "nome": n, "estado": "nada", "arquivo": null, "motivo": format!("não consegui ler o Java: {e}"), "metodos": [], "avisos": [] })))

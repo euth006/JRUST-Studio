@@ -114,12 +114,22 @@ pub struct Classe {
     pub mae: Option<TipoJ>,
     pub interfaces: Vec<TipoJ>,
     pub partes: Vec<(TipoJ, String)>,
-    /// Constantes do enum: nome e se ela tem argumentos ou corpo.
-    pub constantes: Vec<(String, bool)>,
+    pub constantes: Vec<Constante>,
     pub campos: Vec<Campo>,
     pub metodos: Vec<Metodo>,
     pub internas: Vec<Classe>,
     pub bloco_estatico: bool,
+    pub abstrata: bool,
+    /// Tem a anotação `@Mod`: é por ela que o jogo começa o mod.
+    pub entrada: bool,
+}
+
+/// Constante de um enum.
+#[derive(Clone, Debug)]
+pub struct Constante {
+    pub nome: String,
+    pub args: Vec<E>,
+    pub corpo: bool,
 }
 
 #[derive(Debug)]
@@ -301,13 +311,15 @@ impl P {
         Ok(n)
     }
 
-    /// Pula anotações e devolve os modificadores.
+    /// Pula anotações e devolve os modificadores. Das anotações, só `@Mod` interessa.
     fn mods(&mut self) -> R<Vec<String>> {
         let mut v = vec![];
         loop {
             if self.eh_op(0, "@") && !self.eh_id(1, "interface") {
                 self.i += 1;
-                self.pontos()?;
+                if self.pontos()? == "Mod" {
+                    v.push("@Mod".into());
+                }
                 if self.eh_op(0, "(") {
                     self.pula("(", ")")?;
                 }
@@ -402,7 +414,7 @@ impl P {
         }
     }
 
-    fn classe(&mut self, _m: &[String]) -> R<Option<Classe>> {
+    fn classe(&mut self, m: &[String]) -> R<Option<Classe>> {
         let especie = if self.eh_id(0, "class") {
             Especie::Classe
         } else if self.eh_id(0, "interface") {
@@ -422,7 +434,7 @@ impl P {
         if generica {
             self.pula("<", ">")?;
         }
-        let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false };
+        let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), entrada: m.iter().any(|x| x == "@Mod") };
         if especie == Especie::Record {
             c.partes = self.params()?;
         }
@@ -440,14 +452,12 @@ impl P {
             while matches!(self.ve(), T::Id(_)) || self.eh_op(0, "@") {
                 self.mods()?;
                 let n = self.nome()?;
-                let extra = self.eh_op(0, "(") || self.eh_op(0, "{");
-                if self.eh_op(0, "(") {
-                    self.pula("(", ")")?;
-                }
-                if self.eh_op(0, "{") {
+                let args = if self.eh_op(0, "(") { self.args()? } else { vec![] };
+                let corpo = self.eh_op(0, "{");
+                if corpo {
                     self.pula("{", "}")?;
                 }
-                c.constantes.push((n, extra));
+                c.constantes.push(Constante { nome: n, args, corpo });
                 if !self.op(",") {
                     break;
                 }
