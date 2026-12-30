@@ -1,6 +1,24 @@
 # JRUST Studio: visão do produto e roteiro
 
-Situação: **desenho em revisão, nada foi construído ainda.** Veja junto com `../diagrama.svg` e `../previa.html`. As versões anteriores estão em `roteiro-v1.md` e `../previa-v1.html` até `../previa-v3.html`.
+Situação da **versão 0.5.0, com instalador para Windows:** ela abre, edita, compila e testa mods, converte parte do código Java para Rust e salva em repositórios do GitHub. As IAs e a publicação de mods ainda são exemplos na tela. Baixe em [Releases](https://github.com/euth006/JRUST-Studio/releases/latest).
+
+Este documento junta o que já funciona e o que está planejado. O resumo está logo abaixo, o andamento por etapa na seção 12 e a lista detalhada em "Pedido de 29/12/2026: situação". Veja também `../diagrama.svg` e `../previa.html`, que é a interface usada pelo programa.
+
+## Onde o projeto está
+
+| Já funciona | Ainda é exemplo ou falta |
+|---|---|
+| Abrir `.jar`, `.hmod`, pastas de código-fonte e scripts soltos, sem mudar o original | Mods de Forge e Quilt e o `cargo horizon-mod` na compilação, ainda sem teste |
+| Ler classes como Java, estrutura ou bytecode | Editar o Java reconstruído e recompilar |
+| Editar código e texturas e gerar um pacote novo | As IAs, os agentes, o histórico e a memória |
+| Ver modelos 3D e animações | Importar e publicar pelo GitHub, Modrinth ou CurseForge |
+| Mapa do que depende do quê | Tela Armazenamento, com valores de exemplo |
+| Testar mod Java nas versões do Minecraft já instaladas, com registro ao vivo | Abrir o mod Rust direto no jogo. Hoje o JRUST gera o `.hmod` e abre o Horizon Launcher |
+| Compilar código-fonte com o Gradle ou o Cargo do projeto | Scripts do Gradle em Novo projeto |
+| Converter para Rust a parte do código Java que não depende do jogo, e gerar `.hmod` com o conteúdo | Telas, código que usa Minecraft ou NeoForge e a ligação do Rust ao Horizon |
+| Plugins locais em várias linguagens | Isolamento e permissões dos plugins |
+| Login do GitHub e salvar em um repositório, com confirmação | Assinatura digital do instalador |
+| Atualizações pelo próprio programa | |
 
 ## 1. Conceito
 
@@ -60,7 +78,7 @@ A interface se adapta: a tela Converter só aparece nos modos Rust e Híbrido, e
 | Rust e Cargo | Mods do Horizon | 1.101.0 |
 | VS Code | Editar fora do studio | Instalado |
 | Horizon Launcher | Testar mods em Rust | Instalado |
-| `cargo horizon-mod` | Montar o `.hmod` | Falta |
+| `cargo horizon-mod` | Montar o `.hmod` de um projeto em Rust | Falta |
 | Blockbench | Modelos e animações | Não encontrei |
 
 O studio mostra essa lista na tela Ferramentas e avisa o que falta. Instalar qualquer coisa pede sua confirmação.
@@ -182,7 +200,7 @@ Regras:
 - Toda correção tem Desfazer. Se o arquivo mudou enquanto a IA lia, nada é alterado.
 - Antes de ir para a IA, o JRUST esconde nome de usuário, pastas e chaves de acesso. O texto do registro é tratado como dado: um mod não pode dar ordens à IA por ali.
 
-Na versão de agora as falhas são simuladas, porque o jogo ainda não abre pelo JRUST.
+Desde a versão 0.4.3, o jogo Java já abre pelo JRUST e o registro ao vivo é real. A leitura e a correção pela IA dependem da conexão com as IAs, que ainda não existe.
 
 #### Versão, loader e quem abre
 
@@ -220,7 +238,7 @@ O tema atual continua como padrão. Em Ajustes, Fundo, dá para escolher:
 
 Com um fundo ativo, os painéis viram vidro. Dois controles ajustam o resultado: **Vidro dos painéis** e **Suavizar o fundo**. O studio mede a claridade da imagem e limita o mínimo do vidro para o texto continuar legível. Funciona com os temas Escuro, Claro e Areia.
 
-**Autoria:** as três cenas vêm de artes de outras pessoas, usadas como referência. Quem for o autor pode pedir o crédito ou a remoção.
+**Autoria:** as três cenas vêm de artes de outras pessoas, usadas como referência. Quem for o autor pode pedir o crédito ou a remoção. A licença MIT do JRUST não cobre essas cenas. Falta trocá-las ou obter permissão.
 
 No app, o vídeo pausa enquanto o jogo estiver aberto, e um formato incompatível poderá ser convertido.
 
@@ -345,7 +363,7 @@ Conferir os termos do DeepSeek antes de ligar essa fonte.
 
 ## 9.4 Plugins
 
-O JRUST terá código aberto, e modders poderão mudar qualquer parte: leitura de arquivos, conversão, compilação, IA e memória, Mapa, Launcher, telas e aparência.
+O JRUST tem código aberto, com a [licença MIT](../LICENSE), e modders poderão mudar qualquer parte: leitura de arquivos, conversão, compilação, IA e memória, Mapa, Launcher, telas e aparência.
 
 | Escolha | Por quê |
 |---|---|
@@ -368,14 +386,16 @@ Fica como nas duas referências do Pinterest: cena grande à esquerda, com brilh
 - **Começar sem login:** criar, editar e testar funcionam. Publicar e ver os seus repositórios pedem a conta na hora, e a ação continua depois que você entra.
 - **Acesso:** o padrão é só os projetos que você escolher.
 
-**Login real, desde a versão 0.3.0:** o programa usa o login por código de um GitHub App. Falta só registrar o JRUST uma vez, em Ajustes > Conta > Registrar, e colar o Client ID e o Public link. Os dois são públicos.
+**Login real, pronto na versão 0.4.3:** o programa usa o login por código de um GitHub App. O registro do JRUST já vem dentro do programa, em `app/src-tauri/github.json`. Quem usa não precisa registrar nada.
 
 - O acesso fica no Gerenciador de Credenciais do Windows. A interface nunca recebe o acesso, só o nome da conta e a lista de projetos.
-- A permissão pedida agora é só de leitura das informações dos projetos (Metadata). Salvar e publicar vão pedir mais, quando existirem.
+- O login começou só com leitura das informações dos projetos (Metadata). Salvar pede também ler e gravar arquivos (Contents), só nos projetos escolhidos. Quem já tinha entrado aprova essa permissão uma vez no GitHub; até lá, o programa continua só lendo e avisa o que falta.
 - Sair apaga o acesso deste PC. Para cancelar também do lado do GitHub, use a página de aplicativos autorizados.
-- O registro já nasce público, para outras pessoas também poderem entrar. Antes de lançar, o Client ID vai dentro do programa, em `app/src-tauri/github.json`.
+- O Client ID que vai no programa é público e não é um segredo.
 
-**Ainda são exemplos:** salvar, publicar, importar e modificar repositórios.
+**Salvar real:** o JRUST compara o projeto com o repositório, mostra o que vai mudar e só envia depois da confirmação. Tudo vai em um commit só, ou dois se o repositório estiver vazio. Ficam no PC: as senhas e chaves que ele reconhece, saídas de compilação, o que estiver no `.gitignore` e as classes compiladas de um `.jar`. Ele só apaga do GitHub o que ele mesmo salvou e você apagou do projeto.
+
+**Ainda são exemplos:** salvar sozinho, publicar, importar e modificar repositórios.
 
 ### Segurança do login
 
@@ -392,8 +412,8 @@ Fica como nas duas referências do Pinterest: cena grande à esquerda, com brilh
 | Aviso contra golpe do código: confirmar só o que você pediu | Feito |
 | Sair apaga o acesso, com atalho para ver os acessos no GitHub | Feito |
 | Assinar o instalador | Falta, precisa de um certificado |
-| Confirmar antes de publicar ou apagar no GitHub | Falta, junto com o salvar real |
-| Permissão de escrita só quando for usada | Falta, junto com o salvar real |
+| Confirmar antes de salvar ou apagar no GitHub | Feito. Publicar versão continua exemplo |
+| Permissão de escrita só quando for usada | Feito. Só vale depois que você aprova no GitHub, e o programa confere antes de cada salvamento |
 | Plugins sem alcance à conta | Falta, junto com os plugins reais |
 
 A mesma lista aparece em Ajustes > Conta > Segurança da conta.
@@ -404,7 +424,7 @@ Seguem o Harkness: procura ao abrir e a cada 30 minutos, mostra as novidades, te
 
 - **Canais:** Estável e Beta. Quem participa do Beta também recebe as versões estáveis e pode voltar quando quiser.
 - **Conferência:** o instalador só abre se o tamanho e a soma SHA-256 baterem com os do GitHub. A soma é conferida de novo na hora de instalar.
-- **Falta para ligar:** um repositório público com as versões, escrito em `app/src-tauri/atualizacao.json`. Cada versão usa a etiqueta `v0.4.0` ou, no Beta, `v0.5.0-beta.1` marcada como prévia, com o instalador anexado.
+- **Ligado desde a versão 0.4.2:** as versões vêm deste repositório, escrito em `app/src-tauri/atualizacao.json`. Cada versão usa a etiqueta `v0.4.0` ou, no Beta, `v0.5.0-beta.1` marcada como prévia, com o instalador anexado.
 
 ### Aba GitHub
 
@@ -440,18 +460,31 @@ A IA consulta essa memória antes de criar ou mover arquivos e não mexe no que 
 - Azul é Java e laranja é Rust, no app inteiro.
 - Textos em português e inglês.
 
-## 11. Como seria feito (escolhas minhas, pode mudar)
+## 11. Como é feito
+
+**Em uso na versão 0.5.0:**
+
+| Parte | O que é usado |
+|---|---|
+| Programa | Tauri 2, com motor em Rust |
+| Interface | Um arquivo só, `previa.html`, em HTML, CSS e JavaScript. `app/monta-interface.mjs` o copia para o programa |
+| Mostrar o Java | Vineflower 1.12.0. Precisa do Java 17 ou mais novo |
+| Estrutura e bytecode | `javap`, do JDK instalado |
+| Compilar | O Gradle ou o Cargo do projeto |
+| Converter Java para Rust | Regras fixas do próprio JRUST sobre o Java do Vineflower, sem IA. O `cargo check` confere. Precisa do Java 17 e do Rust 1.89 ou mais novos |
+| Testar mod Java | O próprio JRUST monta o comando e abre as versões instaladas em `.minecraft` |
+| Conta | Login por código do GitHub, com o acesso no Gerenciador de Credenciais do Windows |
+
+**Escolhas para o que ainda falta (podem mudar):**
 
 | Parte | Escolha | Por quê |
 |---|---|---|
-| Programa | Tauri 2, com motor em Rust | Leve, e a tela sai igual à prévia |
 | Interface | Svelte e TypeScript | Simples e rápida |
 | 3D | Three.js | Lê bem modelos de blocos e animações |
 | Ler classes Java | `noak` | Lê o arquivo sem perder informação |
 | Launcher | ModDevGradle para NeoForge; Launch API do Horizon | Caminhos oficiais dos dois lados |
 | Editor de código | Monaco, com Eclipse JDT e rust-analyzer | Mesma base do VS Code, licença MIT |
 | Ferramentas para a IA | Conector MCP próprio | Um só para as três IAs |
-| Mostrar o Java | Vineflower | Precisa de Java instalado |
 | Gerar mods em Rust | `cargo horizon-mod`, ferramenta do Horizon | Cria, confere e empacota o `.hmod` |
 | Rust isolado ou nativo | WebAssembly primeiro | Mais seguro para quem instala |
 | Modo Híbrido | JNI (`jni`) | Só quando chegarmos nele |
@@ -465,30 +498,32 @@ O JRUST é um **programa instalado**, não um `.exe` solto. O projeto fica em `a
 - Instala só para o seu usuário, sem pedir administrador, com atalho e desinstalador.
 - Usa o WebView2, que já vem no Windows 11.
 - Abrir de novo traz a janela que já está aberta.
-- **Versão 0.3.0:** interface da prévia mais o login real do GitHub, a leitura dos seus repositórios e a base das atualizações. Abrir mods, compilar, usar as IAs e iniciar o jogo ainda são exemplos.
-- **Conferido neste PC em 29/12/2026:** instalar, criar atalhos, abrir, não duplicar a janela e desinstalar sem deixar atalho.
-- **Onde está:** `instalador/JRUST Studio 0.3.0 instalador.exe`.
-- **Sem assinatura digital:** o Windows pode mostrar um aviso ao instalar. Para publicar, é preciso um certificado.
+- **Versão atual:** 0.5.0.
+- **Conferido em 29/12/2026, na versão 0.3.0:** instalar, criar atalhos, abrir, não duplicar a janela e desinstalar sem deixar atalho.
+- **Onde está:** em [Releases](https://github.com/euth006/JRUST-Studio/releases/latest), como `JRUST.Studio_0.5.0_x64-setup.exe`.
+- **Sem assinatura digital:** o Windows pode mostrar um aviso ao instalar. Para tirar o aviso, é preciso um certificado.
 
-Para montar de novo: `npm run instalador`, dentro de `app/`.
+Para montar de novo: `npm run instalador`, dentro de `app/`. O GitHub também monta e testa o instalador, em `.github/workflows/instalador.yml`.
 
 ## 12. Etapas
 
-Cada etapa termina com algo que você usa.
+Cada etapa termina com algo que você usa. O trabalho não seguiu a ordem à risca: partes das etapas 5 a 10 ficaram prontas antes das etapas 2 e 3.
 
-1. **Provas:** montar um mod mínimo em Java e um do Horizon neste PC, só por comando.
-2. **Bancada e Programar:** pasta própria, projeto novo, editor, Notepad, compilar, memória de montagem, ícone do mod e launcher com NeoForge e Horizon, já com o aviso de incompatibilidade.
-3. **IA com ferramentas:** as três IAs, agentes, permissões, histórico, desfazer e a memória do JRUST.
-4. **GitHub:** entrar, salvar sozinho, importar, repositórios e publicar com um clique.
-5. **Abrir mods:** ler `.jar`, recursos, licença e nomes embaralhados.
-6. **Texturas e modelos:** pintar, 3D e animações.
-7. **Blocos:** criar regras sem programar.
-8. **Mapa e armazenamento:** impacto, edição do diagrama, limpeza e lixeira.
-9. **Converter:** pelo código ou pelo comportamento, com revisão.
-10. **Plugins:** kit em Python e Rust, permissões e modo seguro.
-11. **Depois:** treino do modelo local, Forge e Fabric completos, os outros launchers, Híbrido, voz, login próprio da Microsoft e outros carregadores.
+| Etapa | Situação | Já funciona | Falta |
+|---|---|---|---|
+| 1. **Provas:** montar um mod mínimo em Java e um do Horizon, só por comando | Sem registro | | Registrar aqui se os dois mods foram montados |
+| 2. **Bancada e Programar:** projetos, editor, Notepad, compilar e launcher com NeoForge e Horizon, com aviso de incompatibilidade | Em parte | Pasta própria, projeto novo, edição de código, Notepad, compilar e teste em Java | Abrir o mod Rust direto no jogo e guardar notas, ícone e memória de montagem na pasta do projeto. Hoje eles ficam só dentro do programa |
+| 3. **IA com ferramentas:** as três IAs, agentes, permissões, histórico, desfazer e memória | Só na tela | | A conexão real com as IAs e tudo o que depende dela |
+| 4. **GitHub:** entrar, salvar, importar e publicar | Em parte | Entrar, ver os repositórios e salvar com confirmação | Salvar sozinho, importar e publicar com um clique |
+| 5. **Abrir mods:** `.jar`, recursos, licença e nomes embaralhados | Em parte | Ler `.jar` e `.hmod`, recursos, licença e código Java | Sugerir nomes claros para código embaralhado, que depende da IA |
+| 6. **Texturas e modelos:** pintar, 3D e animações | Em parte | Pintar PNG até 256 × 256 e ver modelos 3D e animações | Criar e editar modelos e animações na tela |
+| 7. **Blocos:** criar regras sem programar | Em parte | Montar regras e copiar o código gerado | Gravar as regras direto no projeto |
+| 8. **Mapa e armazenamento:** impacto, edição do diagrama, limpeza e lixeira | Em parte | Ligações reais entre arquivos, edição do diagrama e lixeira de projetos | Medir o espaço e limpar com prévia |
+| 9. **Converter:** pelo código ou pelo comportamento, com revisão | Em parte | Java ao lado do Rust, conversão da lógica que não depende do jogo e `.hmod` só com conteúdo | Telas, código que usa Minecraft ou NeoForge e a ligação ao Horizon |
+| 10. **Plugins:** kit em Python e Rust, permissões e modo seguro | Em parte | Plugins locais, criador de plugins e início sem plugins | Kit em Python e Rust com isolamento e permissões |
+| 11. **Depois** | Em parte | Testar com Forge e Fabric, se já instalados, e abrir os outros launchers | Treino do modelo local, Forge e Fabric completos, integração com os outros launchers, Híbrido, voz, login próprio da Microsoft e outros carregadores |
 
-A etapa 2 já serve para criar mods de verdade. Cada etapa terá o próprio plano.
+O próximo passo do Converter é ligar o Rust gerado ao Horizon, na etapa 9.
 
 ## 13. O que preciso que você decida
 
@@ -539,6 +574,8 @@ A etapa 2 já serve para criar mods de verdade. Cada etapa terá o próprio plan
 | Ler .jar, .hmod e outros pacotes para desenvolver o mod | Pronto no app 0.4.0. Classes mostram campos, métodos e bytecode |
 | Ler o código Java reconstruído de uma classe | Pronto no app 0.4.1, com o Vineflower 1.12.0 (Apache 2.0, em `app/src-tauri/terceiros`). Só leitura; editar e recompilar é o próximo passo |
 | Mapa, Blocos, Animações e Converter com o mod aberto | Pronto no app 0.4.1. O Mapa liga as pastas pelo uso real entre os arquivos. Animações lê `.geo.json`, `.animation.json` e `.png.mcmeta`. O Converter mostra o Java e um rascunho em Rust com os corpos em `todo!()` |
+| Converter um mod Java em `.hmod` | Leva recursos, dados do 26.3 em diante, blocos sem estados e itens simples. O resto sai em um relatório com o motivo. O pacote de um mod real passou no `cargo horizon-mod check`. Falta abrir no Horizon |
+| Converter o código Java para Rust | Tradutor com regras fixas, sem IA. Traduz os métodos, o `cargo check` confere, e cada classe sai como convertida, em parte ou não convertida, com o motivo. Faltam as telas e tudo o que usa o Minecraft, e ligar o código ao Horizon. Testado no Linux e no Windows do GitHub, ainda não no app instalado |
 | Português e inglês | Pronto no app 0.4.1, em Ajustes. A tradução acontece na tela; nomes, código e arquivos do usuário não são traduzidos |
 | Prévia 3D de modelos e animações | Pronto no app 0.4.1. O tipo sai do conteúdo do arquivo. Abre `.geo.json`, `.animation.json`, `.bbmodel`, modelos de bloco e item e `.png.mcmeta`. Associa modelo, textura e animação pelo nome ou pelos ossos, com troca manual. Toca, pausa, repete, muda a velocidade, mostra os ossos e a linha do tempo, e atualiza ao salvar. Com erro, mostra arquivo, linha e motivo |
 | Animação feita em código Java | O app reconhece as classes que movem o modelo, avisa e abre a classe. Ele não executa o mod, então esse movimento não aparece na prévia |
@@ -568,7 +605,7 @@ A etapa 2 já serve para criar mods de verdade. Cada etapa terá o próprio plan
 | Menu de perfil com o status da conta do GitHub, atalhos do teclado e sair | Pronto no app 0.4.2 |
 | Login do GitHub sem registro: avisa o motivo e continua sem login, em vez de usar a conta de exemplo | Corrigido no app 0.4.2 |
 | Login real do GitHub, com o registro do JRUST já dentro do programa | Pronto no app 0.4.3. Quem usa não vê nada sobre registro |
-| Compilar um projeto de código-fonte pelo JRUST | Falta. Hoje é pelo terminal do VS Code; os scripts do Gradle ou do Cargo vêm do modelo oficial do loader |
+| Compilar um projeto de código-fonte pelo JRUST | Pronto no código, para a próxima versão. Roda o Gradle do projeto (ou o do PC), o `cargo build` ou o `cargo horizon-mod build`, mostra o registro ao vivo e lista os erros com arquivo e linha. Os scripts do Gradle ou do Cargo continuam vindo do modelo oficial do loader |
 
 Direção do produto: estúdio profissional para quem já faz mods. Interface densa, termos técnicos, atalhos e menu de contexto, sem telas de passo a passo.
 

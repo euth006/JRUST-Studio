@@ -1,0 +1,2448 @@
+//! Escreve em Rust as classes lidas por `java.rs`. Cada método sai inteiro ou não sai: o que o
+//! tradutor não sabe levar vira `todo!` com o motivo, e entra no relatório.
+
+use super::java::*;
+use super::R;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ty {
+    Nada,
+    Bool,
+    I8,
+    I16,
+    U16,
+    I32,
+    I64,
+    F32,
+    F64,
+    Str,
+    Cls(usize),
+    /// Interface do mod com um método só: vira função.
+    Fun(usize),
+    L(&'static str, Vec<Ty>),
+    Vet(Box<Ty>),
+    /// Pode ser `null`.
+    Opt(Box<Ty>),
+    Nulo,
+    Ex(String),
+}
+use Ty::*;
+
+impl Ty {
+    fn num(&self) -> bool {
+        matches!(self, I8 | I16 | U16 | I32 | I64 | F32 | F64)
+    }
+    fn copia(&self) -> bool {
+        self.num() || matches!(self, Bool | Nada)
+    }
+    fn sem_opt(&self) -> &Ty {
+        if let Opt(t) = self { t } else { self }
+    }
+    fn com_opt(self) -> Ty {
+        if matches!(self, Opt(_)) { self } else { Opt(Box::new(self)) }
+    }
+}
+
+/// Um trecho de Rust com o tipo que ele tem no Java.
+#[derive(Clone, Debug)]
+struct V {
+    c: String,
+    t: Ty,
+    /// É uma variável ou campo: para usar o valor, é preciso copiar.
+    lugar: bool,
+    /// Texto literal: `c` está entre aspas.
+    lit: bool,
+    /// De onde veio, para marcar que pode ser `null`.
+    vaga: Option<String>,
+    /// Junção de textos ainda aberta: formato e argumentos.
+    fmt: Option<(String, Vec<String>)>,
+    /// O texto literal, sem aspas.
+    cru: Option<String>,
+}
+fn v(c: impl Into<String>, t: Ty) -> V {
+    V { c: c.into(), t, lugar: false, lit: false, vaga: None, fmt: None, cru: None }
+}
+
+pub struct Info {
+    pub c: Classe,
+    pub fqn: String,
+    pub rust: String,
+    /// Caminho do módulo, como `applier::move_plan`.
+    pub modulo: String,
+    pacote: String,
+    imports: Vec<String>,
+    fora: Option<usize>,
+    excecao: bool,
+}
+
+/// O que se sabe do mod inteiro. Traduzir de novo até nada mudar resolve quem depende de quem.
+#[derive(Default)]
+pub struct Projeto {
+    pub cs: Vec<Info>,
+    nulos: HashSet<String>,
+    lancam: HashSet<String>,
+    /// Classe que não dá para levar e por quê.
+    pub sem: HashMap<usize, String>,
+    /// Método que o Rust recusou, por `classe#metodo`.
+    pub barrados: HashMap<String, String>,
+    mudou: bool,
+}
+
+#[derive(Debug)]
+pub struct Saida {
+    pub chave: String,
+    pub nome: String,
+    pub motivo: Option<String>,
+    codigo: String,
+    chama: BTreeSet<String>,
+}
+
+pub struct Pronta {
+    pub metodos: Vec<Saida>,
+    pub codigo: String,
+    /// Linha inicial e final de cada método em `codigo`, contando de 0.
+    pub linhas: Vec<(usize, usize)>,
+    pub usa: BTreeSet<usize>,
+    pub avisos: Vec<String>,
+}
+
+const RESERVADAS: &[&str] = &["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield"];
+
+pub fn cobra(n: &str) -> String {
+    let c: Vec<char> = n.chars().collect();
+    let mut s = String::new();
+    for (i, x) in c.iter().enumerate() {
+        if x.is_uppercase() && i > 0 && c[i - 1] != '_' && (!c[i - 1].is_uppercase() || c.get(i + 1).is_some_and(|y| y.is_lowercase())) {
+            s.push('_');
+        }
+        s.extend(x.to_lowercase());
+    }
+    let s = s.replace('$', "_");
+    if RESERVADAS.contains(&s.as_str()) {
+        format!("r#{s}")
+    } else if ["self", "super", "este", "erro", "crate"].contains(&s.as_str()) {
+        format!("{s}_")
+    } else {
+        s
+    }
+}
+
+/// Exceções do Java que o apoio conhece, pelo nome completo.
+fn excecao(fqn: &str) -> bool {
+    fqn == "java.lang.Throwable" || include_str!("apoio.rs").contains(&format!("(\"{fqn}\", \"java."))
+}
+
+impl Projeto {
+    pub fn novo(arqs: Vec<Arquivo>) -> Projeto {
+        let comum = arqs.iter().map(|a| a.pacote.split('.').map(String::from).collect::<Vec<_>>()).reduce(|a, b| a.into_iter().zip(b).take_while(|(x, y)| x == y).map(|x| x.0).collect()).unwrap_or_default().len();
+        let mut p = Projeto::default();
+        for a in arqs {
+            let m = a.pacote.split('.').skip(comum).filter(|x| !x.is_empty()).map(cobra).chain([cobra(&a.classe.nome)]).collect::<Vec<_>>().join("::");
+            p.junta(a.classe, &a.pacote, &a.imports, &m, None);
+        }
+        for i in 0..p.cs.len() {
+            p.cs[i].excecao = p.cs[i].c.mae.clone().is_some_and(|m| matches!(p.tipo(i, &m), Ok(Ex(_))));
+        }
+        for i in 0..p.cs.len() {
+            if let Some(m) = p.recusa(i) {
+                p.sem.insert(i, m);
+            }
+        }
+        p
+    }
+    fn junta(&mut self, mut c: Classe, pac: &str, imp: &[String], modulo: &str, fora: Option<usize>) {
+        let (fqn, mut rust) = match fora {
+            Some(f) => (format!("{}${}", self.cs[f].fqn, c.nome), format!("{}{}", self.cs[f].rust, c.nome)),
+            None => (if pac.is_empty() { c.nome.clone() } else { format!("{pac}.{}", c.nome) }, c.nome.clone()),
+        };
+        rust = rust.replace('$', "_");
+        if ["J", "Ex", "Lista", "Conjunto", "Mapa", "Vetor", "Fluxo", "Colecao", "Caminho", "Canal", "Tranca", "Bytes", "Entrada", "Soma", "Texto", "Montador", "Ordenavel", "Rc", "RefCell", "Self"].contains(&rust.as_str()) {
+            rust.push('_');
+        }
+        let internas = std::mem::take(&mut c.internas);
+        let i = self.cs.len();
+        self.cs.push(Info { c, fqn, rust, modulo: modulo.into(), pacote: pac.into(), imports: imp.to_vec(), fora, excecao: false });
+        for x in internas {
+            self.junta(x, pac, imp, modulo, Some(i));
+        }
+    }
+
+    /// Motivo para nem tentar a classe.
+    fn recusa(&self, i: usize) -> Option<String> {
+        let c = &self.cs[i].c;
+        if c.generica {
+            return Some("a classe é genérica".into());
+        }
+        if c.especie == Especie::Interface {
+            return (self.funcional(i).is_none()).then(|| "interface com mais de um método".into());
+        }
+        if let Some(m) = c.mae.as_ref().filter(|_| !self.cs[i].excecao) {
+            return Some(format!("estende {}{}", m.nome, self.origem(i, &m.nome)));
+        }
+        if let Some(x) = c.interfaces.first() {
+            return Some(format!("implementa {}{}", x.nome, self.origem(i, &x.nome)));
+        }
+        if c.constantes.iter().any(|x| x.1) {
+            return Some("enum com dados ou código em cada constante".into());
+        }
+        if c.metodos.iter().any(|m| (m.nome == "equals" && m.params.len() == 1) || (m.nome == "hashCode" && m.params.is_empty())) {
+            return Some("tem equals ou hashCode próprio".into());
+        }
+        None
+    }
+    fn origem(&self, i: usize, n: &str) -> String {
+        match self.fqn_lib(i, n).as_str() {
+            f if f.starts_with("net.minecraft.") || f.starts_with("com.mojang.") => ", do Minecraft".into(),
+            f if f.starts_with("net.neoforged.") => ", do NeoForge".into(),
+            f if f.starts_with("net.minecraftforge.") => ", do Forge".into(),
+            f if f.starts_with("net.fabricmc.") => ", do Fabric".into(),
+            f if f.starts_with("java.") || self.acha(i, n).is_some() => String::new(),
+            f => format!(" ({f})"),
+        }
+    }
+    fn funcional(&self, i: usize) -> Option<usize> {
+        let c = &self.cs[i].c;
+        let mut m = c.metodos.iter().enumerate().filter(|(_, m)| m.corpo.is_none());
+        let um = m.next().map(|x| x.0);
+        (c.especie == Especie::Interface && c.metodos.len() == 1 && c.interfaces.is_empty() && m.next().is_none()).then_some(um).flatten()
+    }
+
+    /// Classe do mod com esse nome, vista de dentro da classe `de`.
+    fn acha(&self, de: usize, nome: &str) -> Option<usize> {
+        let (a, resto) = nome.split_once('.').map_or((nome, None), |(a, b)| (a, Some(b)));
+        let filha = |m: usize, n: &str| self.cs.iter().position(|x| x.fora == Some(m) && x.c.nome == n);
+        let mut k = Some(de);
+        let mut r = None;
+        while let (Some(i), None) = (k, r) {
+            r = if self.cs[i].c.nome == a { Some(i) } else { filha(i, a) };
+            k = self.cs[i].fora;
+        }
+        let fqn = self.cs[de].imports.iter().find(|x| x.rsplit('.').next() == Some(a)).cloned().unwrap_or_else(|| if self.cs[de].pacote.is_empty() { a.into() } else { format!("{}.{a}", self.cs[de].pacote) });
+        let mut r = r.or_else(|| self.cs.iter().position(|x| x.fqn.replace('$', ".") == fqn))?;
+        for n in resto.into_iter().flat_map(|x| x.split('.')) {
+            r = filha(r, n)?;
+        }
+        Some(r)
+    }
+    /// Nome completo de um tipo que não é do mod.
+    fn fqn_lib(&self, de: usize, nome: &str) -> String {
+        let a = nome.split('.').next().unwrap_or(nome);
+        match self.cs[de].imports.iter().find(|x| x.rsplit('.').next() == Some(a)) {
+            Some(x) => format!("{x}{}", &nome[a.len()..]),
+            None if nome.contains('.') && a.starts_with(|c: char| c.is_lowercase()) => nome.into(),
+            None => format!("java.lang.{nome}"),
+        }
+    }
+
+    fn falta_classe(&self, i: usize) -> String {
+        format!("usa {}, que não foi convertida", self.cs[i].fqn.rsplit('.').next().unwrap_or("").replace('$', "."))
+    }
+    fn tipo(&self, de: usize, t: &TipoJ) -> R<Ty> {
+        if t.dims > 0 {
+            return Ok(Vet(Box::new(self.tipo(de, &TipoJ { dims: t.dims - 1, ..t.clone() })?)));
+        }
+        if let Some(i) = self.acha(de, &t.nome) {
+            if self.sem.contains_key(&i) {
+                return Err(self.falta_classe(i));
+            }
+            return Ok(if self.cs[i].excecao {
+                Ex(self.cs[i].fqn.clone())
+            } else if self.funcional(i).is_some() {
+                Fun(i)
+            } else {
+                Cls(i)
+            });
+        }
+        let f = self.fqn_lib(de, &t.nome);
+        let args = |n: usize| -> R<Vec<Ty>> {
+            if t.args.len() != n {
+                return Err(format!("{} sem dizer o tipo dos itens", t.nome));
+            }
+            t.args.iter().map(|x| self.tipo(de, x)).collect()
+        };
+        Ok(match f.strip_prefix("java.").unwrap_or(&f) {
+            "lang.void" | "lang.Void" => Nada,
+            "lang.boolean" | "lang.Boolean" => Bool,
+            "lang.byte" | "lang.Byte" => I8,
+            "lang.short" | "lang.Short" => I16,
+            "lang.char" | "lang.Character" => U16,
+            "lang.int" | "lang.Integer" => I32,
+            "lang.long" | "lang.Long" => I64,
+            "lang.float" | "lang.Float" => F32,
+            "lang.double" | "lang.Double" => F64,
+            "lang.String" | "lang.CharSequence" => Str,
+            "util.List" | "util.ArrayList" => L("Lista", args(1)?),
+            "util.Set" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet" => L("Conjunto", args(1)?),
+            "util.Collection" => L("Colecao", args(1)?),
+            "util.Map" | "util.HashMap" | "util.LinkedHashMap" => L("Mapa", args(2)?),
+            "util.Optional" => L("Option", args(1)?),
+            "util.stream.Stream" => L("Fluxo", args(1)?),
+            "nio.file.Path" => L("Caminho", vec![]),
+            "nio.channels.FileChannel" => L("Canal", vec![]),
+            "nio.channels.FileLock" => L("Tranca", vec![]),
+            "nio.ByteBuffer" => L("Bytes", vec![]),
+            "io.InputStream" | "security.DigestInputStream" => L("Entrada", vec![]),
+            "security.MessageDigest" => L("Soma", vec![]),
+            "lang.StringBuilder" => L("Montador", vec![]),
+            _ if excecao(&f) => Ex(f),
+            _ => return Err(format!("usa {}{}", t.nome, self.origem(de, &t.nome))),
+        })
+    }
+    fn rs(&self, t: &Ty) -> String {
+        match t {
+            Nada | Nulo => "()".into(),
+            Bool => "bool".into(),
+            I8 => "i8".into(),
+            I16 => "i16".into(),
+            U16 => "u16".into(),
+            I32 => "i32".into(),
+            I64 => "i64".into(),
+            F32 => "f32".into(),
+            F64 => "f64".into(),
+            Str => "String".into(),
+            Ex(_) => "Ex".into(),
+            Cls(i) if self.cs[*i].c.especie == Especie::Enum => self.cs[*i].rust.clone(),
+            Cls(i) => format!("Rc<{}>", self.cs[*i].rust),
+            Fun(i) => self.cs[*i].rust.clone(),
+            L("Tempo", _) => "i64".into(),
+            L("Fluxo", a) => format!("Fluxo<'static, {}>", self.rs(&a[0])),
+            L(n, a) if a.is_empty() => n.to_string(),
+            L(n, a) => format!("{n}<{}>", a.iter().map(|x| self.rs(x)).collect::<Vec<_>>().join(", ")),
+            Vet(x) => format!("Vetor<{}>", self.rs(x)),
+            Opt(x) => format!("Option<{}>", self.rs(x)),
+        }
+    }
+    fn nome(&self, t: &Ty) -> String {
+        match t {
+            Nulo => "null".into(),
+            Opt(x) => format!("{} que pode ser null", self.nome(x)),
+            _ => self.rs(t),
+        }
+    }
+    fn anula(&mut self, vaga: &str) {
+        self.mudou |= self.nulos.insert(vaga.into());
+    }
+    fn com_vaga(&self, t: Ty, vaga: &str) -> Ty {
+        if self.nulos.contains(vaga) { t.com_opt() } else { t }
+    }
+    fn metodo_rust(&self, i: usize, m: usize) -> String {
+        let ms = &self.cs[i].c.metodos;
+        let n = ms[..m].iter().filter(|x| x.nome == ms[m].nome).count();
+        let b = if ms[m].nome.is_empty() { "novo".into() } else { cobra(&ms[m].nome) };
+        if n == 0 { b } else { format!("{}_{}", b.trim_start_matches("r#"), n + 1) }
+    }
+    fn params(&self, i: usize, m: usize) -> R<Vec<Ty>> {
+        let me = &self.cs[i].c.metodos[m];
+        me.params.iter().enumerate().map(|(k, (t, _))| Ok(self.com_vaga(self.tipo(i, t)?, &format!("{i}#{m}:p{k}")))).collect()
+    }
+    fn volta(&self, i: usize, m: usize) -> R<Ty> {
+        let me = &self.cs[i].c.metodos[m];
+        if me.nome.is_empty() {
+            return Ok(if self.cs[i].excecao { Ex(self.cs[i].fqn.clone()) } else { Cls(i) });
+        }
+        Ok(self.com_vaga(self.tipo(i, &me.volta)?, &format!("{i}#{m}:r")))
+    }
+    /// Campos da instância, com os do record primeiro.
+    fn campos(&self, i: usize) -> Vec<Campo> {
+        let c = &self.cs[i].c;
+        c.partes.iter().map(|(t, n)| Campo { nome: n.clone(), tipo: t.clone(), valor: None, estatico: false, fim: true }).chain(c.campos.iter().filter(|x| !x.estatico).cloned()).collect()
+    }
+    fn campo_ty(&self, i: usize, c: &Campo) -> R<Ty> {
+        Ok(self.com_vaga(self.tipo(i, &c.tipo)?, &format!("{i}.{}", c.nome)))
+    }
+    /// Se dá para comparar e guardar em conjunto pelo valor.
+    fn tem_hash(&self, t: &Ty) -> bool {
+        match t {
+            F32 | F64 | Fun(_) | Ex(_) => false,
+            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Caminho" | "Option") && a.iter().all(|x| self.tem_hash(x)),
+            Opt(x) => self.tem_hash(x),
+            _ => true,
+        }
+    }
+    fn tem_texto(&self, t: &Ty) -> bool {
+        match t {
+            Cls(i) => matches!(self.cs[*i].c.especie, Especie::Record | Especie::Enum) && !self.cs[*i].c.metodos.iter().any(|m| m.nome == "toString") && (self.cs[*i].c.especie == Especie::Enum || self.campos(*i).iter().all(|c| self.campo_ty(*i, c).is_ok_and(|t| t != *&Cls(*i) && self.tem_texto(&t)))),
+            Fun(_) | Nada | Vet(_) => false,
+            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Caminho" | "Montador") && a.iter().all(|x| self.tem_texto(x)),
+            Opt(x) => self.tem_texto(x),
+            _ => true,
+        }
+    }
+
+    pub fn traduz(&mut self) -> Vec<Option<Pronta>> {
+        loop {
+            self.mudou = false;
+            let mut v = vec![];
+            for i in 0..self.cs.len() {
+                v.push(if self.sem.contains_key(&i) { None } else { self.classe(i) });
+            }
+            if !self.mudou {
+                return v;
+            }
+        }
+    }
+
+    fn classe(&mut self, i: usize) -> Option<Pronta> {
+        let c = self.cs[i].c.clone();
+        let nome = self.cs[i].rust.clone();
+        let mut p = Pronta { metodos: vec![], codigo: String::new(), linhas: vec![], usa: BTreeSet::new(), avisos: vec![] };
+        let mut o = format!("/// `{}`\n", self.cs[i].fqn);
+        let falta = |s: &mut Projeto, m: String| {
+            s.sem.insert(i, m);
+            s.mudou = true;
+            None
+        };
+        if let Some(m) = self.funcional(i) {
+            let (ps, r) = match (self.params(i, m), self.volta(i, m)) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(e), _) | (_, Err(e)) => return falta(self, e),
+            };
+            ps.iter().chain([&r]).for_each(|t| usa(t, &mut p.usa));
+            let ps: Vec<_> = ps.iter().map(|t| self.rs(t)).collect();
+            p.codigo = format!("{o}pub type {nome} = Rc<dyn Fn({}) -> J<{}>>;\n", ps.join(", "), self.rs(&r));
+            return Some(p);
+        }
+        let mut campos = vec![];
+        for f in self.campos(i) {
+            match self.campo_ty(i, &f) {
+                Ok(t) => campos.push((f, t)),
+                Err(e) => return falta(self, e),
+            }
+        }
+        campos.iter().for_each(|(_, t)| usa(t, &mut p.usa));
+        if c.especie == Especie::Enum {
+            let ns: Vec<_> = c.constantes.iter().map(|x| x.0.clone()).collect();
+            if !campos.is_empty() {
+                return falta(self, "enum com dados ou código em cada constante".into());
+            }
+            o += &format!("#[allow(non_camel_case_types)]\n#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\npub enum {nome} {{\n{}}}\n", ns.iter().map(|n| format!("    {n},\n")).collect::<String>());
+            o += &format!("impl {nome} {{\n    pub const TODOS: &'static [{nome}] = &[{}];\n}}\n", ns.iter().map(|n| format!("{nome}::{n}")).collect::<Vec<_>>().join(", "));
+            o += &format!("impl Texto for {nome} {{\n    fn texto(&self) -> String {{\n        format!(\"{{self:?}}\")\n    }}\n}}\n");
+            o += &format!("impl Ordenavel for {nome} {{\n    fn ordem(a: &Self, b: &Self) -> std::cmp::Ordering {{\n        (*a as i32).cmp(&(*b as i32))\n    }}\n}}\n");
+        } else if self.cs[i].excecao {
+            if !campos.is_empty() {
+                return falta(self, "exceção com campos próprios".into());
+            }
+            o += &format!("pub struct {nome};\n");
+        } else {
+            let rec = c.especie == Especie::Record;
+            if rec && campos.iter().all(|(_, t)| self.tem_hash(t)) {
+                o += "#[derive(PartialEq, Eq, Hash)]\n";
+            }
+            o += &format!("pub struct {nome} {{\n");
+            for (f, t) in &campos {
+                o += &format!("    pub {}: {},\n", cobra(&f.nome), if f.fim { self.rs(t) } else { format!("RefCell<{}>", self.rs(t)) });
+            }
+            o += "}\n";
+            if !rec {
+                o += &format!("impl PartialEq for {nome} {{\n    fn eq(&self, o: &Self) -> bool {{\n        std::ptr::eq(self, o)\n    }}\n}}\nimpl Eq for {nome} {{}}\nimpl std::hash::Hash for {nome} {{\n    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {{\n        (self as *const Self as usize).hash(h)\n    }}\n}}\n");
+            } else if self.tem_texto(&Cls(i)) {
+                let f = campos.iter().map(|(f, _)| format!("{}={{}}", f.nome)).collect::<Vec<_>>().join(", ");
+                let a = campos.iter().map(|(f, _)| format!(", self.{}.texto()", cobra(&f.nome))).collect::<String>();
+                o += &format!("impl Texto for {nome} {{\n    fn texto(&self) -> String {{\n        format!(\"{}[{f}]\"{a})\n    }}\n}}\n", c.nome);
+            }
+        }
+        o += &format!("impl {nome} {{\n");
+        if c.bloco_estatico {
+            p.avisos.push("o bloco static { } não foi levado".into());
+        }
+        for f in c.campos.iter().filter(|x| x.estatico) {
+            match self.constante(i, f, &mut p.usa) {
+                Ok(x) => o += &x,
+                Err(e) => p.avisos.push(format!("campo {}: {e}", f.nome)),
+            }
+        }
+        let mut c = c;
+        if !c.metodos.iter().any(|m| m.nome.is_empty()) && c.especie != Especie::Enum && !self.cs[i].excecao {
+            // o construtor que o Java cria sozinho
+            let corpo = c.partes.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))).collect();
+            self.cs[i].c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), args: vec![], dims: 0 }, params: c.partes.clone(), estatico: false, corpo: Some(corpo) });
+            c.metodos = self.cs[i].c.metodos.clone();
+            self.mudou = true;
+        }
+        for m in 0..c.metodos.len() {
+            // construtor privado e vazio: a classe só tem métodos estáticos
+            let s = self.metodo(i, m, &mut p.usa);
+            let a = o.lines().count();
+            o += &s.codigo;
+            p.linhas.push((a, o.lines().count()));
+            p.metodos.push(s);
+        }
+        o += "}\n";
+        p.codigo = o;
+        Some(p)
+    }
+
+    fn constante(&mut self, i: usize, f: &Campo, us: &mut BTreeSet<usize>) -> R<String> {
+        let t = self.tipo(i, &f.tipo)?;
+        let e = f.valor.clone().ok_or("campo estático sem valor inicial")?;
+        if !f.fim {
+            return Err("campo estático que muda".into());
+        }
+        let n = &f.nome;
+        let mut g = Gera::novo(self, i, format!("{i}.{n}"), true);
+        g.fecho = 1;
+        let x = g.expr(&e, Some(&t))?;
+        if x.lit {
+            return Ok(format!("    pub const {n}: &'static str = {};\n", x.c));
+        }
+        let simples = matches!(e, E::Int(_) | E::Long(_) | E::Bool(_) | E::Char(_) | E::Real(..));
+        let c = g.conv(x, &t, None)?;
+        us.append(&mut g.usa);
+        let r = self.rs(&t);
+        Ok(if simples && t.copia() {
+            format!("    pub const {n}: {r} = {c};\n")
+        } else {
+            format!("    #[allow(non_snake_case)]\n    pub fn {n}() -> {r} {{\n        thread_local!(static V: {r} = (|| -> J<{r}> {{ Ok({c}) }})().unwrap_or_else(|e| panic!(\"{n}: {{}}\", e.texto())));\n        V.with(|v| v.clone())\n    }}\n")
+        })
+    }
+
+    fn metodo(&mut self, i: usize, m: usize, us: &mut BTreeSet<usize>) -> Saida {
+        let me = self.cs[i].c.metodos[m].clone();
+        let chave = format!("{i}#{m}");
+        let rn = self.metodo_rust(i, m);
+        let mut s = Saida { chave: chave.clone(), nome: if me.nome.is_empty() { "construtor".into() } else { me.nome.clone() }, motivo: None, codigo: String::new(), chama: BTreeSet::new() };
+        let (ps, r) = match (self.params(i, m), self.volta(i, m)) {
+            (Ok(a), Ok(b)) if !me.generico => (a, b),
+            (Err(e), _) | (_, Err(e)) => {
+                s.motivo = Some(e);
+                s.codigo = format!("    // {rn}: não convertido, {}\n", s.motivo.as_deref().unwrap_or(""));
+                return s;
+            }
+            _ => {
+                s.motivo = Some("método genérico".into());
+                s.codigo = format!("    // {rn}: não convertido, método genérico\n");
+                return s;
+            }
+        };
+        ps.iter().chain([&r]).for_each(|t| usa(t, us));
+        let mudou = self.mudou;
+        let corpo = match self.barrados.get(&chave) {
+            Some(b) => Err(b.clone()),
+            None => {
+                let mut g = Gera::novo(self, i, chave.clone(), me.estatico);
+                let r = g.corpo(m, &me, &ps, &r);
+                s.chama = std::mem::take(&mut g.chama);
+                let (o, mut u) = (std::mem::take(&mut g.o), std::mem::take(&mut g.usa));
+                r.map(|_| {
+                    us.append(&mut u);
+                    o
+                })
+            }
+        };
+        let enu = self.cs[i].c.especie == Especie::Enum;
+        let mut a: Vec<String> = if me.estatico || me.nome.is_empty() { vec![] } else { vec![if enu { "self" } else { "self: &Rc<Self>" }.into()] };
+        a.extend(ps.iter().zip(&me.params).map(|(t, (_, n))| format!("{}{}: {}", if muda(&format!("{:?}", me.corpo), n) { "mut " } else { "" }, cobra(n), self.rs(t))));
+        let lanca = self.lancam.contains(&chave);
+        let rt = self.rs(&r);
+        let rt = if lanca { format!(" -> J<{rt}>") } else if r == Nada { String::new() } else { format!(" -> {rt}") };
+        let cab = format!("    pub fn {rn}({}){rt} {{\n", a.join(", "));
+        s.codigo = match corpo {
+            Ok(o) => format!("{cab}{o}    }}\n"),
+            Err(e) => {
+                let t = format!("    /// NÃO CONVERTIDO: {}\n{cab}        todo!({:?})\n    }}\n", e.replace('\n', " "), e.replace('{', "{{").replace('}', "}}"));
+                s.motivo = Some(e);
+                // o que o corpo recusado marcou pode ficar: só deixa a assinatura mais larga
+                self.mudou |= mudou;
+                t
+            }
+        };
+        s
+    }
+
+    /// Métodos que compilam, mas acabam chamando algum que não foi convertido.
+    pub fn dependem(&self, ps: &[Option<Pronta>]) -> HashMap<String, String> {
+        let todos: HashMap<&str, &Saida> = ps.iter().flatten().flat_map(|p| &p.metodos).map(|m| (m.chave.as_str(), m)).collect();
+        let mut ruins: HashMap<String, String> = todos.values().filter(|m| m.motivo.is_some()).map(|m| (m.chave.clone(), String::new())).collect();
+        loop {
+            let novos: Vec<_> = todos.values().filter(|m| !ruins.contains_key(&m.chave)).filter_map(|m| m.chama.iter().find(|c| ruins.contains_key(*c)).map(|c| (m.chave.clone(), self.apelido(c)))).collect();
+            if novos.is_empty() {
+                break;
+            }
+            ruins.extend(novos);
+        }
+        ruins.retain(|_, v| !v.is_empty());
+        ruins
+    }
+    fn apelido(&self, chave: &str) -> String {
+        let (i, m) = chave.split_once('#').unwrap_or(("0", "0"));
+        let c = &self.cs[i.parse::<usize>().unwrap_or(0)].c;
+        let n = &c.metodos[m.parse::<usize>().unwrap_or(0)].nome;
+        format!("{}.{}", c.nome, if n.is_empty() { "construtor" } else { n })
+    }
+}
+
+fn usa(t: &Ty, s: &mut BTreeSet<usize>) {
+    match t {
+        Cls(i) | Fun(i) => {
+            s.insert(*i);
+        }
+        L(_, a) => a.iter().for_each(|x| usa(x, s)),
+        Vet(x) | Opt(x) => usa(x, s),
+        _ => {}
+    }
+}
+/// Se o código muda a variável `n` depois de criada.
+fn muda(d: &str, n: &str) -> bool {
+    let alvo = format!("Nome({n:?})");
+    d.match_indices(&alvo).any(|(i, _)| {
+        let a = d[..i].trim_end_matches("\", ");
+        a.len() < i && { let o = a.rsplit('"').next().unwrap_or(""); let k = &a[..a.len() - o.len()]; k.ends_with("Atrib(\"") || ((o == "++" || o == "--") && (k.ends_with("Un(\"") || k.ends_with("Pos(\""))) }
+    })
+}
+
+struct Laco {
+    java: Option<String>,
+    quebra: String,
+    /// `continue 'x` ou `break 'x`.
+    segue: String,
+}
+struct Local {
+    rust: String,
+    t: Ty,
+    vaga: String,
+}
+
+struct Gera<'a> {
+    p: &'a mut Projeto,
+    i: usize,
+    chave: String,
+    estatico: bool,
+    o: String,
+    escopos: Vec<HashMap<String, Local>>,
+    vistos: HashMap<String, usize>,
+    /// Bloco do `try` em volta. `None` separa uma função da outra.
+    tenta: Vec<Option<String>>,
+    lacos: Vec<Laco>,
+    rotulo: Option<String>,
+    este: String,
+    /// Construtor antes do objeto existir: campos já preenchidos.
+    pre: Option<HashSet<String>>,
+    /// Quantas funções anônimas estão em volta.
+    fecho: usize,
+    volta: Option<Ty>,
+    vaga_volta: Option<String>,
+    corpo: String,
+    ident: usize,
+    usa: BTreeSet<usize>,
+    chama: BTreeSet<String>,
+    rot: usize,
+}
+
+type Args<'x> = &'x [E];
+
+impl<'a> Gera<'a> {
+    fn novo(p: &'a mut Projeto, i: usize, chave: String, estatico: bool) -> Self {
+        Gera { p, i, chave, estatico, o: String::new(), escopos: vec![HashMap::new()], vistos: HashMap::new(), tenta: vec![None], lacos: vec![], rotulo: None, este: "self".into(), pre: None, fecho: 0, volta: None, vaga_volta: None, corpo: String::new(), ident: 2, usa: BTreeSet::new(), chama: BTreeSet::new(), rot: 0 }
+    }
+    fn l(&mut self, s: impl AsRef<str>) {
+        self.o += &"    ".repeat(self.ident);
+        self.o += s.as_ref();
+        self.o += "\n";
+    }
+    fn dentro<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        self.ident += 1;
+        self.escopos.push(HashMap::new());
+        let r = f(self);
+        self.escopos.pop();
+        self.ident -= 1;
+        r
+    }
+    fn novo_rot(&mut self, x: &str) -> String {
+        self.rot += 1;
+        format!("'{x}{}", self.rot)
+    }
+    fn declara(&mut self, n: &str, t: Ty) -> (String, Ty, String) {
+        let k = self.vistos.entry(n.into()).or_default();
+        *k += 1;
+        let vaga = format!("{}:{n}{k}", self.chave);
+        let t = self.p.com_vaga(t, &vaga);
+        usa(&t, &mut self.usa);
+        let rust = cobra(n);
+        self.escopos.last_mut().unwrap().insert(n.into(), Local { rust: rust.clone(), t: t.clone(), vaga: vaga.clone() });
+        (rust, t, vaga)
+    }
+
+    /// Usa um `J<T>`: no erro, sai do método ou do `try` em volta.
+    fn falha(&mut self, c: String) -> String {
+        if let Some(Some(l)) = self.tenta.last() {
+            return format!("tenta!({l}, {c})");
+        }
+        self.pode_lancar();
+        format!("{c}?")
+    }
+    fn pode_lancar(&mut self) {
+        if self.fecho == 0 {
+            self.p.mudou |= self.p.lancam.insert(self.chave.clone());
+        }
+    }
+    fn lanca(&mut self, c: &str) -> String {
+        if let Some(Some(l)) = self.tenta.last() {
+            return format!("break {l} Err({c});");
+        }
+        self.pode_lancar();
+        format!("return Err({c});")
+    }
+
+    // ---- valores ----
+
+    fn fecha(&self, x: V) -> V {
+        match &x.fmt {
+            Some((f, a)) => v(if a.is_empty() { format!("{:?}.to_string()", f.replace("{{", "{").replace("}}", "}")) } else { format!("format!({f:?}, {})", a.join(", ")) }, Str),
+            None => x,
+        }
+    }
+    /// O valor, pronto para guardar.
+    fn dono(&self, x: V) -> String {
+        let x = self.fecha(x);
+        if x.lit {
+            format!("{}.to_string()", x.c)
+        } else if x.lugar && !x.t.copia() && !self.eh_enum(&x.t) {
+            format!("{}.clone()", x.c)
+        } else {
+            x.c
+        }
+    }
+    fn eh_enum(&self, t: &Ty) -> bool {
+        match t {
+            Cls(i) => self.p.cs[*i].c.especie == Especie::Enum,
+            Opt(x) => x.copia() || self.eh_enum(x),
+            _ => false,
+        }
+    }
+    fn refe(&self, x: V) -> String {
+        let x = self.fecha(x);
+        if x.lit { x.c } else { format!("&{}", x.c) }
+    }
+    /// Um objeto que não é `null`; se for, lança a exceção do Java.
+    fn cheio(&mut self, x: V) -> V {
+        let x = self.fecha(x);
+        match x.t.clone() {
+            Opt(t) => {
+                let c = self.dono(x);
+                v(self.falha(format!("{c}.ok_or_else(nulo)")), *t)
+            }
+            _ => x,
+        }
+    }
+    fn conv(&mut self, x: V, t: &Ty, vaga: Option<&str>) -> R<String> {
+        let x = self.fecha(x);
+        if x.t == *t {
+            return Ok(self.dono(x));
+        }
+        match (&x.t, t) {
+            (Nulo, Opt(_)) => Ok("None".into()),
+            (Nulo, _) => match vaga {
+                Some(g) if !t.copia() => {
+                    self.p.anula(g);
+                    Ok("None".into())
+                }
+                _ => Err("null onde o tradutor não esperava".into()),
+            },
+            (Opt(a), Opt(b)) => Err(format!("não sei passar {} para {}", self.p.nome(a), self.p.nome(b))),
+            (_, Opt(b)) => Ok(format!("Some({})", self.conv(x, b, None)?)),
+            (Opt(_), _) => {
+                if let Some(g) = vaga.filter(|_| !t.copia()) {
+                    self.p.anula(g);
+                }
+                let x = self.cheio(x);
+                self.conv(x, t, None)
+            }
+            (a, b) if a.num() && b.num() => {
+                let c = self.dono(x.clone());
+                if c.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit()) && !matches!(b, F32 | F64) {
+                    return Ok(c);
+                }
+                Ok(if matches!(a, F32 | F64) && matches!(b, I8 | I16 | U16) { format!("({c} as i32 as {})", self.p.rs(b)) } else { format!("({c} as {})", self.p.rs(b)) })
+            }
+            (Ex(_), Ex(_)) => Ok(self.dono(x)),
+            (L("Lista", a), L("Colecao", b)) if a == b => Ok(format!("Colecao::L({})", self.dono(x))),
+            (L("Conjunto", a), L("Colecao", b)) if a == b => Ok(format!("Colecao::C({})", self.dono(x))),
+            (a, b) => Err(format!("não sei passar {} para {}", self.p.nome(a), self.p.nome(b))),
+        }
+    }
+    fn como(&mut self, e: &E, t: &Ty) -> R<String> {
+        let x = self.expr(e, Some(t))?;
+        self.conv(x, t, None)
+    }
+    /// Texto emprestado: `&str` do Rust.
+    fn txt(&mut self, e: &E) -> R<String> {
+        let x = self.expr(e, Some(&Str))?;
+        let x = self.cheio(x);
+        if x.t != Str {
+            return Err(format!("esperava texto, veio {}", self.p.nome(&x.t)));
+        }
+        Ok(self.refe(x))
+    }
+    fn cond(&mut self, e: &E) -> R<String> {
+        self.como(e, &Bool)
+    }
+    /// Pedaço de uma junção de textos.
+    fn parte(&mut self, x: V) -> R<(String, Vec<String>)> {
+        if let Some(f) = x.fmt {
+            return Ok(f);
+        }
+        if let Some(s) = x.cru {
+            return Ok((s.replace('{', "{{").replace('}', "}}"), vec![]));
+        }
+        Ok(("{}".into(), vec![match &x.t {
+            Str | I8 | I16 | I32 | I64 | Bool => x.c,
+            Nulo => return Ok(("null".into(), vec![])),
+            _ => self.texto(x)?,
+        }]))
+    }
+    /// `String.valueOf(x)`.
+    fn texto(&mut self, x: V) -> R<String> {
+        if let Cls(i) = x.t {
+            if self.p.cs[i].c.metodos.iter().any(|m| m.nome == "toString" && m.params.is_empty()) {
+                let r = self.do_mod(i, Some(x), "toString", &[])?;
+                return Ok(self.dono(r));
+            }
+        }
+        if !self.p.tem_texto(&x.t) {
+            return Err(format!("texto de {}, que no Java mostra o endereço do objeto", self.p.nome(&x.t)));
+        }
+        Ok(if x.t == Str { self.dono(x) } else { format!("{}.texto()", x.c) })
+    }
+
+    // ---- expressões ----
+
+    fn local(&self, n: &str) -> Option<&Local> {
+        self.escopos.iter().rev().find_map(|s| s.get(n))
+    }
+    fn campo(&mut self, i: usize, alvo: Option<String>, n: &str) -> R<Option<V>> {
+        let Some(f) = self.p.campos(i).into_iter().find(|f| f.nome == n) else { return Ok(None) };
+        let t = self.p.campo_ty(i, &f)?;
+        let vaga = Some(format!("{i}.{n}"));
+        let c = cobra(n);
+        Ok(Some(match alvo {
+            None => {
+                if !self.pre.as_ref().is_some_and(|p| p.contains(n)) {
+                    return Err(format!("lê {n} antes de preencher"));
+                }
+                V { lugar: true, vaga, ..v(format!("f_{}", c.trim_start_matches("r#")), t) }
+            }
+            Some(a) if f.fim => V { lugar: true, vaga, ..v(format!("{a}.{c}"), t) },
+            Some(a) => V { vaga, ..v(format!("{a}.{c}.borrow().clone()"), t) },
+        }))
+    }
+    fn estatico(&mut self, i: usize, n: &str) -> R<Option<V>> {
+        let info = &self.p.cs[i];
+        let r = info.rust.clone();
+        if info.c.constantes.iter().any(|x| x.0 == n) {
+            self.usa.insert(i);
+            self.tem(i)?;
+            return Ok(Some(v(format!("{r}::{n}"), Cls(i))));
+        }
+        let Some(f) = info.c.campos.iter().find(|f| f.estatico && f.nome == n).cloned() else { return Ok(None) };
+        self.tem(i)?;
+        let t = self.p.tipo(i, &f.tipo)?;
+        if !f.fim || f.valor.is_none() {
+            return Err(format!("usa o campo estático {n}, que muda"));
+        }
+        self.usa.insert(i);
+        Ok(Some(match f.valor {
+            Some(E::Txt(_)) => V { lit: true, ..v(format!("{r}::{n}"), Str) },
+            Some(E::Int(_) | E::Long(_) | E::Bool(_) | E::Char(_) | E::Real(..)) if t.copia() => v(format!("{r}::{n}"), t),
+            _ => v(format!("{r}::{n}()"), t),
+        }))
+    }
+    fn tem(&self, i: usize) -> R<()> {
+        match self.p.sem.get(&i) {
+            Some(_) => Err(self.p.falta_classe(i)),
+            None => Ok(()),
+        }
+    }
+    /// Se a expressão é o nome de um tipo, e não um valor.
+    fn nome_tipo(&self, e: &E) -> Option<String> {
+        match e {
+            E::Nome(n) => (self.local(n).is_none() && n.starts_with(|c: char| c.is_uppercase()) && !self.dono_do_campo(n)).then(|| n.clone()),
+            E::Campo(a, n) if n.starts_with(|c: char| c.is_uppercase()) => {
+                let a = self.nome_tipo(a)?;
+                let t = format!("{a}.{n}");
+                let i = self.p.acha(self.i, &a);
+                (self.p.acha(self.i, &t).is_some() || (i.is_none() && !n.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()))).then_some(t)
+            }
+            _ => None,
+        }
+    }
+    fn dono_do_campo(&self, n: &str) -> bool {
+        let mut k = Some(self.i);
+        while let Some(i) = k {
+            let c = &self.p.cs[i].c;
+            if c.campos.iter().any(|f| f.nome == n) || c.constantes.iter().any(|x| x.0 == n) {
+                return true;
+            }
+            k = self.p.cs[i].fora;
+        }
+        false
+    }
+    fn este(&self) -> R<String> {
+        if self.estatico {
+            return Err("this num método estático".into());
+        }
+        if self.pre.is_some() {
+            return Err("usa o objeto antes de ele estar pronto".into());
+        }
+        Ok(self.este.clone())
+    }
+
+    fn expr(&mut self, e: &E, esp: Option<&Ty>) -> R<V> {
+        let x = self.expr_(e, esp)?;
+        usa(&x.t, &mut self.usa);
+        Ok(x)
+    }
+    fn expr_(&mut self, e: &E, esp: Option<&Ty>) -> R<V> {
+        Ok(match e {
+            E::Int(n) => v(n.to_string(), I32),
+            E::Long(n) => v(if *n == i64::MIN { "i64::MIN".into() } else { n.to_string() }, I64),
+            E::Real(x, f) => v(if x.is_infinite() || x.is_nan() { return Err("número real fora do limite".into()) } else { format!("{x:?}") }, if *f { F32 } else { F64 }),
+            E::Char(c) => v(format!("{c}_u16"), U16),
+            E::Txt(s) => V { lit: true, cru: Some(s.clone()), ..v(format!("{s:?}"), Str) },
+            E::Bool(b) => v(b.to_string(), Bool),
+            E::Nulo => v("None", Nulo),
+            E::Este => V { lugar: true, ..v(self.este()?, Cls(self.i)) },
+            E::Nome(n) => {
+                if let Some(x) = self.local(n) {
+                    return Ok(V { lugar: true, vaga: Some(x.vaga.clone()), ..v(x.rust.clone(), x.t.clone()) });
+                }
+                let mut k = Some(self.i);
+                while let Some(i) = k {
+                    if let Some(x) = self.estatico(i, n)? {
+                        return Ok(x);
+                    }
+                    if i == self.i && self.p.campos(i).iter().any(|f| f.nome == *n) {
+                        let a = if self.pre.is_some() { None } else { Some(self.este()?) };
+                        return Ok(self.campo(i, a, n)?.unwrap());
+                    }
+                    k = self.p.cs[i].fora;
+                }
+                return Err(format!("não achei {n}"));
+            }
+            E::Campo(a, n) => {
+                if **a == E::Este && self.pre.is_some() {
+                    return self.campo(self.i, None, n)?.ok_or_else(|| format!("não achei o campo {n}"));
+                }
+                if let Some(t) = self.nome_tipo(a) {
+                    if let Some(i) = self.p.acha(self.i, &t) {
+                        return self.estatico(i, n)?.ok_or_else(|| format!("não achei {t}.{n}"));
+                    }
+                    return Ok(match (t.as_str(), n.as_str()) {
+                        ("Integer", "MAX_VALUE") => v("i32::MAX", I32),
+                        ("Integer", "MIN_VALUE") => v("i32::MIN", I32),
+                        ("Long", "MAX_VALUE") => v("i64::MAX", I64),
+                        ("Long", "MIN_VALUE") => v("i64::MIN", I64),
+                        ("File", "separatorChar") => v("(std::path::MAIN_SEPARATOR as u16)", U16),
+                        _ => return Err(format!("usa {t}.{n}{}", self.p.origem(self.i, &t))),
+                    });
+                }
+                let x = self.expr(a, None)?;
+                let x = self.cheio(x);
+                match &x.t {
+                    Vet(_) if n == "length" => v(format!("{}.tam()", x.c), I32),
+                    Cls(i) => {
+                        let i = *i;
+                        self.tem(i)?;
+                        self.campo(i, Some(x.c), n)?.ok_or_else(|| format!("não achei o campo {n}"))?
+                    }
+                    t => return Err(format!("não sei ler {n} de {}", self.p.nome(t))),
+                }
+            }
+            E::Indice(a, i) => {
+                let a = self.expr(a, None)?;
+                let a = self.cheio(a);
+                let Vet(t) = a.t.clone() else { return Err("índice fora de um vetor".into()) };
+                let i = self.como(i, &I32)?;
+                v(self.falha(format!("{}.em({i})", a.c)), *t)
+            }
+            E::Un(o, a) if o == "++" || o == "--" => return self.soma_um(a, o, false),
+            E::Pos(o, a) => return self.soma_um(a, o, true),
+            E::Un(o, a) => {
+                let x = self.expr(a, None)?;
+                let x = self.cheio(x);
+                if o == "!" {
+                    if x.t != Bool {
+                        return Err("! fora de um booleano".into());
+                    }
+                    return Ok(v(format!("!{}", x.c), Bool));
+                }
+                let t = if matches!(x.t, I8 | I16 | U16) { I32 } else { x.t.clone() };
+                let r = matches!(t, F32 | F64);
+                if !t.num() || (o == "~" && r) {
+                    return Err(format!("{o} em {}", self.p.nome(&t)));
+                }
+                let c = self.conv(x, &t, None)?;
+                match o.as_str() {
+                    "+" => v(c, t),
+                    "~" => v(format!("(!{c})"), t),
+                    _ if r => v(format!("(-{c})"), t),
+                    _ => v(format!("({c} as {}).wrapping_neg()", self.p.rs(&t)), t),
+                }
+            }
+            E::Bin(o, a, b) => return self.bin(o, a, b),
+            E::Atrib(o, a, b) => {
+                let (c, t) = self.atrib(o, a, b)?;
+                let x = self.expr(a, None)?;
+                let x = self.dono(x);
+                v(format!("{{ {c}; {x} }}"), t)
+            }
+            E::Cond(c, a, b) => {
+                let c = self.cond(c)?;
+                let (a, b) = (self.expr(a, esp)?, self.expr(b, esp)?);
+                let (a, b) = (self.fecha(a), self.fecha(b));
+                let t = match (&a.t, &b.t) {
+                    (x, y) if x == y => x.clone(),
+                    (Nulo, x) | (x, Nulo) => x.clone().com_opt(),
+                    (Opt(x), y) | (y, Opt(x)) if **x == *y => y.clone().com_opt(),
+                    (x, y) if x.num() && y.num() => maior(x, y),
+                    (x, y) => return Err(format!("escolha entre {} e {}", self.p.nome(x), self.p.nome(y))),
+                };
+                let (a, b) = (self.conv(a, &t, None)?, self.conv(b, &t, None)?);
+                v(format!("(if {c} {{ {a} }} else {{ {b} }})"), t)
+            }
+            E::Cast(t, a) => {
+                let t = self.p.tipo(self.i, t)?;
+                if let E::Lambda(..) | E::Ref(..) = **a {
+                    return self.expr(a, Some(&t));
+                }
+                let x = self.expr(a, Some(&t))?;
+                let x = self.fecha(x);
+                if x.t == t || x.t.sem_opt() == &t {
+                    return Ok(x);
+                }
+                if matches!((x.t.sem_opt(), &t), (Ex(_), Ex(_)) | (Cls(_), _) | (L(..), _)) {
+                    return Err(format!("troca de tipo para {}", self.p.nome(&t)));
+                }
+                v(self.conv(x, &t, None)?, t)
+            }
+            E::Eh(a, t, _) => {
+                let _ = (a, t);
+                return Err("instanceof".into());
+            }
+            E::Novo(t, a, corpo) => {
+                if *corpo {
+                    return Err(format!("classe anônima de {}", t.nome));
+                }
+                return self.novo_obj(t, a, esp);
+            }
+            E::NovoVetor(t, d, ini) => {
+                let t = self.p.tipo(self.i, t)?;
+                usa(&t, &mut self.usa);
+                if let Some(xs) = ini {
+                    let mut c = vec![];
+                    for x in xs {
+                        c.push(self.como(x, &t)?);
+                    }
+                    return Ok(v(format!("Vetor::<{}>::de(vec![{}])", self.p.rs(&t), c.join(", ")), Vet(Box::new(t))));
+                }
+                if d.len() != 1 || !t.copia() {
+                    return Err("vetor criado vazio, cheio de null".into());
+                }
+                let n = self.como(&d[0], &I32)?;
+                let z = if t == Bool { "false".to_string() } else { format!("0 as {}", self.p.rs(&t)) };
+                v(self.falha(format!("Vetor::cheio({n}, {z})")), Vet(Box::new(t)))
+            }
+            E::Lambda(..) | E::Ref(..) => {
+                let Some(Fun(i)) = esp.map(|t| t.sem_opt().clone()) else { return Err("função passada para algo que o tradutor não conhece".into()) };
+                self.tem(i)?;
+                self.usa.insert(i);
+                return self.funcao(e, i);
+            }
+            E::Switch(a, cs) => return self.escolhe(a, cs, Some(esp)).map(|x| x.unwrap()),
+            E::Chama(a, n, args) => return self.chamada(a.as_deref(), n, args, esp),
+            E::Ctor(..) => return Err("this(...) ou super(...) fora do começo do construtor".into()),
+            E::ClasseDe(_) => return Err("usa uma classe como valor (reflexão)".into()),
+        })
+    }
+
+    fn soma_um(&mut self, a: &E, o: &str, depois: bool) -> R<V> {
+        let antes = self.expr(a, None)?;
+        let c = self.atrib(if o == "++" { "+=" } else { "-=" }, a, &E::Int(1))?;
+        Ok(if depois { v(format!("{{ let antes = {}; {}; antes }}", antes.c, c.0), antes.t) } else { v(format!("{{ {}; {} }}", c.0, antes.c), antes.t) })
+    }
+    /// Comando que guarda o valor, e o tipo guardado.
+    fn atrib(&mut self, o: &str, a: &E, b: &E) -> R<(String, Ty)> {
+        if let E::Indice(v_, i) = a {
+            let x = self.expr(v_, None)?;
+            let x = self.cheio(x);
+            let Vet(t) = x.t.clone() else { return Err("índice fora de um vetor".into()) };
+            if o != "=" {
+                return Err("conta direto numa posição do vetor".into());
+            }
+            let i = self.como(i, &I32)?;
+            let b = self.como(b, &t)?;
+            return Ok((self.falha(format!("{}.muda({i}, {b})", x.c)), *t));
+        }
+        let x = self.expr(a, None)?;
+        let t = x.t.clone();
+        let r = if o == "=" {
+            let r = self.expr(b, Some(&t))?;
+            self.conv(r, &t, x.vaga.as_deref())?
+        } else {
+            let op = &o[..o.len() - 1];
+            let r = self.bin(op, a, b)?;
+            // o Java encaixa o resultado de volta no tipo, sem avisar
+            self.conv(r, &t, None)?
+        };
+        if x.lugar && matches!(a, E::Nome(n) if self.local(n).is_some()) {
+            return Ok((format!("{} = {r}", x.c), t));
+        }
+        let Some(p) = x.c.strip_suffix(".borrow().clone()") else { return Err("guarda valor num lugar que não muda".into()) };
+        Ok((format!("{{ let novo = {r}; *{p}.borrow_mut() = novo; }}"), t))
+    }
+
+    fn bin(&mut self, o: &str, a: &E, b: &E) -> R<V> {
+        if o == "&&" || o == "||" {
+            let (a, b) = (self.cond(a)?, self.cond(b)?);
+            return Ok(v(format!("({a} {o} {b})"), Bool));
+        }
+        let (x, y) = (self.expr(a, None)?, self.expr(b, None)?);
+        if o == "+" && (x.t.sem_opt() == &Str || y.t.sem_opt() == &Str) {
+            let (mut p, q) = (self.parte(x)?, self.parte(y)?);
+            p.0 += &q.0;
+            p.1.extend(q.1);
+            return Ok(V { fmt: Some(p), ..v("", Str) });
+        }
+        if o == "==" || o == "!=" {
+            let nega = if o == "!=" { "!" } else { "" };
+            if x.t == Nulo || y.t == Nulo {
+                let z = if x.t == Nulo { y } else { x };
+                if !matches!(z.t, Opt(_)) {
+                    if let Some(g) = &z.vaga {
+                        self.p.anula(g);
+                    }
+                    if z.t.copia() {
+                        return Err("compara número com null".into());
+                    }
+                    return Ok(v(format!("{{ let _ = {}; {} }}", self.refe(z), o == "!="), Bool));
+                }
+                return Ok(v(format!("{}.{}()", z.c, if o == "==" { "is_none" } else { "is_some" }), Bool));
+            }
+            let (tx, ty) = (x.t.sem_opt().clone(), y.t.sem_opt().clone());
+            if self.eh_enum(&tx) && tx == ty {
+                let (a, b) = if matches!(x.t, Opt(_)) == matches!(y.t, Opt(_)) { (self.dono(x), self.dono(y)) } else { let t = tx.com_opt(); (self.conv(x, &t, None)?, self.conv(y, &t, None)?) };
+                return Ok(v(format!("({a} {o} {b})"), Bool));
+            }
+            if let (Cls(i), Cls(j)) = (&tx, &ty) {
+                if i == j && x.t == tx && y.t == ty {
+                    return Ok(v(format!("{nega}Rc::ptr_eq(&{}, &{})", x.c, y.c), Bool));
+                }
+            }
+            if !(tx.copia() && ty.copia()) {
+                return Err("compara objetos com ==, que no Java olha o endereço".into());
+            }
+        }
+        let (x, y) = (self.cheio(x), self.cheio(y));
+        if x.t == Bool && y.t == Bool && ["==", "!=", "&", "|", "^"].contains(&o) {
+            return Ok(v(format!("({} {o} {})", x.c, y.c), Bool));
+        }
+        if !x.t.num() || !y.t.num() {
+            return Err(format!("{o} entre {} e {}", self.p.nome(&x.t), self.p.nome(&y.t)));
+        }
+        let desl = matches!(o, "<<" | ">>" | ">>>");
+        let t = if desl { maior(&x.t, &I32) } else { maior(&x.t, &y.t) };
+        let r = self.p.rs(&t);
+        let real = matches!(t, F32 | F64);
+        let tipo = |c: String| if c.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit()) { if c.starts_with('-') { format!("({c}_{r})") } else { format!("{c}_{r}") } } else { c };
+        let a = tipo(self.conv(x, &t, None)?);
+        if desl {
+            let b = self.conv(y, &I64, None)?;
+            let b = format!("({b}) as u32");
+            return Ok(match o {
+                "<<" => v(format!("{a}.wrapping_shl({b})"), t),
+                ">>" => v(format!("{a}.wrapping_shr({b})"), t),
+                _ => v(format!("(({a} as {}).wrapping_shr({b}) as {r})", if t == I64 { "u64" } else { "u32" }), t),
+            });
+        }
+        let b = self.conv(y, &t, None)?;
+        Ok(match o {
+            "==" | "!=" | "<" | ">" | "<=" | ">=" => v(format!("({a} {o} {b})"), Bool),
+            "+" | "-" | "*" | "/" | "%" if real => v(format!("({a} {o} {b})"), t),
+            "+" => v(format!("{a}.wrapping_add({b})"), t),
+            "-" => v(format!("{a}.wrapping_sub({b})"), t),
+            "*" => v(format!("{a}.wrapping_mul({b})"), t),
+            "/" => v(self.falha(format!("divide_{r}({a}, {b})")), t),
+            "%" => v(self.falha(format!("resto_{r}({a}, {b})")), t),
+            "&" | "|" | "^" if !real => v(format!("({a} {o} {b})"), t),
+            _ => return Err(format!("operação {o}")),
+        })
+    }
+
+    // ---- funções anônimas ----
+
+    /// Troca `Tipo::metodo` pela função que ele representa.
+    fn sem_ref(&self, e: &E, n: usize) -> R<(Vec<String>, S)> {
+        let (a, m) = match e {
+            E::Lambda(p, c) => return Ok((p.clone(), (**c).clone())),
+            E::Ref(a, m) => (a, m),
+            _ => return Err("esperava uma função".into()),
+        };
+        let ps: Vec<String> = (0..n).map(|k| format!("x{k}")).collect();
+        let nomes: Vec<E> = ps.iter().map(|x| E::Nome(x.clone())).collect();
+        let t = self.nome_tipo(a);
+        let c = match &t {
+            Some(t) if m == "new" => E::Novo(TipoJ { nome: t.clone(), args: vec![], dims: 0 }, nomes, false),
+            Some(t) => {
+                let fixo = match self.p.acha(self.i, t) {
+                    Some(i) => self.p.cs[i].c.metodos.iter().any(|x| x.nome == *m && x.estatico && x.params.len() == n),
+                    None => matches!(t.as_str(), "Files" | "Integer" | "Long" | "Math" | "Objects" | "Boolean") || ["valueOf", "of"].contains(&m.as_str()),
+                };
+                if fixo { E::Chama(Some(a.clone()), m.clone(), nomes) } else { E::Chama(Some(Box::new(nomes[0].clone())), m.clone(), nomes[1..].to_vec()) }
+            }
+            None => E::Chama(Some(a.clone()), m.clone(), nomes),
+        };
+        Ok((ps, S::Rende(c)))
+    }
+    /// Corpo de uma função anônima: parâmetros, código e o tipo devolvido.
+    fn anonima(&mut self, e: &E, ts: &[Ty], volta: Option<Ty>, vaga: Option<String>) -> R<(String, String, Ty)> {
+        let (ps, c) = self.sem_ref(e, ts.len())?;
+        if ps.len() != ts.len() {
+            return Err("função com outro número de parâmetros".into());
+        }
+        self.escopos.push(HashMap::new());
+        let ps: Vec<String> = ps.iter().zip(ts).map(|(n, t)| {
+            let (n, t, _) = self.declara(n, t.clone());
+            format!("{n}: {}", self.p.rs(&t))
+        }).collect();
+        self.tenta.push(None);
+        self.fecho += 1;
+        let ant = (std::mem::replace(&mut self.volta, volta), std::mem::replace(&mut self.vaga_volta, vaga), std::mem::take(&mut self.o), std::mem::take(&mut self.lacos));
+        let r = match c {
+            S::Rende(x) => (|| {
+                let t = self.volta.clone();
+                let y = self.expr(&x, t.as_ref())?;
+                Ok(match t {
+                    Some(Nada) => (format!("{{ {}; Ok(()) }}", y.c), Nada),
+                    Some(t) => {
+                        let g = self.vaga_volta.clone();
+                        (format!("Ok({})", self.conv(y, &t, g.as_deref())?), t)
+                    }
+                    None => {
+                        let y = self.fecha(y);
+                        let t = y.t.clone();
+                        (format!("Ok({})", self.dono(y)), t)
+                    }
+                })
+            })(),
+            S::Bloco(b) => self.dentro(|g| {
+                g.lista(&b)?;
+                if g.volta.is_none() {
+                    g.volta = Some(Nada);
+                }
+                if g.volta == Some(Nada) { g.l("Ok(())") } else if !matches!(b.last(), Some(S::Volta(_) | S::Lanca(_))) { g.l("unreachable!()") }
+                Ok(())
+            })
+            .map(|_| (format!("{{\n{}{}}}", self.o, "    ".repeat(self.ident)), self.volta.clone().unwrap_or(Nada))),
+            _ => Err("função que não conheço".into()),
+        };
+        self.fecho -= 1;
+        self.tenta.pop();
+        self.escopos.pop();
+        (self.volta, self.vaga_volta, self.o, self.lacos) = ant;
+        let (c, t) = r?;
+        Ok((ps.join(", "), if c.starts_with("{\n") { c } else { format!("{{ {c} }}") }, t))
+    }
+    /// Função usada na hora por uma chamada da biblioteca.
+    fn fecho(&mut self, e: &E, ts: &[Ty], volta: Option<Ty>) -> R<(String, Ty)> {
+        let (p, c, t) = self.anonima(e, ts, volta, None)?;
+        Ok((format!("|{p}| -> J<{}> {c}", self.p.rs(&t)), t))
+    }
+    /// Função guardada, que leva junto o que usa.
+    fn funcao(&mut self, e: &E, i: usize) -> R<V> {
+        let m = self.p.funcional(i).ok_or("interface sem método")?;
+        let (ts, r) = (self.p.params(i, m)?, self.p.volta(i, m)?);
+        let este = std::mem::replace(&mut self.este, "este".into());
+        let x = self.anonima(e, &ts, Some(r.clone()), Some(format!("{i}#{m}:r")));
+        self.este = este;
+        let (p, c, _) = x?;
+        let d = format!("{e:?}");
+        let mut leva: Vec<String> = self.escopos.iter().flat_map(|s| s.iter()).filter(|(n, _)| d.contains(&format!("Nome({n:?})"))).map(|(_, l)| l.rust.clone()).collect();
+        leva.sort();
+        leva.dedup();
+        let mut o: String = leva.iter().map(|n| format!("let {n} = {n}.clone(); ")).collect();
+        if c.contains("este") {
+            o += &format!("let este = {}.clone(); ", self.este()?);
+        }
+        let r = self.p.rs(&r);
+        let c = format!("Rc::new(move |{p}| -> J<{r}> {c}) as {}", self.p.cs[i].rust);
+        Ok(v(if o.is_empty() { format!("({c})") } else { format!("{{ {o}{c} }}") }, Fun(i)))
+    }
+
+    // ---- chamadas ----
+
+    fn acha_metodo(&mut self, i: usize, n: &str, args: Args) -> R<Option<usize>> {
+        let c: Vec<usize> = self.p.cs[i].c.metodos.iter().enumerate().filter(|(_, m)| m.nome == n && m.params.len() == args.len()).map(|x| x.0).collect();
+        if c.len() <= 1 {
+            return Ok(c.first().copied());
+        }
+        // mais de um com o mesmo número de parâmetros: vale o que casa com os tipos
+        let mut ts = vec![];
+        for a in args {
+            ts.push(if matches!(a, E::Lambda(..) | E::Ref(..)) { None } else { Some(self.expr(a, None)?.t) });
+        }
+        let bons: Vec<usize> = c.into_iter().filter(|m| self.p.params(i, *m).is_ok_and(|p| p.iter().zip(&ts).all(|(p, t)| t.as_ref().is_none_or(|t| *t == Nulo || t.sem_opt() == p.sem_opt())))).collect();
+        if bons.len() == 1 { Ok(Some(bons[0])) } else { Err(format!("{n}: não sei qual das versões do método é")) }
+    }
+    fn argumentos(&mut self, i: usize, m: usize, args: Args) -> R<String> {
+        let ps = self.p.params(i, m)?;
+        let mut c = vec![];
+        for (k, (a, t)) in args.iter().zip(&ps).enumerate() {
+            let x = self.expr(a, Some(t))?;
+            c.push(self.conv(x, t, Some(&format!("{i}#{m}:p{k}")))?);
+        }
+        Ok(c.join(", "))
+    }
+    /// Chama um método do próprio mod. `alvo` vazio é método estático ou construtor.
+    fn do_mod(&mut self, i: usize, alvo: Option<V>, n: &str, args: Args) -> R<V> {
+        self.tem(i)?;
+        self.usa.insert(i);
+        let Some(m) = self.acha_metodo(i, n, args)? else {
+            let info = &self.p.cs[i];
+            let enu = info.c.especie == Especie::Enum;
+            let r = info.rust.clone();
+            let campo = info.c.partes.iter().any(|x| x.1 == n);
+            return match (alvo, n, args.len()) {
+                (Some(x), _, 0) if campo => Ok(self.campo(i, Some(x.c), n)?.unwrap()),
+                (Some(x), "name", 0) if enu => Ok(v(format!("{}.texto()", x.c), Str)),
+                (Some(x), "ordinal", 0) if enu => Ok(v(format!("({} as i32)", x.c), I32)),
+                (Some(x), "toString", 0) => Ok(v(self.texto(x)?, Str)),
+                (Some(x), "equals", 1) => self.igual(x, &args[0]),
+                (None, "values", 0) if enu => Ok(v(format!("Vetor::de({r}::TODOS.to_vec())"), Vet(Box::new(Cls(i))))),
+                _ => Err(format!("não achei o método {}.{n}", self.p.cs[i].c.nome)),
+            };
+        };
+        let me = self.p.cs[i].c.metodos[m].clone();
+        let a = self.argumentos(i, m, args)?;
+        let t = self.p.volta(i, m)?;
+        let k = format!("{i}#{m}");
+        let rn = self.p.metodo_rust(i, m);
+        let c = match alvo {
+            Some(x) if !me.estatico => format!("{}.{rn}({a})", x.c),
+            None if !me.estatico && !n.is_empty() => return Err(format!("chama {n} sem o objeto")),
+            _ => format!("{}::{rn}({a})", self.p.cs[i].rust),
+        };
+        self.chama.insert(k.clone());
+        let c = if self.p.lancam.contains(&k) { self.falha(c) } else { c };
+        Ok(V { vaga: Some(format!("{k}:r")).filter(|_| !n.is_empty()), ..v(c, t) })
+    }
+    fn igual(&mut self, x: V, b: &E) -> R<V> {
+        let y = self.expr(b, Some(&x.t.clone()))?;
+        let (x, y) = (self.fecha(x), self.fecha(y));
+        if y.t == Nulo {
+            return Ok(v(format!("{{ let _ = {}; false }}", self.refe(x)), Bool));
+        }
+        if y.t.sem_opt() != &x.t {
+            return Err(format!("equals entre {} e {}", self.p.nome(&x.t), self.p.nome(&y.t)));
+        }
+        if !self.p.tem_hash(&x.t) {
+            return Err(format!("equals de {}", self.p.nome(&x.t)));
+        }
+        if matches!(y.t, Opt(_)) {
+            let x = self.dono(x);
+            return Ok(v(format!("(Some({x}) == {})", y.c), Bool));
+        }
+        // String com &str: os dois lados precisam ser do mesmo jeito
+        if x.t == Str {
+            let l = |x: &V| if x.lit { x.c.clone() } else { format!("{}.as_str()", x.c) };
+            return Ok(v(format!("({} == {})", l(&x), l(&y)), Bool));
+        }
+        Ok(v(format!("({} == {})", x.c, y.c), Bool))
+    }
+
+    fn chamada(&mut self, alvo: Option<&E>, n: &str, args: Args, esp: Option<&Ty>) -> R<V> {
+        let Some(a) = alvo else {
+            let mut k = Some(self.i);
+            while let Some(i) = k {
+                if let Some(m) = self.p.cs[i].c.metodos.iter().find(|m| m.nome == n) {
+                    let fixo = m.estatico;
+                    if !fixo && i != self.i {
+                        return Err(format!("chama {n}, do objeto de fora"));
+                    }
+                    let x = if fixo { None } else { Some(V { lugar: true, ..v(self.este()?, Cls(i)) }) };
+                    return self.do_mod(i, x, n, args);
+                }
+                if i == self.i && self.p.cs[i].c.partes.iter().any(|x| x.1 == n) {
+                    let x = V { lugar: true, ..v(self.este()?, Cls(i)) };
+                    return self.do_mod(i, Some(x), n, args);
+                }
+                k = self.p.cs[i].fora;
+            }
+            return Err(format!("não achei o método {n}"));
+        };
+        if let E::Campo(s, f) = a {
+            if **s == E::Nome("System".into()) && (f == "out" || f == "err") {
+                if n != "println" && n != "print" {
+                    return Err(format!("System.{f}.{n}"));
+                }
+                let m = format!("{}{n}", if f == "err" { "e" } else { "" });
+                if args.is_empty() {
+                    return Ok(v(format!("{m}!()"), Nada));
+                }
+                let x = self.expr(&args[0], None)?;
+                let (f, a) = self.parte(x)?;
+                return Ok(v(format!("{m}!({f:?}{})", a.iter().map(|x| format!(", {x}")).collect::<String>()), Nada));
+            }
+        }
+        if let Some(t) = self.nome_tipo(a) {
+            return match self.p.acha(self.i, &t) {
+                Some(i) => self.do_mod(i, None, n, args),
+                None => self.fixa(&t, n, args, esp),
+            };
+        }
+        let x = self.expr(a, None)?;
+        let x = self.cheio(x);
+        match x.t.clone() {
+            Cls(i) => self.do_mod(i, Some(x), n, args),
+            Fun(i) => {
+                let m = self.p.funcional(i).ok_or("interface sem método")?;
+                if self.p.cs[i].c.metodos[m].nome != n {
+                    return Err(format!("não achei o método {n}"));
+                }
+                let a = self.argumentos(i, m, args)?;
+                let t = self.p.volta(i, m)?;
+                Ok(v(self.falha(format!("({})({a})", x.c)), t))
+            }
+            t => self.lib(x, &t, n, args),
+        }
+    }
+
+    /// Itens de uma lista, conjunto ou coleção: o `Vec` e o tipo de cada um.
+    fn itens(&mut self, e: &E) -> R<(String, Ty)> {
+        let x = self.expr(e, None)?;
+        let x = self.cheio(x);
+        match &x.t {
+            L("Lista" | "Conjunto" | "Colecao", a) => Ok((format!("{}.itens()", x.c), a[0].clone())),
+            Vet(a) => Ok((format!("{}.itens()", x.c), (**a).clone())),
+            t => Err(format!("esperava uma coleção, veio {}", self.p.nome(t))),
+        }
+    }
+    fn opcoes(&self, args: Args) -> R<Vec<String>> {
+        args.iter().map(|a| match a {
+            E::Campo(_, n) | E::Nome(n) => Ok(n.clone()),
+            _ => Err("opção de arquivo que não é fixa".into()),
+        }).collect()
+    }
+    fn caminho(&mut self, e: &E) -> R<String> {
+        let t = L("Caminho", vec![]);
+        let x = self.expr(e, Some(&t))?;
+        let x = self.cheio(x);
+        if x.t != t {
+            return Err(format!("esperava um caminho, veio {}", self.p.nome(&x.t)));
+        }
+        Ok(self.refe(x))
+    }
+    fn utf8(&self, args: Args) -> R<()> {
+        match args {
+            [] => Ok(()),
+            [E::Campo(_, n)] if n == "UTF_8" => Ok(()),
+            _ => Err("texto em outra codificação que não UTF-8".into()),
+        }
+    }
+
+    /// Métodos estáticos da biblioteca do Java.
+    fn fixa(&mut self, t: &str, n: &str, args: Args, esp: Option<&Ty>) -> R<V> {
+        let cam = L("Caminho", vec![]);
+        let item = |k: usize| match esp.map(Ty::sem_opt) {
+            Some(L(_, a)) => a.get(k).cloned(),
+            _ => None,
+        };
+        let f = self.p.fqn_lib(self.i, t);
+        Ok(match (f.strip_prefix("java.").unwrap_or(&f), n, args) {
+            ("nio.file.Files", "exists", [p]) => v(format!("arquivos::existe({})", self.caminho(p)?), Bool),
+            ("nio.file.Files", "isRegularFile", [p]) => v(format!("arquivos::eh_arquivo({})", self.caminho(p)?), Bool),
+            ("nio.file.Files", "isDirectory", [p]) => v(format!("arquivos::eh_pasta({})", self.caminho(p)?), Bool),
+            ("nio.file.Files", _, [p, r @ ..]) => {
+                let c = self.caminho(p)?;
+                let (c, t) = match (n, r) {
+                    ("size", []) => (format!("arquivos::tamanho({c})"), I64),
+                    ("getLastModifiedTime", []) => (format!("arquivos::mudou({c})"), L("Tempo", vec![])),
+                    ("createDirectories", []) => (format!("arquivos::cria_pastas({c})"), cam),
+                    ("delete", []) => (format!("arquivos::apaga({c})"), Nada),
+                    ("deleteIfExists", []) => (format!("arquivos::apaga_se_existe({c})"), Bool),
+                    ("readAllLines", r) => {
+                        self.utf8(r)?;
+                        (format!("arquivos::le_linhas({c})"), L("Lista", vec![Str]))
+                    }
+                    ("readString", r) => {
+                        self.utf8(r)?;
+                        (format!("arquivos::le_texto({c})"), Str)
+                    }
+                    ("readAllBytes", []) => (format!("arquivos::le_bytes({c}).map(i8s)"), Vet(Box::new(I8))),
+                    ("newInputStream", []) => (format!("arquivos::entrada({c})"), L("Entrada", vec![])),
+                    ("list", []) => (format!("arquivos::lista({c})"), L("Fluxo", vec![cam])),
+                    ("writeString", [s, r @ ..]) => {
+                        self.utf8(r)?;
+                        (format!("arquivos::escreve({c}, {}.as_bytes())", self.txt(s)?.trim_start_matches('&')), cam)
+                    }
+                    ("write", [b]) => {
+                        let b = self.como(b, &Vet(Box::new(I8)))?;
+                        (format!("arquivos::escreve({c}, &u8s(&{b}))"), cam)
+                    }
+                    ("move" | "copy", [d, o @ ..]) => {
+                        let (d, o) = (self.caminho(d)?, self.opcoes(o)?);
+                        let tem = |x: &str| o.iter().any(|y| y == x);
+                        if let Some(x) = o.iter().find(|x| !["ATOMIC_MOVE", "REPLACE_EXISTING"].contains(&x.as_str())) {
+                            return Err(format!("opção {x} do Files.{n}"));
+                        }
+                        (if n == "move" { format!("arquivos::move_para({c}, {d}, {}, {})", tem("ATOMIC_MOVE"), tem("REPLACE_EXISTING")) } else { format!("arquivos::copia({c}, {d}, {})", tem("REPLACE_EXISTING")) }, cam)
+                    }
+                    _ => return Err(format!("usa Files.{n}")),
+                };
+                v(self.falha(c), t)
+            }
+            ("nio.channels.FileChannel", "open", [p, o @ ..]) => {
+                let (c, o) = (self.caminho(p)?, self.opcoes(o)?);
+                let tem = |x: &str| o.iter().any(|y| y == x);
+                if let Some(x) = o.iter().find(|x| !["CREATE", "WRITE", "READ", "TRUNCATE_EXISTING"].contains(&x.as_str())) {
+                    return Err(format!("opção {x} do FileChannel.open"));
+                }
+                if tem("READ") && tem("WRITE") {
+                    return Err("canal de leitura e escrita juntas".into());
+                }
+                v(self.falha(format!("arquivos::abre({c}, {}, {}, {})", tem("CREATE"), tem("WRITE"), tem("TRUNCATE_EXISTING"))), L("Canal", vec![]))
+            }
+            ("nio.file.Path", "of", [p]) | ("nio.file.Paths", "get", [p]) => {
+                let p = self.txt(p)?;
+                v(self.falha(format!("Caminho::de({p})")), cam)
+            }
+            ("util.List" | "util.Set", "copyOf", [c]) => {
+                let (c, x) = self.itens(c)?;
+                if f.ends_with("List") { v(format!("Lista::fixa({c})"), L("Lista", vec![x])) } else { v(format!("Conjunto::fixo({c})"), L("Conjunto", vec![x])) }
+            }
+            ("util.List" | "util.Set", "of", _) => {
+                let x = match (item(0), args.first()) {
+                    (_, Some(a)) => {
+                        let t = self.expr(a, item(0).as_ref())?.t;
+                        if t == Nulo { return Err("null numa lista fixa".into()) } else { t.sem_opt().clone() }
+                    }
+                    (Some(t), None) => t,
+                    _ => return Err(format!("{t}.of() sem dizer o tipo")),
+                };
+                let mut c = vec![];
+                for a in args {
+                    c.push(self.como(a, &x)?);
+                }
+                let c = format!("vec![{}]", c.join(", "));
+                let r = self.p.rs(&x);
+                if f.ends_with("List") { v(format!("Lista::<{r}>::fixa({c})"), L("Lista", vec![x])) } else { v(format!("Conjunto::<{r}>::fixo({c})"), L("Conjunto", vec![x])) }
+            }
+            ("util.Map", "of", _) if args.len() % 2 == 0 => {
+                let (a, b) = match (item(0), item(1), args) {
+                    (Some(a), Some(b), _) => (a, b),
+                    (_, _, [a, b, ..]) => (self.expr(a, None)?.t, self.expr(b, None)?.t),
+                    _ => return Err("Map.of() sem dizer o tipo".into()),
+                };
+                let mut c = vec![];
+                for x in args.chunks(2) {
+                    c.push(format!("({}, {})", self.como(&x[0], &a)?, self.como(&x[1], &b)?));
+                }
+                v(format!("Mapa::<{}, {}>::fixo(vec![{}])", self.p.rs(&a), self.p.rs(&b), c.join(", ")), L("Mapa", vec![a, b]))
+            }
+            ("util.Optional", "empty", []) => {
+                let t = item(0).ok_or("Optional.empty() sem dizer o tipo")?;
+                v(format!("None::<{}>", self.p.rs(&t)), L("Option", vec![t]))
+            }
+            ("util.Optional", "of", [a]) => {
+                let x = self.expr(a, item(0).as_ref())?;
+                let x = self.cheio(x);
+                let t = x.t.clone();
+                v(format!("Some({})", self.dono(x)), L("Option", vec![t]))
+            }
+            ("util.Optional", "ofNullable", [a]) => {
+                let x = self.expr(a, item(0).as_ref())?;
+                let t = x.t.sem_opt().clone();
+                v(self.conv(x, &t.clone().com_opt(), None)?, L("Option", vec![t]))
+            }
+            ("lang.String", "valueOf", [a]) => {
+                let x = self.expr(a, None)?;
+                let p = self.parte(x)?;
+                V { fmt: Some(p), ..v("", Str) }
+            }
+            ("lang.String", "join", [s, c]) => {
+                let s = self.txt(s)?;
+                let (c, x) = self.itens(c)?;
+                if x != Str {
+                    return Err("String.join de algo que não é texto".into());
+                }
+                v(format!("{c}.join({s})"), Str)
+            }
+            ("lang.Integer" | "lang.Long", "parseInt" | "parseLong", [a]) => {
+                let (a, t) = (self.txt(a)?, if f.ends_with("Integer") { I32 } else { I64 });
+                v(self.falha(format!("le_numero::<{}>({a})", self.p.rs(&t))), t)
+            }
+            ("lang.Integer" | "lang.Long", "toString", [a]) => {
+                let a = self.como(a, if f.ends_with("Integer") { &I32 } else { &I64 })?;
+                v(format!("{a}.texto()"), Str)
+            }
+            ("lang.Math", "max" | "min", [a, b]) => {
+                let (a, b) = (self.expr(a, None)?, self.expr(b, None)?);
+                let (a, b) = (self.cheio(a), self.cheio(b));
+                let t = maior(&a.t, &b.t);
+                if !a.t.num() || !b.t.num() || matches!(t, F32 | F64) {
+                    return Err(format!("Math.{n} de número real"));
+                }
+                let r = self.p.rs(&t);
+                v(format!("({} as {r}).{n}({})", self.conv(a, &t, None)?, self.conv(b, &t, None)?), t)
+            }
+            ("util.Objects", "requireNonNull", [a]) => {
+                let x = self.expr(a, esp)?;
+                self.cheio(x)
+            }
+            ("nio.ByteBuffer", "wrap", [a]) => v(format!("Bytes::de(&{})", self.como(a, &Vet(Box::new(I8)))?), L("Bytes", vec![])),
+            ("security.MessageDigest", "getInstance", [a]) => {
+                let a = self.txt(a)?;
+                v(self.falha(format!("Soma::nova({a})")), L("Soma", vec![]))
+            }
+            ("util.HexFormat", "of", []) => v("()", L("Hexa", vec![])),
+            ("lang.Thread", "sleep", [a]) => {
+                let a = self.como(a, &I64)?;
+                v(format!("std::thread::sleep(std::time::Duration::from_millis({a} as u64))"), Nada)
+            }
+            ("lang.Thread", "currentThread", []) => v("()", L("Linha", vec![])),
+            ("lang.System", "currentTimeMillis", []) => v("(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))", I64),
+            _ => return Err(format!("usa {t}.{n}{}", self.p.origem(self.i, t))),
+        })
+    }
+
+    /// Métodos dos objetos da biblioteca do Java.
+    fn lib(&mut self, x: V, t: &Ty, n: &str, args: Args) -> R<V> {
+        let cam = || L("Caminho", vec![]);
+        if n == "equals" && args.len() == 1 {
+            return self.igual(x, &args[0]);
+        }
+        if n == "toString" && args.is_empty() && !t.copia() {
+            return Ok(v(self.texto(x)?, Str));
+        }
+        let c = x.c.clone();
+        let s = if x.lit { c.clone() } else { format!("&{c}") };
+        let nao = |g: &Self| format!("usa {}.{n}", g.p.nome(t));
+        Ok(match (t, n, args) {
+            (Str, "length", []) => v(format!("tamanho({s})"), I32),
+            (Str, "isEmpty", []) => v(format!("{c}.is_empty()"), Bool),
+            (Str, "isBlank", []) => v(format!("em_branco({s})"), Bool),
+            (Str, "strip", []) => v(format!("apara({s})"), Str),
+            (Str, "toLowerCase" | "toUpperCase", [E::Campo(_, l)]) if l == "ROOT" => v(format!("{c}.{}()", if n == "toLowerCase" { "to_lowercase" } else { "to_uppercase" }), Str),
+            (Str, "contains" | "startsWith" | "endsWith", [a]) => {
+                let a = self.txt(a)?;
+                v(format!("{c}.{}({}{a})", match n { "contains" => "contains", "startsWith" => "starts_with", _ => "ends_with" }, if a.starts_with('&') { "&*" } else { "" }).replace("&*&", "&*"), Bool)
+            }
+            (Str, "equalsIgnoreCase", [a]) => {
+                let a = self.txt(a)?;
+                v(format!("({c}.to_lowercase() == ({a}).to_lowercase())"), Bool)
+            }
+            (Str, "indexOf" | "lastIndexOf", [a]) => {
+                let a = self.expr(a, Some(&Str))?;
+                let f = if n == "indexOf" { "acha" } else { "acha_ultimo" };
+                let a = match a.t {
+                    U16 | I32 => format!("&({} as u16).texto()", a.c),
+                    _ => self.refe(a),
+                };
+                v(format!("{f}({s}, {a})"), I32)
+            }
+            (Str, "charAt", [a]) => {
+                let a = self.como(a, &I32)?;
+                v(self.falha(format!("letra({s}, {a})")), U16)
+            }
+            (Str, "substring", [a]) => {
+                let a = self.como(a, &I32)?;
+                v(self.falha(format!("pedaco({s}, {a}, tamanho({s}))")), Str)
+            }
+            (Str, "substring", [a, b]) => {
+                let (a, b) = (self.como(a, &I32)?, self.como(b, &I32)?);
+                v(self.falha(format!("pedaco({s}, {a}, {b})")), Str)
+            }
+            (Str, "replace", [a, b]) => {
+                let mut p = vec![];
+                for e in [a, b] {
+                    let y = self.expr(e, Some(&Str))?;
+                    p.push(if y.t == U16 { format!("&({}).texto()", y.c) } else { self.refe(y) });
+                }
+                v(format!("{c}.replace({}, {})", p[0].replacen('&', "&*", 1).as_str(), p[1]), Str)
+            }
+            (Str, "split", [E::Txt(e), r @ ..]) => {
+                // o separador é uma expressão regular; só vai quando é texto comum
+                if e.is_empty() || e.chars().any(|c| "\\[](){}.*+?^$|".contains(c)) {
+                    return Err(format!("split com a expressão regular {e:?}"));
+                }
+                let l = match r {
+                    [] => "0".into(),
+                    [l] => self.como(l, &I32)?,
+                    _ => return Err(nao(self)),
+                };
+                v(format!("corta({s}, {e:?}, {l})"), Vet(Box::new(Str)))
+            }
+            (Str, "getBytes", a) if !a.is_empty() => {
+                self.utf8(a)?;
+                v(format!("bytes({s})"), Vet(Box::new(I8)))
+            }
+            (Str, "chars", []) => v(format!("letras({s})"), L("Fluxo", vec![I32])),
+            (Ex(_), "getMessage", []) => v(format!("{c}.msg.clone()"), Str.com_opt()),
+            (Ex(_), "printStackTrace", []) => v(format!("eprintln!(\"{{}}\", {c}.texto())"), Nada),
+            (L("Montador", _), "append", [a]) => {
+                let y = self.expr(a, None)?;
+                let p = self.parte(y)?;
+                let y = self.dono(V { fmt: Some(p), ..v("", Str) });
+                v(format!("{c}.poe({y})"), t.clone())
+            }
+            (L("Montador", _), "length", []) => v(format!("tamanho(&{c}.texto())"), I32),
+            (L("Tempo", _), "toMillis", []) => v(c, I64),
+            (L("Linha", _), "interrupt", []) => v("()", Nada),
+            (L("Hexa", _), "formatHex", [a]) => v(format!("hexa(&{})", self.como(a, &Vet(Box::new(I8)))?), Str),
+            (L("Soma", _), "digest", []) => v(format!("{c}.fecha()"), Vet(Box::new(I8))),
+            (L("Soma", _), "update", [a]) => v(format!("{c}.poe(&{})", self.como(a, &Vet(Box::new(I8)))?), Nada),
+            (L("Entrada", _), "getMessageDigest", []) => v(self.falha(format!("{c}.soma().ok_or_else(nulo)")), L("Soma", vec![])),
+            (L("Entrada", _), "readAllBytes", []) => v(self.falha(format!("{c}.tudo().map(i8s)")), Vet(Box::new(I8))),
+            (L("Entrada", _), "transferTo", [E::Chama(Some(_), m, _)]) if m == "nullOutputStream" => v(self.falha(format!("{c}.tudo().map(|x| x.len() as i64)")), I64),
+            (L("Bytes", _), "hasRemaining", []) => v(format!("{c}.resta()"), Bool),
+            (L("Bytes", _), "getInt" | "getLong", [a]) => {
+                let a = self.como(a, &I32)?;
+                let (m, t) = if n == "getInt" { ("int", I32) } else { ("long", I64) };
+                v(self.falha(format!("{c}.{m}({a})")), t)
+            }
+            (L("Canal", _), "write", [a]) => {
+                let a = self.como(a, &L("Bytes", vec![]))?;
+                v(self.falha(format!("{c}.escreve(&{a})")), I32)
+            }
+            (L("Canal", _), "force", [_]) => v(self.falha(format!("{c}.grava()")), Nada),
+            (L("Canal", _), "tryLock", []) => v(self.falha(format!("{c}.tranca()")), L("Tranca", vec![]).com_opt()),
+            (L("Caminho", _), "getFileName", []) => v(format!("{c}.nome()"), cam().com_opt()),
+            (L("Caminho", _), "getParent", []) => v(format!("{c}.pai()"), cam().com_opt()),
+            (L("Caminho", _), "toAbsolutePath", []) => v(format!("{c}.absoluto()"), cam()),
+            (L("Caminho", _), "normalize", []) => v(format!("{c}.normal()"), cam()),
+            (L("Caminho", _), "startsWith", [a]) => {
+                let y = self.expr(a, None)?;
+                let y = self.cheio(y);
+                if y.t != cam() {
+                    return Err("startsWith de caminho com texto".into());
+                }
+                v(format!("{c}.comeca({})", self.refe(y)), Bool)
+            }
+            (L("Caminho", _), "relativize", [a]) => {
+                let a = self.caminho(a)?;
+                v(self.falha(format!("{c}.relativo({a})")), cam())
+            }
+            (L("Caminho", _), "resolve" | "resolveSibling", [a]) => {
+                let y = self.expr(a, None)?;
+                let y = self.cheio(y);
+                match &y.t {
+                    Str => {
+                        let y = self.refe(y);
+                        v(self.falha(format!("{c}.{}({y})", if n == "resolve" { "junta" } else { "irmao" })), cam())
+                    }
+                    k if *k == cam() && n == "resolve" => v(format!("{c}.junta_caminho({})", self.refe(y)), cam()),
+                    _ => return Err(nao(self)),
+                }
+            }
+            (L("Lista" | "Conjunto" | "Colecao", a), _, _) => return self.colecao(&c, t, &a[0].clone(), n, args),
+            (L("Mapa", a), _, _) => {
+                let (k, w) = (a[0].clone(), a[1].clone());
+                match (n, args) {
+                    ("get", [a]) => v(format!("{c}.em(&{})", self.como(a, &k)?), w.com_opt()),
+                    ("containsKey", [a]) => v(format!("{c}.tem(&{})", self.como(a, &k)?), Bool),
+                    ("getOrDefault", [a, b]) => {
+                        let (a, b) = (self.como(a, &k)?, self.como(b, &w)?);
+                        v(format!("{{ let padrao = {b}; {c}.em(&{a}).unwrap_or(padrao) }}"), w)
+                    }
+                    ("put", [a, b]) => {
+                        let (a, b) = (self.como(a, &k)?, self.como(b, &w)?);
+                        v(self.falha(format!("{c}.poe({a}, {b})")), w.com_opt())
+                    }
+                    ("remove", [a]) => {
+                        let a = self.como(a, &k)?;
+                        v(self.falha(format!("{c}.tira(&{a})")), w.com_opt())
+                    }
+                    ("size", []) => v(format!("{c}.tam()"), I32),
+                    ("isEmpty", []) => v(format!("({c}.tam() == 0)"), Bool),
+                    ("keySet", []) => v(format!("{c}.chaves()"), L("Conjunto", vec![k])),
+                    _ => return Err(nao(self)),
+                }
+            }
+            (L("Option", a), _, _) => {
+                let i = a[0].clone();
+                let d = self.dono(x);
+                match (n, args) {
+                    ("isPresent", []) => v(format!("{c}.is_some()"), Bool),
+                    ("isEmpty", []) => v(format!("{c}.is_none()"), Bool),
+                    ("get" | "orElseThrow", []) => v(self.falha(format!("{d}.ok_or_else(|| Ex::nova(\"java.util.NoSuchElementException\", Some(\"No value present\".into())))")), i),
+                    ("orElse", [E::Nulo]) => v(d, i.com_opt()),
+                    ("orElse", [a]) => v(format!("{{ let padrao = {}; {d}.unwrap_or(padrao) }}", self.como(a, &i)?), i),
+                    ("ifPresent", [f]) => {
+                        let f = self.fecho(f, &[i], Some(Nada))?.0;
+                        v(self.falha(format!("{d}.map({f}).transpose()")), Nada)
+                    }
+                    ("map", [f]) => {
+                        let (f, r) = self.fecho(f, &[i], None)?;
+                        if matches!(r, Opt(_) | Nulo) {
+                            return Err("Optional.map que pode dar null".into());
+                        }
+                        v(self.falha(format!("{d}.map({f}).transpose()")), L("Option", vec![r]))
+                    }
+                    ("filter", [f]) => {
+                        let f = self.fecho(f, &[i], Some(Bool))?.0;
+                        v(self.falha(format!("Fluxo::de({d}.into_iter().collect()).filtra({f}).primeiro()")), t.clone())
+                    }
+                    _ => return Err(nao(self)),
+                }
+            }
+            (L("Fluxo", a), _, _) => {
+                let i = a[0].clone();
+                match (n, args) {
+                    ("filter", [f]) => v(format!("{c}.filtra({})", self.fecho(f, &[i], Some(Bool))?.0), t.clone()),
+                    ("map" | "mapToObj", [f]) => {
+                        let (f, r) = self.fecho(f, &[i], None)?;
+                        v(format!("{c}.troca({f})"), L("Fluxo", vec![r]))
+                    }
+                    ("anyMatch" | "allMatch" | "noneMatch", [f]) => {
+                        let f = self.fecho(f, &[i], Some(Bool))?.0;
+                        let r = self.falha(format!("{c}.{}({f})", if n == "allMatch" { "todos" } else { "algum" }));
+                        v(if n == "noneMatch" { format!("!{r}") } else { r }, Bool)
+                    }
+                    ("forEach" | "forEachOrdered", [f]) => {
+                        let f = self.fecho(f, &[i], Some(Nada))?.0;
+                        v(self.falha(format!("{c}.cada({f})")), Nada)
+                    }
+                    ("toList", []) => v(format!("Lista::fixa({})", self.falha(format!("{c}.itens()"))), L("Lista", vec![i])),
+                    ("findFirst", []) => v(self.falha(format!("{c}.primeiro()")), L("Option", vec![i])),
+                    ("count", []) => v(self.falha(format!("{c}.conta()")), I64),
+                    ("sorted", []) => v(self.falha(format!("{c}.ordena()")), t.clone()),
+                    ("distinct", []) => v(format!("{c}.unicos()"), t.clone()),
+                    ("limit" | "skip", [a]) => v(format!("{c}.{}({})", if n == "limit" { "ate" } else { "pula" }, self.como(a, &I64)?), t.clone()),
+                    _ => return Err(format!("usa Stream.{n}")),
+                }
+            }
+            _ => return Err(nao(self)),
+        })
+    }
+
+    fn colecao(&mut self, c: &str, t: &Ty, i: &Ty, n: &str, args: Args) -> R<V> {
+        let (lista, colecao) = (matches!(t, L("Lista", _)), matches!(t, L("Colecao", _)));
+        Ok(match (n, args) {
+            ("size", []) => v(format!("{c}.tam()"), I32),
+            ("isEmpty", []) => v(format!("{c}.{}()", if matches!(t, L("Conjunto", _)) { "vazio" } else { "vazia" }), Bool),
+            ("contains", [a]) => v(format!("{c}.tem(&{})", self.como(a, i)?), Bool),
+            ("stream", []) => v(format!("Fluxo::de({c}.itens())"), L("Fluxo", vec![i.clone()])),
+            ("forEach", [f]) => {
+                let f = self.fecho(f, &[i.clone()], Some(Nada))?.0;
+                v(self.falha(format!("Fluxo::de({c}.itens()).cada({f})")), Nada)
+            }
+            _ if colecao => return Err(format!("usa Collection.{n}")),
+            ("add", [a]) => {
+                let a = self.como(a, i)?;
+                v(self.falha(format!("{c}.poe({a})")), Bool)
+            }
+            ("addAll" | "removeAll", [a]) if n == "addAll" || !lista => {
+                let (a, k) = self.itens(a)?;
+                if k != *i {
+                    return Err(format!("{n} com itens de outro tipo"));
+                }
+                v(self.falha(format!("{c}.{}({a})", if n == "addAll" { "poe_todos" } else { "tira_todos" })), Bool)
+            }
+            ("clear", []) => v(self.falha(format!("{c}.limpa()")), Nada),
+            ("remove", [a]) if lista && *i != I32 && self.expr(a, None)?.t.num() => {
+                let a = self.como(a, &I32)?;
+                v(self.falha(format!("{c}.tira_em({a})")), i.clone())
+            }
+            ("remove", [a]) => {
+                let a = self.como(a, i)?;
+                v(self.falha(format!("{c}.tira(&{a})")), Bool)
+            }
+            ("get", [a]) if lista => {
+                let a = self.como(a, &I32)?;
+                v(self.falha(format!("{c}.em({a})")), i.clone())
+            }
+            ("add" | "set", [a, b]) if lista => {
+                let (a, b) = (self.como(a, &I32)?, self.como(b, i)?);
+                let (m, t) = if n == "add" { ("poe_em", Nada) } else { ("muda", i.clone()) };
+                v(self.falha(format!("{c}.{m}({a}, {b})")), t)
+            }
+            ("getFirst" | "getLast" | "removeFirst" | "removeLast", []) if lista => {
+                let m = match n {
+                    "getFirst" => "primeiro",
+                    "getLast" => "ultimo",
+                    "removeFirst" => "tira_primeiro",
+                    _ => "tira_ultimo",
+                };
+                v(self.falha(format!("{c}.{m}()")), i.clone())
+            }
+            ("indexOf", [a]) if lista => v(format!("{c}.onde(&{})", self.como(a, i)?), I32),
+            // só vai quando o resultado é lido na hora; guardado, ele acompanharia a lista
+            ("reversed", []) if lista => v(format!("{c}.virada()"), t.clone()),
+            ("subList", [a, b]) if lista => {
+                let (a, b) = (self.como(a, &I32)?, self.como(b, &I32)?);
+                v(self.falha(format!("{c}.pedaco({a}, {b})")), t.clone())
+            }
+            _ => return Err(format!("usa {}.{n}", self.p.nome(t))),
+        })
+    }
+
+    fn novo_obj(&mut self, t: &TipoJ, args: Args, esp: Option<&Ty>) -> R<V> {
+        if let Some(i) = self.p.acha(self.i, &t.nome) {
+            return self.do_mod(i, None, "", args);
+        }
+        let f = self.p.fqn_lib(self.i, &t.nome);
+        if excecao(&f) {
+            let n = format!("{f:?}");
+            return Ok(v(
+                match args {
+                    [] => format!("Ex::nova({n}, None)"),
+                    [a, r @ ..] if r.len() < 2 => {
+                        let x = self.expr(a, None)?;
+                        let c = if matches!(x.t, Ex(_)) {
+                            format!("Ex::por({n}, {})", self.dono(x))
+                        } else if x.t == Nulo {
+                            format!("Ex::nova({n}, None)")
+                        } else {
+                            format!("Ex::nova({n}, {})", self.conv(x, &Str.com_opt(), None)?)
+                        };
+                        match r {
+                            [b] => {
+                                let y = self.expr(b, None)?;
+                                if !matches!(y.t, Ex(_)) {
+                                    return Err(format!("new {} com esses argumentos", t.nome));
+                                }
+                                format!("{c}.com_causa({})", self.dono(y))
+                            }
+                            _ => c,
+                        }
+                    }
+                    _ => return Err(format!("new {} com esses argumentos", t.nome)),
+                },
+                Ex(f),
+            ));
+        }
+        let item = |g: &Self, k: usize| -> Option<Ty> {
+            match (t.args.get(k), esp.map(Ty::sem_opt)) {
+                (Some(x), _) => g.p.tipo(g.i, x).ok(),
+                (_, Some(L(_, a))) => a.get(k).cloned(),
+                _ => None,
+            }
+        };
+        Ok(match (f.strip_prefix("java.").unwrap_or(&f), args) {
+            ("util.ArrayList" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet", a) if a.len() < 2 => {
+                let (c, x) = match a {
+                    [a] if self.expr(a, None).is_ok_and(|x| x.t != I32) => self.itens(a)?,
+                    _ => ("vec![]".into(), item(self, 0).ok_or_else(|| format!("new {} sem dizer o tipo", t.nome))?),
+                };
+                let r = self.p.rs(&x);
+                match f.as_str() {
+                    "java.util.ArrayList" => v(format!("Lista::<{r}>::nova({c})"), L("Lista", vec![x])),
+                    "java.util.TreeSet" => v(format!("Conjunto::<{r}>::ordenado({c})"), L("Conjunto", vec![x])),
+                    _ => v(format!("Conjunto::<{r}>::novo({c})"), L("Conjunto", vec![x])),
+                }
+            }
+            ("util.HashMap" | "util.LinkedHashMap", []) => {
+                let (a, b) = (item(self, 0), item(self, 1));
+                let (a, b) = a.zip(b).ok_or_else(|| format!("new {} sem dizer o tipo", t.nome))?;
+                v(format!("Mapa::<{}, {}>::novo(vec![])", self.p.rs(&a), self.p.rs(&b)), L("Mapa", vec![a, b]))
+            }
+            ("lang.StringBuilder", []) => v("Montador::default()", L("Montador", vec![])),
+            ("lang.StringBuilder", [a]) if !matches!(a, E::Int(_)) => v(format!("Montador::novo({})", self.txt(a)?), L("Montador", vec![])),
+            ("lang.String", [a, c]) => {
+                self.utf8(std::slice::from_ref(c))?;
+                v(format!("de_utf8(&{})", self.como(a, &Vet(Box::new(I8)))?), Str)
+            }
+            ("security.DigestInputStream", [a, b]) => {
+                let (a, b) = (self.como(a, &L("Entrada", vec![]))?, self.como(b, &L("Soma", vec![]))?);
+                v(format!("{a}.com_soma({b})"), L("Entrada", vec![]))
+            }
+            _ => return Err(format!("usa new {}{}", t.nome, self.p.origem(self.i, &t.nome))),
+        })
+    }
+
+    // ---- comandos ----
+
+    fn corpo(&mut self, m: usize, me: &Metodo, ps: &[Ty], r: &Ty) -> R<()> {
+        let c = me.corpo.clone().ok_or("método sem corpo")?;
+        self.corpo = format!("{c:?}");
+        for (k, ((_, n), t)) in me.params.iter().zip(ps).enumerate() {
+            let vaga = format!("{}#{m}:p{k}", self.i);
+            self.escopos[0].insert(n.clone(), Local { rust: cobra(n), t: t.clone(), vaga });
+        }
+        self.escopos.push(HashMap::new());
+        self.volta = Some(r.clone());
+        self.vaga_volta = Some(format!("{}:r", self.chave));
+        if me.nome.is_empty() {
+            return self.construtor(&c);
+        }
+        self.lista(&c)?;
+        if *r == Nada {
+            if self.p.lancam.contains(&self.chave) {
+                self.l("Ok(())");
+            }
+        } else if !matches!(c.last(), Some(S::Volta(_) | S::Lanca(_))) {
+            self.l("unreachable!()");
+        }
+        Ok(())
+    }
+    fn fim(&mut self, x: &str) {
+        let s = if self.p.lancam.contains(&self.chave) { format!("Ok({x})") } else { x.into() };
+        self.l(s);
+    }
+    fn construtor(&mut self, c: &[S]) -> R<()> {
+        let i = self.i;
+        if self.p.cs[i].c.especie == Especie::Enum {
+            return Err("construtor de enum".into());
+        }
+        if let Some(S::Expr(E::Ctor(false, a))) = c.first() {
+            let x = self.do_mod(i, None, "", a)?;
+            if c.len() > 1 {
+                return Err("construtor que chama outro e continua".into());
+            }
+            self.fim(&x.c);
+            return Ok(());
+        }
+        self.pre = Some(HashSet::new());
+        let sup = match c.first() {
+            Some(S::Expr(E::Ctor(true, a))) => Some(a.clone()),
+            _ => None,
+        };
+        if self.p.cs[i].excecao {
+            let m = self.p.cs[i].c.mae.clone().ok_or("exceção sem mãe")?;
+            let x = self.novo_obj(&m, &sup.clone().unwrap_or_default(), None)?;
+            if c.len() > sup.is_some() as usize {
+                return Err("exceção com código no construtor".into());
+            }
+            let f = self.p.cs[i].fqn.clone();
+            self.fim(&format!("{}.filha({f:?})", x.c));
+            return Ok(());
+        }
+        if sup.as_ref().is_some_and(|a| !a.is_empty()) {
+            return Err("super com argumentos".into());
+        }
+        let c = &c[sup.is_some() as usize..];
+        let campos = self.p.campos(i);
+        for f in &campos {
+            if let Some(e) = &f.valor {
+                self.preenche(f, e)?;
+            }
+        }
+        let alvo = |s: &S| match s {
+            S::Expr(E::Atrib(o, a, b)) if o == "=" => match &**a {
+                E::Campo(t, n) if **t == E::Este => Some((n.clone(), (**b).clone())),
+                E::Nome(n) if campos.iter().any(|f| f.nome == *n) => Some((n.clone(), (**b).clone())),
+                _ => None,
+            },
+            _ => None,
+        };
+        let corte = c.iter().rposition(|s| alvo(s).is_some()).map_or(0, |x| x + 1);
+        for s in &c[..corte] {
+            match alvo(s) {
+                Some((n, e)) => {
+                    let f = campos.iter().find(|f| f.nome == n).ok_or_else(|| format!("não achei o campo {n}"))?;
+                    self.preenche(f, &e)?;
+                }
+                None => self.comando(s)?,
+            }
+        }
+        let feitos = self.pre.take().unwrap_or_default();
+        let mut o = vec![];
+        for f in &campos {
+            let n = cobra(&f.nome);
+            let l = format!("f_{}", n.trim_start_matches("r#"));
+            let t = self.p.campo_ty(i, f)?;
+            let x = if feitos.contains(&f.nome) {
+                l
+            } else if f.fim {
+                return Err(format!("não sei onde {} é preenchido", f.nome));
+            } else if t.num() {
+                format!("0 as {}", self.p.rs(&t))
+            } else if t == Bool {
+                "false".into()
+            } else {
+                self.p.anula(&format!("{i}.{}", f.nome));
+                "None".into()
+            };
+            o.push(if f.fim { format!("{n}: {x}") } else { format!("{n}: RefCell::new({x})") });
+        }
+        let x = format!("Rc::new(Self {{ {} }})", o.join(", "));
+        if corte == c.len() {
+            self.fim(&x);
+            return Ok(());
+        }
+        self.l(format!("let este = {x};"));
+        self.este = "este".into();
+        self.volta = Some(Nada);
+        if self.corpo.contains("Volta(None)") {
+            return Err("construtor que volta no meio".into());
+        }
+        self.lista(&c[corte..])?;
+        self.fim("este");
+        Ok(())
+    }
+    fn preenche(&mut self, f: &Campo, e: &E) -> R<()> {
+        let t = self.p.campo_ty(self.i, f)?;
+        let x = self.expr(e, Some(&t))?;
+        let x = self.conv(x, &t, Some(&format!("{}.{}", self.i, f.nome)))?;
+        let n = cobra(&f.nome);
+        self.l(format!("let f_{}: {} = {x};", n.trim_start_matches("r#"), self.p.rs(&t)));
+        self.pre.as_mut().ok_or("campo depois do objeto pronto")?.insert(f.nome.clone());
+        Ok(())
+    }
+
+    fn lista(&mut self, c: &[S]) -> R<()> {
+        c.iter().try_for_each(|s| self.comando(s))
+    }
+    /// O corpo de um `if` ou laço, sem as chaves.
+    fn miolo(&mut self, s: &S) -> R<()> {
+        self.dentro(|g| if let S::Bloco(b) = s { g.lista(b) } else { g.comando(s) })
+    }
+    fn laco(&mut self, s: &S, cab: &str, passo: Option<&[E]>) -> R<()> {
+        let d = format!("{s:?}");
+        let java = self.rotulo.take();
+        let q = self.novo_rot("laco");
+        let sai = d.contains("Quebra(") || d.contains("Segue(");
+        let volta = passo.filter(|_| d.contains("Segue(")).map(|_| self.novo_rot("passo"));
+        self.l(format!("{}{cab} {{", if sai { format!("{q}: ") } else { String::new() }));
+        self.lacos.push(Laco { java, segue: volta.as_ref().map_or(format!("continue {q}"), |p| format!("break {p}")), quebra: q });
+        if let Some(p) = &volta {
+            self.ident += 1;
+            self.l(format!("{p}: {{"));
+        }
+        let r = self.miolo(s);
+        if volta.is_some() {
+            self.l("}");
+            self.ident -= 1;
+        }
+        self.lacos.pop();
+        r?;
+        for e in passo.unwrap_or_default() {
+            self.ident += 1;
+            let r = self.comando(&S::Expr(e.clone()));
+            self.ident -= 1;
+            r?;
+        }
+        self.l("}");
+        Ok(())
+    }
+
+    fn comando(&mut self, s: &S) -> R<()> {
+        match s {
+            S::Bloco(_) => {
+                self.l("{");
+                self.miolo(s)?;
+                self.l("}");
+            }
+            S::Fora(m) => return Err(m.clone()),
+            S::Local(t, n, e) => {
+                let base = if t.nome == "var" {
+                    let e = e.as_ref().ok_or("var sem valor")?;
+                    self.expr(e, None)?.t
+                } else {
+                    self.p.tipo(self.i, t)?
+                };
+                // o valor é lido antes de o nome novo existir
+                let k = self.vistos.get(n).copied().unwrap_or(0) + 1;
+                let vaga = format!("{}:{n}{k}", self.chave);
+                let ty = self.p.com_vaga(base.clone(), &vaga);
+                let x = match e {
+                    Some(e) => {
+                        let x = self.expr(e, Some(&ty))?;
+                        let x = self.fecha(x);
+                        if matches!(x.t, Opt(_)) && !matches!(ty, Opt(_)) && !ty.copia() {
+                            self.p.anula(&vaga);
+                        }
+                        Some(self.conv(x, &ty, Some(&vaga))?)
+                    }
+                    None => None,
+                };
+                let m = if muda(&self.corpo, n) { "mut " } else { "" };
+                if self.vistos.get(n).copied().unwrap_or(0) + 1 != k {
+                    return Err(format!("nome {n} repetido"));
+                }
+                let (r, ty, _) = self.declara(n, base);
+                let ty = self.p.rs(&ty);
+                self.l(match x {
+                    Some(x) => format!("let {m}{r}: {ty} = {x};"),
+                    None => format!("let {m}{r}: {ty};"),
+                });
+            }
+            S::Expr(e) => {
+                let c = match e {
+                    E::Atrib(o, a, b) => self.atrib(o, a, b)?.0,
+                    E::Un(o, a) | E::Pos(o, a) if o == "++" || o == "--" => self.atrib(if o == "++" { "+=" } else { "-=" }, a, &E::Int(1))?.0,
+                    E::Chama(..) | E::Novo(..) => {
+                        let x = self.expr(e, None)?;
+                        self.fecha(x).c
+                    }
+                    _ => return Err("comando que não conheço".into()),
+                };
+                self.l(format!("{c};"));
+            }
+            S::Se(c, a, b) => {
+                let c = self.cond(c)?;
+                self.l(format!("if {c} {{"));
+                self.miolo(a)?;
+                if let Some(b) = b {
+                    self.l("} else {");
+                    self.miolo(b)?;
+                }
+                self.l("}");
+            }
+            S::Enquanto(c, s) => {
+                let c = self.cond(c)?;
+                self.laco(s, &if c == "true" { "loop".into() } else { format!("while {c}") }, None)?;
+            }
+            S::Faz(..) => return Err("do ... while".into()),
+            S::Para(a, c, u, s) => {
+                self.l("{");
+                self.dentro(|g| {
+                    let r = g.rotulo.take();
+                    g.lista(a)?;
+                    g.rotulo = r;
+                    let c = c.as_ref().map(|c| g.cond(c)).transpose()?;
+                    g.laco(s, &c.map_or("loop".into(), |c| format!("while {c}")), Some(u))
+                })?;
+                self.l("}");
+            }
+            S::Cada(t, n, e, s) => {
+                let (c, i) = self.itens(e)?;
+                let t = if t.nome == "var" { i.clone() } else { self.p.tipo(self.i, t)? };
+                if t != i {
+                    return Err(format!("laço de {} sobre itens {}", self.p.nome(&t), self.p.nome(&i)));
+                }
+                self.escopos.push(HashMap::new());
+                let m = if muda(&self.corpo, n) { "mut " } else { "" };
+                let (r, t, _) = self.declara(n, t);
+                let c = if matches!(t, Opt(_)) { format!("{c}.into_iter().map(Some)") } else { c };
+                let x = self.laco(s, &format!("for {m}{r} in {c}"), None);
+                self.escopos.pop();
+                x?;
+            }
+            S::Rotulo(n, s) => {
+                if !matches!(**s, S::Enquanto(..) | S::Para(..) | S::Cada(..)) {
+                    return Err("rótulo fora de um laço".into());
+                }
+                self.rotulo = Some(n.clone());
+                self.comando(s)?;
+            }
+            S::Quebra(r) | S::Segue(r) => {
+                let quebra = matches!(s, S::Quebra(_));
+                let l = match r {
+                    Some(r) => self.lacos.iter().rev().find(|l| l.java.as_ref() == Some(r)),
+                    None if quebra => self.lacos.last(),
+                    None => self.lacos.iter().rev().find(|l| !l.segue.is_empty()),
+                };
+                let l = l.ok_or("break ou continue sem laço")?;
+                let c = if quebra { format!("break {};", l.quebra) } else { format!("{};", l.segue) };
+                self.l(c);
+            }
+            S::Volta(e) => {
+                let metodo = self.fecho == 0;
+                let c = match e {
+                    None => {
+                        if self.volta.is_none() {
+                            self.volta = Some(Nada);
+                        }
+                        "()".to_string()
+                    }
+                    Some(e) => {
+                        let t = self.volta.clone();
+                        let x = self.expr(e, t.as_ref())?;
+                        let x = self.fecha(x);
+                        let g = self.vaga_volta.clone();
+                        match t {
+                            Some(t) => self.conv(x, &t, g.as_deref())?,
+                            None => {
+                                self.volta = Some(x.t.clone());
+                                self.dono(x)
+                            }
+                        }
+                    }
+                };
+                self.l(if !metodo || self.p.lancam.contains(&self.chave) { format!("return Ok({c});") } else { format!("return {c};") });
+            }
+            S::Rende(e) => return self.comando(&S::Expr(e.clone())),
+            S::Lanca(e) => {
+                let x = self.expr(e, None)?;
+                let x = self.cheio(x);
+                if !matches!(x.t, Ex(_)) {
+                    return Err("lança algo que não é exceção conhecida".into());
+                }
+                let x = self.dono(x);
+                let c = self.lanca(&x);
+                self.l(c);
+            }
+            S::Escolhe(e, cs) => {
+                self.escolhe(e, cs, None)?;
+            }
+            S::Tenta(rec, c, pegas, fim) => {
+                if let Some(f) = fim {
+                    let d = format!("{c:?}{pegas:?}");
+                    if ["Volta(", "Quebra(", "Segue("].iter().any(|x| d.contains(x)) {
+                        return Err("finally com return, break ou continue no meio".into());
+                    }
+                    let l = self.novo_rot("tenta");
+                    self.l("{");
+                    self.ident += 1;
+                    self.l(format!("let feito: J<()> = {l}: {{"));
+                    self.tenta.push(Some(l));
+                    let r = self.dentro(|g| g.comando(&S::Tenta(rec.clone(), c.clone(), pegas.clone(), None)));
+                    self.tenta.pop();
+                    r?;
+                    self.l("    Ok(())");
+                    self.l("};");
+                    self.comando(&S::Bloco(f.clone()))?;
+                    self.l("if let Err(erro) = feito {");
+                    let x = self.lanca("erro");
+                    self.l(format!("    {x}"));
+                    self.l("}");
+                    self.ident -= 1;
+                    self.l("}");
+                    return Ok(());
+                }
+                if pegas.is_empty() {
+                    self.l("{");
+                    self.dentro(|g| {
+                        g.lista(rec)?;
+                        g.lista(c)
+                    })?;
+                    self.l("}");
+                    return Ok(());
+                }
+                let l = self.novo_rot("tenta");
+                self.l("{");
+                self.ident += 1;
+                self.l(format!("let feito: J<()> = {l}: {{"));
+                self.tenta.push(Some(l));
+                let r = self.dentro(|g| {
+                    g.lista(rec)?;
+                    g.lista(c)
+                });
+                self.tenta.pop();
+                r?;
+                self.l("    Ok(())");
+                self.l("};");
+                self.l("if let Err(erro) = feito {");
+                for (k, p) in pegas.iter().enumerate() {
+                    let mut q = vec![];
+                    let mut t = Nada;
+                    for x in &p.tipos {
+                        t = self.p.tipo(self.i, x)?;
+                        let Ex(f) = &t else { return Err(format!("catch de {}", x.nome)) };
+                        q.push(format!("erro.eh({f:?})"));
+                    }
+                    self.l(format!("    {}if {} {{", if k > 0 { "} else " } else { "" }, q.join(" || ")));
+                    self.ident += 1;
+                    let r = self.dentro(|g| {
+                        let (n, _, _) = g.declara(&p.nome, t);
+                        g.l(format!("let {n} = erro.clone();"));
+                        g.lista(&p.corpo)
+                    });
+                    self.ident -= 1;
+                    r?;
+                }
+                self.l("    } else {");
+                self.ident += 2;
+                let x = self.lanca("erro");
+                self.l(x);
+                self.ident -= 2;
+                self.l("    }");
+                self.l("}");
+                self.ident -= 1;
+                self.l("}");
+            }
+        }
+        Ok(())
+    }
+
+    /// `switch`. Com `valor`, é uma expressão e devolve o valor dela.
+    fn escolhe(&mut self, e: &E, cs: &[Caso], valor: Option<Option<&Ty>>) -> R<Option<V>> {
+        let x = self.expr(e, None)?;
+        let x = self.cheio(x);
+        let t = x.t.clone();
+        let enu = if let Cls(i) = t { Some(i).filter(|_| self.eh_enum(&t)) } else { None };
+        if enu.is_none() && !matches!(t, Str | I8 | I16 | U16 | I32) {
+            return Err(format!("switch sobre {}", self.p.nome(&t)));
+        }
+        let alvo = if t == Str { format!("{}{}", x.c, if x.lit { "" } else { ".as_str()" }) } else { x.c };
+        let mut bracos: Vec<(String, String)> = vec![];
+        let mut r: Option<Ty> = valor.flatten().cloned();
+        let mut quebra = None;
+        if valor.is_none() {
+            let l = self.novo_rot("caso");
+            quebra = Some(l.clone());
+            // continue dentro do switch vale para o laço de fora
+            self.lacos.push(Laco { java: self.rotulo.take(), quebra: l, segue: String::new() });
+        }
+        // default por último: no Rust, ele taparia os casos de baixo
+        let ordem: Vec<&Caso> = cs.iter().filter(|c| !c.padrao).chain(cs.iter().filter(|c| c.padrao)).collect();
+        for c in ordem {
+            let mut ps = vec![];
+            for p in &c.rotulos {
+                ps.push(match (p, enu) {
+                    (E::Nome(n), Some(i)) if self.p.cs[i].c.constantes.iter().any(|x| x.0 == *n) => format!("{}::{n}", self.p.cs[i].rust),
+                    (E::Txt(s), _) if t == Str => format!("{s:?}"),
+                    (E::Int(n), _) if t != Str && enu.is_none() => n.to_string(),
+                    (E::Char(n), _) if t != Str && enu.is_none() => n.to_string(),
+                    _ => return Err("case que não conheço".into()),
+                });
+            }
+            let p = if c.padrao { "_".into() } else { ps.join(" | ") };
+            let mut corpo = c.corpo.clone();
+            if !c.seta && std::ptr::eq(c, &cs[cs.len() - 1]) == false && !matches!(corpo.last(), Some(S::Quebra(_) | S::Volta(_) | S::Lanca(_) | S::Segue(_) | S::Rende(_))) {
+                return Err("case que continua no próximo".into());
+            }
+            if !c.seta && corpo.last() == Some(&S::Quebra(None)) {
+                corpo.pop();
+            }
+            let fora = std::mem::take(&mut self.o);
+            let res = self.dentro(|g| {
+                g.ident += 1;
+                let res = (|| {
+                    if valor.is_none() {
+                        return g.lista(&corpo);
+                    }
+                    let Some((S::Rende(e), antes)) = corpo.split_last() else {
+                        return if matches!(corpo.last(), Some(S::Lanca(_))) { g.lista(&corpo) } else { Err("switch com valor no meio do código".into()) };
+                    };
+                    g.lista(antes)?;
+                    let x = g.expr(e, r.as_ref())?;
+                    let x = g.fecha(x);
+                    let t = r.get_or_insert_with(|| x.t.clone()).clone();
+                    if t == Nulo {
+                        return Err("switch que começa por null".into());
+                    }
+                    let x = g.conv(x, &t, None)?;
+                    g.l(x);
+                    Ok(())
+                })();
+                g.ident -= 1;
+                res
+            });
+            let o = std::mem::replace(&mut self.o, fora);
+            res?;
+            bracos.push((p, o));
+        }
+        if quebra.is_some() {
+            self.lacos.pop();
+        }
+        if !cs.iter().any(|c| c.padrao) {
+            let todos = enu.is_some_and(|i| self.p.cs[i].c.constantes.iter().all(|k| cs.iter().any(|c| c.rotulos.contains(&E::Nome(k.0.clone())))));
+            if !todos {
+                bracos.push(("_".into(), if valor.is_some() { return Err("switch sem todos os casos".into()) } else { String::new() }));
+            }
+        }
+        let pad = "    ".repeat(self.ident + 1);
+        let m = format!("match {alvo} {{\n{}{}}}", bracos.iter().map(|(p, o)| format!("{pad}{p} => {{\n{o}{pad}}}\n")).collect::<String>(), "    ".repeat(self.ident));
+        if let Some(l) = quebra {
+            if m.contains(&format!("break {l};")) {
+                self.l(format!("{l}: {{ {m} }}"));
+            } else {
+                self.l(m);
+            }
+            return Ok(None);
+        }
+        let t = r.ok_or("switch sem valor")?;
+        Ok(Some(v(m, t)))
+    }
+}
+
+fn maior(a: &Ty, b: &Ty) -> Ty {
+    for t in [F64, F32, I64] {
+        if *a == t || *b == t {
+            return t;
+        }
+    }
+    I32
+}

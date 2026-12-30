@@ -1,0 +1,47 @@
+# Roda os testes do app a cada push e a cada pull request.
+name: Testes
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+# Um push novo no mesmo ramo cancela a rodada anterior. Na main, todas terminam.
+concurrency:
+  group: testes-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  testes:
+    name: Testes no Windows
+    # O código usa recursos do Windows (junções, cofre de senhas, cmd.exe), então não compila no Linux.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Sem o javac, dois testes de projeto.rs terminam cedo e contam como aprovados sem testar nada.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Guardar a compilação das dependências
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+
+      # O Tauri só compila se a pasta app/interface existir, e ela não fica no Git.
+      - name: Montar a interface
+        working-directory: app
+        run: npm run interface
+
+      # Os testes com #[ignore] ficam de fora: dependem da internet ou de programas instalados no PC.
+      - name: Rodar os testes
+        working-directory: app/src-tauri
+        run: cargo test --locked
