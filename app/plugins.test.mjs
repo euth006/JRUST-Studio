@@ -127,6 +127,130 @@ test('jar-to-rust diz que não há classes quando o projeto só tem código-font
   assert.match(tela(roda(instala('jar-to-rust'), 'analisar', t)), /não tem classes compiladas/);
 });
 
+// Aqui a pasta é importada diretamente, sem copiar o pacote.js dos plugins embutidos.
+function revisao(p) {
+  const raiz = nova(), plugin = join(fonte, 'rust-no-copyright');
+  const manifesto = JSON.parse(readFileSync(join(plugin, 'plugin.json')));
+  assert.equal(manifesto.linguagem, 'Python');
+  assert.deepEqual(manifesto.partes, ['tela']);
+  function evento(evento, sessao = '', versao = '') {
+    const env = { ...process.env, JRUST_PASTA: raiz, JRUST_PROJETO: p ?? '' };
+    return JSON.parse(execFileSync('python', ['-X', 'utf8', 'main.py'], {
+      cwd: plugin, env, input: JSON.stringify({ evento, sessao, versao }), encoding: 'utf8'
+    }));
+  }
+  const h = evento('analisar').html;
+  const sessao = h.match(/data-sessao="(rust-no-copyright-[a-z0-9_]+)"/)?.[1];
+  const dir = join(raiz, 'Gerados', sessao || '');
+  const executar = (acao, v) => evento(acao, sessao, v);
+  function prever({ nomes = {}, textos = {}, readme = null }) {
+    writeFileSync(join(dir, 'plano.json'), JSON.stringify({ nomes, textos, readme }));
+    return executar('prever').html;
+  }
+  return { h, dir, prever, executar, ler: nome => JSON.parse(readFileSync(join(dir, nome))) };
+}
+const versaoPrevia = h => {
+  assert.match(h, /data-pev="gerar"/);
+  return h.match(/data-versao="([a-f0-9]{64})"/)[1];
+};
+
+test('rust-no-copyright renomeia classes, referências, JSON e README em cópia lida pelo jar-to-rust', () => {
+  const p = projeto({
+    'ex/Velho.java': 'package ex; public class Velho { static class Dentro {} public String nome(){ return "Copyright Ana\\0\\ud83d\\ude80"; } }',
+    'ex/Inicio.java': 'package ex; public class Inicio { static Velho eco(Velho v){ return v; } public static void main(String[] args) throws Exception { Class.forName("ex.Velho$Dentro"); String s=eco(new Velho()).nome(); System.out.print(s.startsWith("Copyright Bia") && s.endsWith("\\0\\ud83d\\ude80") ? "ok" : "erro"); } }'
+  }, { 'Velho.json': '{"classe":"ex.Velho"}', 'README.md': 'Texto antigo', LICENSE: 'Própria' });
+  const original = join(p, '.jrust/original.jar'), antes = readFileSync(original);
+  writeFileSync(join(p, 'Velho.json'), '{"classe":"ex.Velho","authors":["Ana"],"license":"MIT","url":"https://site/<b>"}');
+  const r = revisao(p);
+  assert.match(r.h, /Autoria/);
+  assert.match(r.h, /Direitos/);
+  assert.match(r.h, /Licença/);
+  assert.match(r.h, /site\/&lt;b&gt;/);
+  assert.ok(r.ler('relatorio.json').arquivos.some(f => f.apis?.includes('java/lang/Class.forName')));
+  const v = versaoPrevia(r.prever({ nomes: { Velho: 'Atualizado' }, textos: { Ana: 'Bia' }, readme: '# Novo' }));
+  const h = r.executar('gerar', v).html;
+  assert.match(h, /Cópia criada/);
+  const a = r.executar('abrirjar', h.match(/data-versao="(copia-\w+)"/)[1]);
+  assert.equal(a.tipo, 'pacote');
+  const zip = leZip(readFileSync(a.caminho)), ler = n => zip.find(e => e.n == n).le().toString();
+  assert.equal(ler('README.md'), '# Novo');
+  assert.equal(ler('LICENSE'), 'Própria');
+  assert.deepEqual(JSON.parse(ler('Atualizado.json')).authors, ['Bia']);
+  assert.equal(JSON.parse(ler('Atualizado.json')).classe, 'ex.Atualizado');
+  assert.ok(!zip.some(f => f.n.includes('Velho')));
+  assert.equal(execFileSync('java', ['-cp', a.caminho, 'ex.Inicio'], { encoding: 'utf8' }), 'ok');
+  assert.deepEqual(readFileSync(original), antes);
+  assert.equal(readFileSync(join(p, 'README.md'), 'utf8'), 'Texto antigo');
+  const copia = nova();
+  mkdirSync(join(copia, '.jrust'));
+  cpSync(a.caminho, join(copia, '.jrust/original.jar'));
+  writeFileSync(join(copia, '.jrust/projeto.json'), JSON.stringify({ pacote: 'original.jar', extraidos: [] }));
+  assert.match(tela(roda(instala('jar-to-rust'), 'analisar', copia)), /3 classes/);
+});
+
+test('rust-no-copyright confere a prévia e compila a cópia Rust com a nova referência', () => {
+  const p = nova();
+  writeFileSync(join(p, 'lib.rs'), '// SPDX-License-Identifier: MIT\npub mod antigo;\n');
+  writeFileSync(join(p, 'antigo.rs'), 'pub fn dobro(a: i32) -> i32 { a * 2 }');
+  writeFileSync(join(p, 'Cargo.toml'), '[package]\nname="antigo"\nlicense="MIT"\nauthors=["Ana"]\n');
+  writeFileSync(join(p, 'som.bin'), Buffer.from([0, 1, 2]));
+  const r = revisao(p);
+  assert.match(r.h, /SPDX/);
+  assert.match(r.h, /leitura parcial/);
+  const v = versaoPrevia(r.prever({ nomes: { antigo: 'novo' } }));
+  const outro = versaoPrevia(r.prever({ nomes: { antigo: 'segundo' }, textos: { Ana: '', MIT: 'Apache-2.0' } }));
+  assert.match(r.executar('gerar', v).html, /mudou/);
+  assert.match(r.executar('gerar', outro).html, /Cópia criada/);
+  const destino = join(r.dir, readdirSync(r.dir).find(n => n.startsWith('copia-')), 'fontes');
+  assert.deepEqual(readFileSync(join(destino, 'som.bin')), Buffer.from([0, 1, 2]));
+  assert.ok(existsSync(join(destino, 'segundo.rs')));
+  assert.match(readFileSync(join(destino, 'Cargo.toml'), 'utf8'), /license="Apache-2.0"\nauthors=\[""\]/);
+  assert.match(readFileSync(join(destino, 'lib.rs'), 'utf8'), /SPDX-License-Identifier: Apache-2.0/);
+  execFileSync('rustc', ['--crate-type=lib', '--emit=metadata', 'lib.rs', '--out-dir', r.dir], { cwd: destino });
+  writeFileSync(join(p, 'lib.rs'), 'pub mod mudou;');
+  assert.match(r.executar('gerar', outro).html, /mudou desde a análise/);
+  assert.equal(readdirSync(r.dir).filter(n => n.startsWith('copia-')).length, 1);
+});
+
+test('rust-no-copyright sinaliza falta de projeto, assinaturas, classes inválidas e conflitos', () => {
+  assert.match(revisao().h, /Abra um JAR/);
+  const p = nova();
+  writeFileSync(join(p, 'antes.json'), '{"a":"b","c":"d"}');
+  writeFileSync(join(p, 'depois.json'), '{}');
+  const r = revisao(p);
+  assert.match(r.prever({ nomes: { antes: 'depois' } }), /Colisão/);
+  assert.match(r.prever({ nomes: { antes: 'DEPOIS' } }), /Colisão/);
+  assert.match(r.prever({ textos: { a: 'c' } }), /repetida/);
+  assert.match(r.prever({ nomes: { antes: '../fora' } }), /inválido/);
+  assert.match(r.prever({}), /Nenhuma mudança/);
+  writeFileSync(join(p, 'M.class'), 'inválido');
+  mkdirSync(join(p, 'META-INF'));
+  writeFileSync(join(p, 'META-INF/TEST.SF'), 'assinatura de teste');
+  const bloqueado = revisao(p);
+  assert.match(bloqueado.h, /Pacote assinado/);
+  assert.match(bloqueado.h, /classe ilegível/);
+  assert.doesNotMatch(bloqueado.h, /data-pev="gerar"/);
+});
+
+test('rust-no-copyright examina JAR interno sem alterá-lo e reconhece campos JSON com escapes', () => {
+  const p = nova(), d = nova(), interno = join(p, 'lib.jar');
+  writeFileSync(join(d, 'NOTICE'), 'Copyright Ana');
+  execFileSync('jar', ['cf', interno, '-C', d, '.']);
+  writeFileSync(join(p, 'dados.json'), '{"\\u0061uthors": [\n"\\u0041na"\n]}');
+  writeFileSync(join(p, 'ajuda.lang'), 'Equipe = Ana');
+  const r = revisao(p);
+  assert.match(r.h, /lib.jar!\/NOTICE/);
+  assert.ok(r.ler('relatorio.json').ocorrencias.some(([tipo, n]) => tipo == 'Menção a autor' && n == 'ajuda.lang'));
+  assert.ok(r.ler('relatorio.json').ocorrencias.some(([tipo, n, _, s]) => tipo == 'Autoria' && n == 'dados.json' && s.includes('Ana')));
+  const v = versaoPrevia(r.prever({ textos: { Ana: 'Bia "B"' }, readme: '# Teste' }));
+  const h = r.executar('gerar', v).html;
+  assert.match(h, /Cópia criada/);
+  const destino = join(r.dir, readdirSync(r.dir).find(n => n.startsWith('copia-')), 'fontes');
+  assert.deepEqual(readFileSync(join(destino, 'lib.jar')), readFileSync(interno));
+  assert.equal(readFileSync(join(destino, 'README.md'), 'utf8'), '# Teste');
+  assert.deepEqual(JSON.parse(readFileSync(join(destino, 'dados.json'))), { authors: ['Bia "B"'] });
+});
+
 test('REA não baixa nada sozinha: abre a tela com o botão e avisa se pedirem análise antes', () => {
   const pl = instala('rea');
   assert.match(tela(roda(pl, 'abrir')), /data-pev="baixar"/);
