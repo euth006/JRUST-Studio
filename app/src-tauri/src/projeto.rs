@@ -20,6 +20,8 @@ const MAX_ITENS: usize = 200_000;
 const MAX_TOTAL: u64 = 4 << 30;
 const MAX_VER: u64 = 24 << 20;
 const NOSSA: &str = ".jrust";
+/// Únicos arquivos internos que a tela pode editar com pr_grava.
+const DADOS: [&str; 3] = [".jrust/notas.json", ".jrust/icone.json", ".jrust/montagem.json"];
 /// Marca de um projeto que é código-fonte, sem pacote original.
 const FONTE: &str = ".jrust/fonte";
 /// Saída de compilação e cache: não entram na cópia de um código-fonte.
@@ -303,10 +305,15 @@ impl Raiz {
     fn bytes(&self, id: &str, caminho: &str) -> R<(Vec<u8>, Option<String>)> {
         let (p, f) = self.ficha(id)?;
         let grande = || "Arquivo grande demais para mostrar aqui. Abra em outro programa".to_string();
-        if let Some(c) = dentro(&p, caminho).ok().filter(|c| c.is_file()) {
+        // Dados do Studio vêm só da pasta. Não confundir falha de leitura com arquivo ausente.
+        let dados = DADOS.contains(&caminho);
+        if let Some(c) = dentro(&p, caminho).ok().filter(|c| dados || c.is_file()) {
             confere(&p, &c)?;
             let k = marca(&c);
-            if fs::metadata(&c).map_err(e2s)?.len() > MAX_VER {
+            let m = fs::metadata(&c).map_err(|e| if dados && e.kind() == std::io::ErrorKind::NotFound {
+                "Este arquivo não existe mais".into()
+            } else { e2s(e) })?;
+            if m.len() > MAX_VER {
                 return Err(grande());
             }
             return Ok((fs::read(c).map_err(|_| "Não consegui ler o arquivo")?, k));
@@ -362,19 +369,29 @@ impl Raiz {
     /// `antes` é a marca de quando a tela leu o arquivo. Vazio quer dizer que ele não existia.
     fn grava(&self, id: &str, caminho: &str, b: &[u8], antes: Option<&str>, forca: bool) -> R<Value> {
         let p = self.projeto(id)?;
-        if caminho.starts_with('.') {
+        let dados = DADOS.contains(&caminho);
+        if caminho.starts_with('.') && (!dados || forca) {
             return Err("Esta pasta é do JRUST".into());
+        }
+        if dados && (b.len() as u64 > MAX_VER || !serde_json::from_slice::<Value>(b).is_ok_and(|v| v.is_object())) {
+            return Err("Não consegui salvar o arquivo".into());
         }
         let c = dentro(&p, caminho)?;
         confere(&p, &c)?;
         let atual = marca(&c);
         if !forca && atual.as_deref() != antes {
-            if fs::read(&c).is_ok_and(|x| x == b) {
+            if !dados && fs::read(&c).is_ok_and(|x| x == b) {
                 return Ok(json!({ "k": atual }));
             }
             return Ok(json!({ "conflito": true }));
         }
-        if !troca(&c, b, || forca || marca(&c) == atual)? {
+        let pode = || {
+            if dados && antes.is_none() {
+                return c.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            }
+            forca || marca(&c) == atual
+        };
+        if !troca(&c, b, pode)? {
             return Ok(json!({ "conflito": true }));
         }
         Ok(json!({ "k": marca(&c) }))
@@ -915,6 +932,9 @@ pub async fn pr_le(id: String, caminho: String, raiz: State<'_, Raiz>) -> R<Valu
 pub async fn pr_grava(id: String, caminho: String, texto: Option<String>, enc: Option<String>, b64: Option<String>, antes: Option<String>, forca: bool, raiz: State<'_, Raiz>) -> R<Value> {
     let r = raiz.inner().clone();
     fora(move || {
+        if DADOS.contains(&caminho.as_str()) && texto.is_none() {
+            return Err("Nada para salvar".into());
+        }
         let b = match (texto, b64) {
             (Some(t), _) => codifica(&t, enc.as_deref().unwrap_or("UTF-8"))?,
             (_, Some(b)) => B64.decode(b).map_err(|_| "Imagem inválida")?,
@@ -1305,6 +1325,42 @@ mod testes {
         assert_eq!((le(a, "a.class").unwrap(), le(a, "A.class").unwrap()), (b"um".to_vec(), b"dois".to_vec()));
         assert!(le(a, "assets/sai.txt").is_none() && le(a, "META-INF/X.SF").is_none());
         assert_eq!(fs::read(&j).unwrap(), antes);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn dados_do_studio_acompanham_a_pasta_sem_sobrescrever() {
+        let b = base("dados");
+        let r = Raiz(b.clone());
+        let id = r.novo("mod", &BTreeMap::new()).unwrap();
+        for c in DADOS {
+            assert_eq!(r.bytes(&id, c).unwrap_err(), "Este arquivo não existe mais");
+            assert!(r.grava(&id, c, b"{}", None, true).is_err());
+            assert!(r.grava(&id, c, b"quebrado", None, false).is_err());
+            assert!(r.grava(&id, c, b"[]", None, false).is_err());
+            let k = r.grava(&id, c, b"{}", None, false).unwrap();
+            assert!(k["k"].is_string());
+            assert_eq!(r.grava(&id, c, br#"{"local":1}"#, None, false).unwrap()["conflito"], true);
+            assert_eq!(r.bytes(&id, c).unwrap().0, b"{}");
+            assert!(r.grava(&id, c, br#"{"mod":1}"#, k["k"].as_str(), false).unwrap()["k"].is_string());
+            assert_eq!(r.grava(&id, c, b"{}", k["k"].as_str(), false).unwrap()["conflito"], true);
+        }
+        for c in [".jrust/projeto.json", ".jrust/fonte", ".jrust/outro.json", ".jrust/../notas.json", ".git/config"] {
+            assert!(r.grava(&id, c, b"{}", None, false).is_err(), "{c}");
+        }
+        let copia = r.traz_pasta(&r.projeto(&id).unwrap(), "copia", &SAIDAS).unwrap();
+        assert!(r.itens(&copia).unwrap().is_empty());
+        for c in DADOS {
+            assert_eq!(r.bytes(&copia, c).unwrap().0, br#"{"mod":1}"#);
+        }
+        let mut grande = vec![b' '; MAX_VER as usize + 1];
+        grande[..2].copy_from_slice(b"{}");
+        let c = DADOS[0];
+        let k = r.bytes(&id, c).unwrap().1;
+        assert!(r.grava(&id, c, &grande, k.as_deref(), false).is_err());
+        assert_eq!(r.bytes(&id, c).unwrap().0, br#"{"mod":1}"#);
+        fs::write(r.projeto(&id).unwrap().join(c), grande).unwrap();
+        assert!(r.bytes(&id, c).unwrap_err().contains("grande demais"));
         fs::remove_dir_all(b).unwrap();
     }
 
