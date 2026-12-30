@@ -30,6 +30,7 @@ const MAES: &[(&str, &str)] = &[
     ("java.lang.RuntimeException", "java.lang.Exception"),
     ("java.lang.InterruptedException", "java.lang.Exception"),
     ("java.lang.IllegalArgumentException", "java.lang.RuntimeException"),
+    ("java.lang.IllegalThreadStateException", "java.lang.IllegalArgumentException"),
     ("java.lang.NumberFormatException", "java.lang.IllegalArgumentException"),
     ("java.nio.file.InvalidPathException", "java.lang.IllegalArgumentException"),
     ("java.lang.IllegalStateException", "java.lang.RuntimeException"),
@@ -125,9 +126,172 @@ pub fn valor_de<T: Clone>(c: &RefCell<T>) -> T {
 pub fn ou<T>(x: Option<T>, outro: T) -> T {
     x.unwrap_or(outro)
 }
-/// A pasta do Java do computador, ou texto vazio quando não há uma.
+/// `Optional.orElseThrow` com uma exceção escolhida pelo mod.
+pub fn ou_lanca<T>(x: Option<T>, erro: impl FnOnce() -> J<Ex>) -> J<T> {
+    x.map_or_else(|| Err(erro()?), Ok)
+}
+/// `java.home`. O jogo convertido não roda dentro de um Java: vale o mais novo do computador, contando os que
+/// o Minecraft baixa. Vazia quando não há Java.
 pub fn java_home() -> String {
-    std::env::var("JAVA_HOME").unwrap_or_default()
+    use std::path::PathBuf;
+    let nome = format!("java{}", std::env::consts::EXE_SUFFIX);
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let mut v: Vec<PathBuf> = var("JAVA_HOME").into_iter().collect();
+    // o `java` do PATH pode ser um atalho; o de verdade fica em `bin`, na pasta do Java
+    v.extend(std::env::var_os("PATH").iter().flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>()).filter_map(|p| {
+        let j = p.join(&nome).canonicalize().ok()?;
+        Some(j.parent().filter(|b| b.ends_with("bin"))?.parent()?.to_path_buf())
+    }));
+    let dentro = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let launcher = [
+        var("APPDATA").map(|p| p.join(".minecraft")),
+        var("ProgramFiles(x86)").map(|p| p.join("Minecraft Launcher")),
+        var("LOCALAPPDATA").map(|p| p.join(r"Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local")),
+        var("HOME").map(|p| p.join(".minecraft")),
+    ];
+    // runtime/java-runtime-x/windows-x64/java-runtime-x
+    let baixados = launcher.into_iter().flatten().flat_map(|p| dentro(p.join("runtime"))).flat_map(dentro).flat_map(dentro);
+    v.extend(baixados.filter(|p| p.join("bin").join(&nome).is_file()));
+    java_mais_novo(v)
+}
+/// Das pastas de Java, a da versão mais nova; na mesma versão, a primeira.
+pub fn java_mais_novo(v: Vec<std::path::PathBuf>) -> String {
+    // o arquivo `release` traz JAVA_VERSION="25.0.1", e "1.8.0_202" nos antigos
+    let versao = |p: &std::path::PathBuf| -> u32 {
+        let t = std::fs::read_to_string(p.join("release")).unwrap_or_default();
+        let n = t.lines().find_map(|l| l.strip_prefix("JAVA_VERSION=")).unwrap_or("").trim_matches('"');
+        n.strip_prefix("1.").unwrap_or(n).split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()).unwrap_or(0)
+    };
+    let p = v.into_iter().rev().max_by_key(versao);
+    p.map_or(String::new(), |p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+}
+/// `ProcessHandle.current().info().startInstant()`, em milésimos e com a mesma conta que o Java faz:
+/// quem recebe o número pode comparar com o que outro Java lê.
+#[cfg(windows)]
+pub fn comeco_do_processo() -> Option<i64> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessTimes(p: isize, criou: *mut [u32; 2], saiu: *mut [u32; 2], nucleo: *mut [u32; 2], usuario: *mut [u32; 2]) -> i32;
+    }
+    let mut t = [[0u32; 2]; 4];
+    let [a, b, c, d] = &mut t;
+    // SAFETY: os quatro ponteiros são de `FILETIME`, dois u32 cada, e vivem até a volta.
+    let deu = unsafe { GetProcessTimes(GetCurrentProcess(), a, b, c, d) };
+    let n = (t[0][1] as i64) << 32 | t[0][0] as i64;
+    (deu != 0).then_some((n - 116_444_736_000_000_000) / 10_000)
+}
+#[cfg(target_os = "linux")]
+pub fn comeco_do_processo() -> Option<i64> {
+    let eu = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // o nome do programa vem entre parênteses e pode ter espaços; o começo é o 20º número depois dele, a 100 por segundo
+    let n: i64 = eu.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    let ligou: i64 = std::fs::read_to_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())?;
+    Some(ligou * 1000 + n * 10)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn comeco_do_processo() -> Option<i64> {
+    None
+}
+#[derive(Debug, Default)]
+struct Pedido {
+    linha: Vec<String>,
+    pasta: Option<Caminho>,
+    saida: Option<Caminho>,
+    junta: bool,
+}
+/// `ProcessBuilder`.
+#[derive(Clone, Debug)]
+pub struct Chamada(Rc<RefCell<Pedido>>);
+impl Chamada {
+    pub fn nova(linha: Vec<String>) -> Self {
+        Chamada(Rc::new(RefCell::new(Pedido { linha, ..Default::default() })))
+    }
+    pub fn pasta(&self, p: Caminho) -> Self {
+        self.0.borrow_mut().pasta = Some(p);
+        self.clone()
+    }
+    pub fn saida(&self, p: Caminho) -> Self {
+        self.0.borrow_mut().saida = Some(p);
+        self.clone()
+    }
+    pub fn junta(&self, sim: bool) -> Self {
+        self.0.borrow_mut().junta = sim;
+        self.clone()
+    }
+    pub fn comeca(&self) -> J<Processo> {
+        use std::process::{Command, Stdio};
+        let p = self.0.borrow();
+        let Some(programa) = p.linha.first() else { return Err(Ex::nova("java.lang.IndexOutOfBoundsException", Some("Index 0 out of bounds for length 0".into()))) };
+        let onde = p.pasta.as_ref().map_or(String::new(), |d| format!(" (in directory \"{}\")", d.texto()));
+        let ruim = |e: std::io::Error| Ex::nova("java.io.IOException", Some(format!("Cannot run program \"{programa}\"{onde}: {e}")));
+        let mut c = Command::new(programa);
+        c.args(&p.linha[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // como o Java, não abre um terminal quando quem chama não tem um
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetConsoleWindow() -> isize;
+            }
+            // SAFETY: não recebe nada e só devolve um número.
+            if unsafe { GetConsoleWindow() } == 0 {
+                std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+            }
+        }
+        if let Some(d) = &p.pasta {
+            c.current_dir(&d.0);
+        }
+        if let Some(s) = &p.saida {
+            let f = std::fs::File::create(&s.0).map_err(|e| Ex::nova("java.io.IOException", Some(format!("{} ({e})", s.texto()))))?;
+            if p.junta {
+                c.stderr(f.try_clone().map_err(ruim)?);
+            }
+            c.stdout(f);
+        }
+        Ok(Processo(Rc::new(RefCell::new(c.spawn().map_err(ruim)?))))
+    }
+}
+/// `Process`. Continua rodando quando o mod o esquece, como no Java.
+#[derive(Clone, Debug)]
+pub struct Processo(Rc<RefCell<std::process::Child>>);
+impl Processo {
+    fn olha(&self) -> J<Option<i32>> {
+        let s = self.0.borrow_mut().try_wait().map_err(|e| Ex::nova("java.io.IOException", Some(e.to_string())))?;
+        #[cfg(unix)]
+        let morto = |s: &std::process::ExitStatus| std::os::unix::process::ExitStatusExt::signal(s).map_or(-1, |n| 128 + n);
+        #[cfg(not(unix))]
+        let morto = |_: &std::process::ExitStatus| -1;
+        Ok(s.map(|s| s.code().unwrap_or_else(|| morto(&s))))
+    }
+    pub fn pid(&self) -> i64 {
+        self.0.borrow().id() as i64
+    }
+    pub fn vivo(&self) -> J<bool> {
+        Ok(self.olha()?.is_none())
+    }
+    pub fn codigo(&self) -> J<i32> {
+        self.olha()?.ok_or_else(|| Ex::nova("java.lang.IllegalThreadStateException", Some("process hasn't exited".into())))
+    }
+    pub fn espera(&self) -> J<i32> {
+        loop {
+            if let Some(n) = self.olha()? {
+                return Ok(n);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    /// Espera até `nanos`. Diz se o programa terminou.
+    pub fn espera_ate(&self, nanos: i64) -> J<bool> {
+        let (ini, max) = (std::time::Instant::now(), std::time::Duration::from_nanos(nanos.max(0) as u64));
+        loop {
+            if self.olha()?.is_some() {
+                return Ok(true);
+            }
+            let Some(falta) = max.checked_sub(ini.elapsed()).filter(|f| !f.is_zero()) else { return Ok(false) };
+            std::thread::sleep(falta.min(std::time::Duration::from_millis(10)));
+        }
+    }
 }
 pub fn latin1(b: Vec<u8>) -> String {
     b.into_iter().map(char::from).collect()

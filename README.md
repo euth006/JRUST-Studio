@@ -30,7 +30,7 @@ A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases
 
 - As IAs e a publicação de mods são exemplos na tela.
 - Publicar versões, importar e modificar repositórios pelo app ainda são exemplos. Salvar sozinho a cada mudança também: hoje todo salvamento no GitHub pede confirmação.
-- O Rust convertido vira um .hmod quando o mod começa por uma classe com `@Mod` (NeoForge) ou pelas entradas `main` e `client` do `fabric.mod.json` (Fabric) que o conversor entende. Botões, telas, teclas e o tique do jogo funcionam; itens, jogador, modelos, mundo e mixins ainda não são convertidos.
+- O Rust convertido vira um .hmod quando o mod começa por uma classe com `@Mod` (NeoForge) ou pelas entradas `main` e `client` do `fabric.mod.json` (Fabric) que o conversor entende. Botões, telas, teclas, o tique do jogo, arquivos de dentro do mod e outros programas que ele abre funcionam; itens, jogador, modelos, mundo e mixins ainda não são convertidos.
 
 ## Instalar
 

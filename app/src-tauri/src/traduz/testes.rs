@@ -13,13 +13,13 @@ fn cargo(p: &Path, args: &[&str]) -> std::process::Output {
 }
 /// Traduz, compila e roda `uso` com o resultado. Devolve o que ele escreveu e o relatório.
 fn roda(n: &str, java: &[(&str, &str)], uso: &str) -> (String, Vec<Value>) {
-    roda_de(n, java, None, &|_| uso.into())
+    roda_de(n, java, &Pacote::default(), &|_| uso.into())
 }
 /// `uso` recebe como o jogo começaria o mod.
-fn roda_de(n: &str, java: &[(&str, &str)], comecos: Option<&Comecos>, uso: &dyn Fn(&str) -> String) -> (String, Vec<Value>) {
+fn roda_de(n: &str, java: &[(&str, &str)], pacote: &Pacote, uso: &dyn Fn(&str) -> String) -> (String, Vec<Value>) {
     let p = pasta(n);
     let fontes: Vec<_> = java.iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
-    let t = traduz("teste", &fontes, true, comecos, &mut |a| {
+    let t = traduz("teste", &fontes, true, pacote, &mut |a| {
         let _ = std::fs::remove_dir_all(p.join("src"));
         grava(&p, a)?;
         let o = cargo(&p, &["check", "--message-format=json", "--quiet"]);
@@ -101,7 +101,7 @@ import net.minecraft.client.Minecraft;
 public class B {
    private int n = 1;
    public int soma(int a) { n += a; return n; }
-   public void tela() { Minecraft.getInstance().stop(); }
+   public void tela() { Minecraft.getInstance().updateReportEnvironment(null); }
    public void usa() { tela(); }
    static String[] vetor(java.util.List<String> l) { return l.toArray(new String[0]); }
    B.@Nullable E nota(@Nullable String @Nullable [] x) { return null; }
@@ -127,7 +127,7 @@ public class B {
 fn metodo_que_o_rust_recusa_sai_do_convertido() {
     let f = vec![("m.C".to_string(), Ok("package m; class C { static int a() { return 1; } static int b() { return a(); } }".to_string()))];
     let mut n = 0;
-    let t = traduz("teste", &f, true, None, &mut |a| {
+    let t = traduz("teste", &f, true, &Pacote::default(), &mut |a| {
         n += 1;
         let s = &a["src/c.rs"];
         let l = s.lines().position(|l| l.contains("return 1;"));
@@ -295,7 +295,7 @@ abriu true
 /// Traduz sem compilar.
 fn so_traduz(java: &[(&str, &str)], atual: bool) -> Traduzido {
     let f: Vec<_> = java.iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
-    traduz("teste", &f, atual, None, &mut |_| Ok(vec![])).unwrap()
+    traduz("teste", &f, atual, &Pacote::default(), &mut |_| Ok(vec![])).unwrap()
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn mod_do_fabric_comeca_e_responde_ao_jogo() {
     let (botao, cor) = (BOTAO.replace("package m;", "package f;"), COR.replace("package m;", "package f;"));
     let mut todos = do_fabric();
     todos.extend([("f.Botao", botao.as_str()), ("f.Cor", cor.as_str())]);
-    let c = Comecos::do_fabric(FABRIC_JSON).unwrap();
+    let c = Pacote { comecos: Comecos::do_fabric(FABRIC_JSON), ..Default::default() };
     let uso = r#"
     use teste::jogo::{self, Gui};
     use teste::cliente::Cliente;
@@ -389,7 +389,7 @@ fn mod_do_fabric_comeca_e_responde_ao_jogo() {
     println!("{} {}", Cliente::diario(|x| x.borrow().clone()), Cliente::tiques(|x| *x.borrow()));
     for e in jogo::erros() { println!("erro {}", e.texto()); }
 "#;
-    let (s, c) = roda_de("fabric", &todos, Some(&c), &|e| uso.replace("ENTRADA", &e.replace("comum::", "teste::comum::").replace("cliente::", "teste::cliente::").replace("apoio::nao", "nao")));
+    let (s, c) = roda_de("fabric", &todos, &c, &|e| uso.replace("ENTRADA", &e.replace("comum::", "teste::comum::").replace("cliente::", "teste::cliente::").replace("apoio::nao", "nao")));
     assert_eq!(
         s,
         r#"erro jrust.NaoConvertido: o fabric.mod.json começa por f.Sumiu, que não existe no mod
@@ -411,7 +411,7 @@ comum2 cliente Fabric false false|Attempted to register a key mapping twice: key
 fn so_comeca_pelo_que_o_fabric_mod_json_diz() {
     let entrada = |json: &str| {
         let f: Vec<_> = do_fabric().iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
-        traduz("teste", &f, true, Some(&Comecos::do_fabric(json).unwrap()), &mut |_| Ok(vec![])).unwrap().entrada
+        traduz("teste", &f, true, &Pacote { comecos: Comecos::do_fabric(json), ..Default::default() }, &mut |_| Ok(vec![])).unwrap().entrada
     };
     let e = entrada(r#"{"entrypoints":{"client":["f.Cliente"]}}"#).unwrap();
     assert!(e.contains("on_initialize_client") && !e.contains("Comum"), "{e}");
@@ -439,7 +439,7 @@ fn lista_nova_nao_perde_o_que_recebe() {
 
 /// Traduz uma classe sem chamar o Rust. Devolve o estado e o motivo.
 fn le_so(java: String) -> (String, String) {
-    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, None, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, &Pacote::default(), &mut |_| Ok(vec![])).unwrap();
     (t.classes[0]["estado"].as_str().unwrap().into(), t.classes[0]["motivo"].to_string())
 }
 fn com_expr(e: &str) -> String {
@@ -643,7 +643,7 @@ public class D {
    static boolean caixas(Integer a, Integer b) { return a == b; }
    static int le(List<String> l) { int t = 0; for (String s : l.subList(0, 1)) { t += s.length(); } return t + l.subList(0, 1).size() + new ArrayList<>(l.subList(0, 1)).size(); }
 }"#;
-    let t = traduz("teste", &[("m.D".into(), Ok(java.into()))], true, None, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.D".into(), Ok(java.into()))], true, &Pacote::default(), &mut |_| Ok(vec![])).unwrap();
     let bons: Vec<&str> = t.classes[0]["metodos"].as_array().unwrap().iter().filter(|m| m["ok"] == true).map(|m| m["nome"].as_str().unwrap()).collect();
     assert_eq!(bons, ["novo", "conta", "soma", "solta", "mesma", "passa", "le", "construtor"]);
 }
@@ -663,7 +663,7 @@ Runnable q = () -> { }; int z = switch (a) { case 1, 2 -> 3; default -> { yield 
     }
     // cada List.of é lido duas vezes: sem limite, 60 níveis não terminariam
     let java = format!("package m; import java.util.List; class F {{ static void f() {{ var x = {}1{}; }} }}", "List.of(".repeat(60), ")".repeat(60));
-    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, None, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, &Pacote::default(), &mut |_| Ok(vec![])).unwrap();
     assert!(t.classes[0]["metodos"][0]["motivo"].as_str().unwrap().contains("contas demais"), "{:#?}", t.classes);
 }
 
@@ -671,7 +671,7 @@ Runnable q = () -> { }; int z = switch (a) { case 1, 2 -> 3; default -> { yield 
 fn todas_as_classes_do_arquivo_entram() {
     let f = |n: &str, t: &str| (n.to_string(), Ok(t.to_string()));
     let ab = "package m; public class A { static int a() { return B.b(); } } class B { static int b() { return 2; } } interface C { int c(); }";
-    let t = traduz("teste", &[f("m.A", ab), f("m.B", "package m; class B { static int outra() { return 3; } }")], true, None, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[f("m.A", ab), f("m.B", "package m; class B { static int outra() { return 3; } }")], true, &Pacote::default(), &mut |_| Ok(vec![])).unwrap();
     let nomes: Vec<&str> = t.classes.iter().map(|c| c["nome"].as_str().unwrap()).collect();
     assert_eq!(nomes, ["m.A", "m.B", "m.C"]);
     assert!(t.classes.iter().all(|c| c["estado"] == "toda"), "{:#?}", t.classes);
@@ -1049,4 +1049,61 @@ fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
         assert_eq!(fonte.contains("Copyright"), a.contains("Copyright"), "{n}");
         assert_eq!(t.classes.len(), 1);
     }
+}
+
+#[test]
+fn outros_programas_e_arquivos_do_mod_como_no_java() {
+    let java = include_str!("casos/Programas.java");
+    assert_eq!(recursos_pedidos(&[("m.Programas".into(), Ok(java.into()))]), ["m/falta.bin", "m/guardado.bin"]);
+    let p = Pacote { recursos: [("m/guardado.bin".to_string(), Some(b"a\0\"\\\xff".to_vec())), ("m/falta.bin".to_string(), None)].into(), ..Default::default() };
+    let d = pasta("programas-saida");
+    std::fs::create_dir_all(&d).unwrap();
+    let (s, c) = roda_de("programas", &[("m.Programas", java)], &p, &|_| format!("println!(\"{{}}\", teste::programas::Programas::tudo(Caminho::de({:?}).unwrap()).unwrap());", d.to_string_lossy()));
+    assert_eq!(s, include_str!("casos/programas.txt").replace('\r', ""));
+    std::fs::remove_dir_all(d).unwrap();
+    let falta: Vec<_> = c.iter().flat_map(|c| c["metodos"].as_array().unwrap()).filter(|m| !m["motivo"].is_null()).map(|m| m["nome"].as_str().unwrap()).collect();
+    assert_eq!(falta, ["main"]);
+}
+
+#[test]
+fn usa_o_java_mais_novo_do_computador() {
+    // o ajudante de um mod do 26.4 pede o Java 25, e o PATH de muita gente ainda traz o 8 ou o 21
+    let d = pasta("javas");
+    for (n, v) in [("oito", "1.8.0_202"), ("vinte-e-um", "21.0.1"), ("jogo", "25.0.5.1"), ("outro", "25.0.1")] {
+        std::fs::create_dir_all(d.join(n)).unwrap();
+        std::fs::write(d.join(n).join("release"), format!("IMPLEMENTOR=\"x\"\nJAVA_VERSION=\"{v}\"\n")).unwrap();
+    }
+    let java = "package m; public class Nada { static int um() { return 1; } }";
+    let usa = |n: &[&str]| {
+        let v = n.iter().map(|n| format!("{:?}.into()", d.join(n).to_string_lossy())).collect::<Vec<_>>().join(", ");
+        format!("println!(\"{{}}\", std::path::Path::new(&teste::apoio::java_mais_novo(vec![{v}])).file_name().map_or(\"nenhum\".into(), |n| n.to_string_lossy().into_owned()));")
+    };
+    let main = [usa(&["oito", "vinte-e-um", "jogo", "outro"]), usa(&["oito"]), usa(&["falta"]), usa(&["falta", "vinte-e-um", "oito"])].concat();
+    let (s, _) = roda("java-mais-novo", &[("m.Nada", java)], &main);
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!(s, "jogo\noito\nfalta\nvinte-e-um\n");
+}
+
+#[test]
+fn fechar_o_jogo_e_um_pedido_a_quem_o_roda() {
+    let java = "package m; import net.minecraft.client.Minecraft; public class Sai { static void sai() { Minecraft.getInstance().stop(); } }";
+    let main = r#"use teste::jogo::{self, *};
+struct Faz(std::cell::Cell<u32>, bool);
+impl Motor for Faz {
+    fn largura(&self, t: &str) -> i32 { SemJogo.largura(t) }
+    fn quebra(&self, t: &str, l: i32) -> Vec<String> { SemJogo.quebra(t, l) }
+    fn traduz(&self, c: &str, a: &[String]) -> String { SemJogo.traduz(c, a) }
+    fn no_mundo(&self) -> bool { true }
+    fn coberto(&self) -> bool { false }
+    fn fecha(&self) -> bool { self.0.set(self.0.get() + 1); self.1 }
+}
+for aceita in [true, false] {
+    let f = std::rc::Rc::new(Faz(Default::default(), aceita));
+    jogo::com_motor(f.clone(), || teste::sai::Sai::sai());
+    println!("{} {}", f.0.get(), jogo::erros().len());
+}"#;
+    let (s, c) = roda("sai", &[("m.Sai", java)], main);
+    // quando o jogo não aceita, o jogador fica sabendo
+    assert_eq!(s, "1 0\n1 1\n");
+    assert_eq!(estado(&c, "m.Sai"), "toda", "{c:#?}");
 }
