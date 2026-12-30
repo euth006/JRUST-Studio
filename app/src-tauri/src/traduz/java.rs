@@ -251,7 +251,7 @@ fn fichas(t: &str) -> R<Vec<(T, usize)>> {
 }
 
 const MODS: &[&str] = &["public", "protected", "private", "static", "final", "abstract", "native", "synchronized", "transient", "volatile", "strictfp", "default", "sealed", "non"];
-const PRIMS: &[&str] = &["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"];
+pub const PRIMS: &[&str] = &["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"];
 
 /// Um dentro do outro. Cada nível gasta pilha, aqui e em `rust.rs`.
 const NIVEIS: usize = 1000;
@@ -438,15 +438,16 @@ impl P {
         if self.eh_op(0, "@") {
             self.mods()?;
         }
-        Ok(TipoJ { nome, args, dims: self.dims() })
+        Ok(TipoJ { nome, args, dims: self.dims()? })
     }
-    fn dims(&mut self) -> usize {
+    fn dims(&mut self) -> R<usize> {
         let mut n = 0;
         while self.eh_op(0, "[") && self.eh_op(1, "]") {
             self.i += 2;
             n += 1;
         }
-        n
+        // o limite do Java
+        if n > 255 { self.erro("vetor com mais de 255 dimensões") } else { Ok(n) }
     }
     fn args_tipo(&mut self) -> R<Vec<TipoJ>> {
         let mut v = vec![];
@@ -556,7 +557,7 @@ impl P {
                 t.dims += 1;
             }
             let n = self.nome()?;
-            t.dims += self.dims();
+            t.dims += self.dims()?;
             v.push((t, n));
             if !self.eh_op(0, ")") {
                 self.quer(",")?;
@@ -613,7 +614,7 @@ impl P {
         let (mut nome, i) = (nome, c.especie == Especie::Interface);
         loop {
             let mut t = tipo.clone();
-            t.dims += self.dims();
+            t.dims += self.dims()?;
             let valor = if self.op("=") { Some(self.valor(&t)?) } else { None };
             c.campos.push(Campo { nome, tipo: t, valor, estatico: tem("static") || i, fim: tem("final") || i, fora_do_json: tem("transient") || m.iter().any(|x| x.starts_with('@')) });
             if !self.op(",") {
@@ -667,7 +668,7 @@ impl P {
         loop {
             let n = self.nome()?;
             let mut u = t.clone();
-            u.dims += self.dims();
+            u.dims += self.dims()?;
             let e = if self.op("=") { Some(self.valor(&u)?) } else { None };
             v.push(S::Local(u, n, e));
             if !self.op(",") {
@@ -1120,7 +1121,7 @@ impl P {
                             d.push(self.expr()?);
                             self.quer("]")?;
                         }
-                        t.dims = self.dims();
+                        t.dims = self.dims()?;
                         if d.is_empty() {
                             t.dims -= 1;
                             return Ok(E::NovoVetor(t, d, Some(self.chaves()?)));

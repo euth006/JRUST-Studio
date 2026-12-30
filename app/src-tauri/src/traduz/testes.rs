@@ -861,6 +861,47 @@ fn numero_real_como_chave_compara_pelos_bits() {
     assert_eq!(estado(&c, "m.Reais"), "toda", "{c:#?}");
 }
 #[test]
+fn passos_do_fluxo_e_ordem_dos_estaticos_como_no_java() {
+    let (s, c) = roda("passos", &[("m.Passos", include_str!("casos/Passos.java"))], "teste::passos::Passos::main(Vetor::de(vec![])).unwrap();");
+    // passos.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/passos.txt").replace('\r', ""));
+    assert_eq!(estado(&c, "m.Passos"), "toda", "{c:#?}");
+}
+#[test]
+fn colecao_com_outro_tipo_de_numero_fica_por_fazer() {
+    let java = "package m; import java.util.List; import java.util.Map; import java.util.Set; class O { Integer length = 0; } class C {
+        static String mapa(Map<Byte, String> m) { return m.remove(255); }
+        static String le(Map<Long, String> m) { return m.get(1); }
+        static boolean tem(Set<Long> s) { return s.contains(1); }
+        static int onde(List<Long> l) { return l.indexOf(1); }
+        static void tira(List<Integer> l, O o) { l.remove(o.length); }
+        static int soltos() { return Set.of(1, 4294967297L).size(); }
+        static String certo(Map<Byte, String> m) { return m.get((byte) 1); } }";
+    let t = so_traduz(&[("m.C", java)], true);
+    let c = t.classes.iter().find(|c| c["nome"] == "m.C").unwrap();
+    for m in c["metodos"].as_array().unwrap() {
+        assert_eq!(m["ok"] == true, m["nome"] == "certo" || m["nome"] == "construtor", "{m}");
+    }
+}
+#[test]
+fn estatico_que_depende_da_ordem_de_carga_fica_por_fazer() {
+    let java = "package m;
+        class Volta { static final int X = le(); static final int Y = X; static int le() { return Y; } }
+        class Depois { static final int A = le(); static final int B = Integer.parseInt(\"3\"); static int le() { return B; } }
+        class Muda { static int n = 1; static final int A = le(); static int le() { return n; } }
+        class Um { static final int X = Dois.Z + 1; } class Dois { static final int Z = le(); static int le() { return Um.X; } }
+        class Bom { static final int A = 2; static final int B = le(); static int le() { return A; } }";
+    let t = so_traduz(&[("m.Volta", java)], true);
+    for (n, bom) in [("m.Volta", false), ("m.Depois", false), ("m.Muda", false), ("m.Um", false), ("m.Dois", false), ("m.Bom", true)] {
+        assert_eq!(estado(&t.classes, n) == "toda", bom, "{n}: {:#?}", t.classes);
+    }
+}
+#[test]
+fn vetor_com_dimensoes_demais_e_recusado_logo() {
+    let com = |n: usize| java::le(&format!("package m; class C {{ int{} x; }}", "[]".repeat(n))).is_ok();
+    assert!(com(255) && !com(256) && !com(200_000));
+}
+#[test]
 fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
     for (n, nomes, fonte) in MODELOS {
         let java = format!("package m; import {}; class U {{ }}", nomes.split(' ').next().unwrap());
