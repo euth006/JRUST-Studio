@@ -237,7 +237,7 @@ O tema atual continua como padrão. Em Ajustes, Fundo, dá para escolher:
 
 Com um fundo ativo, os painéis viram vidro. Dois controles ajustam o resultado: **Vidro dos painéis** e **Suavizar o fundo**. O studio mede a claridade da imagem e limita o mínimo do vidro para o texto continuar legível. Funciona com os temas Escuro, Claro e Areia.
 
-**Autoria:** as três cenas vêm de artes de outras pessoas, usadas como referência. Quem for o autor pode pedir o crédito ou a remoção.
+**Autoria:** as três cenas vêm de artes de outras pessoas, usadas como referência. Quem for o autor pode pedir o crédito ou a remoção. A licença MIT do JRUST não cobre essas cenas. Falta trocá-las ou obter permissão.
 
 No app, o vídeo pausa enquanto o jogo estiver aberto, e um formato incompatível poderá ser convertido.
 
@@ -362,7 +362,7 @@ Conferir os termos do DeepSeek antes de ligar essa fonte.
 
 ## 9.4 Plugins
 
-O JRUST terá código aberto, e modders poderão mudar qualquer parte: leitura de arquivos, conversão, compilação, IA e memória, Mapa, Launcher, telas e aparência.
+O JRUST tem código aberto, com a [licença MIT](../LICENSE), e modders poderão mudar qualquer parte: leitura de arquivos, conversão, compilação, IA e memória, Mapa, Launcher, telas e aparência.
 
 | Escolha | Por quê |
 |---|---|
