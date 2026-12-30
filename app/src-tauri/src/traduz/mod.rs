@@ -12,6 +12,7 @@ pub type R<T> = Result<T, String>;
 
 const APOIO: &str = include_str!("apoio.rs");
 const JOGO: &str = include_str!("jogo.rs");
+const MUNDO: &str = include_str!("mundo.rs");
 /// Classes do Minecraft e de bibliotecas que o JRUST escreveu de novo em Java, para traduzir junto com o
 /// mod: nome do arquivo, classes que trazem o arquivo e o Java.
 const MODELOS: &[(&str, &str, &str)] = &[
@@ -61,6 +62,18 @@ impl mod_api::Hooks for DoJrust {
     }
 }
 "#;
+const HORIZON_ITENS: &str = include_str!("horizon_itens.rs");
+/// Os ganchos a mais de um mod com itens. Vão antes do primeiro de `GANCHOS`.
+const GANCHOS_DE_ITENS: &str = r#"
+    fn items(&self, c: &mod_api::RegistrationContext, e: &mut mod_api::ItemsEvent<'_>) {
+        horizon_itens::declara(e.items, c);
+    }
+    fn player_logged_in(&self, host: &mut dyn mod_api::ServerHost, e: &mut mod_api::PlayerLoggedInEvent<'_>) {
+        horizon_itens::entrou(host, e.player);
+    }
+    fn build_creative_mode_tab_contents(&self, host: &mut dyn mod_api::ClientHost, e: &mut mod_api::BuildCreativeModeTabContentsEvent<'_>) {
+        horizon_itens::aba(host, e.tab, e.items);
+    }"#;
 /// Quantas vezes o Rust pode recusar métodos antes de o tradutor desistir.
 const RODADAS: usize = 12;
 /// Espaço para o código mais fundo que `java.rs` aceita. O Windows só reserva; a memória entra conforme o uso.
@@ -79,11 +92,19 @@ impl Traduzido {
         self.entrada.is_some()
     }
     /// Os arquivos do código dentro de um `.hmod`: o mesmo projeto, ligado ao jogo.
-    pub fn para_horizon(&self, id: &str, nome: &str) -> Option<BTreeMap<String, String>> {
+    /// `simples` são os itens que o pacote mostra ter, para os que o código não registrar.
+    pub fn para_horizon(&self, id: &str, nome: &str, simples: &[String]) -> Option<BTreeMap<String, String>> {
         let e = self.entrada.as_ref()?;
         let mut a = self.arquivos.clone();
+        let itens = a.contains_key("src/mundo.rs");
+        let mut ganchos = GANCHOS.to_string();
+        if itens {
+            ganchos = ganchos.replacen("DoJrust {\n    fn register", &format!("DoJrust {{{GANCHOS_DE_ITENS}\n    fn register"), 1).replacen("horizon::registra(r, c);", "horizon::registra(r, c);\n        horizon_itens::registra(r);", 1);
+            ganchos = format!("mod horizon_itens;\nconst SIMPLES: &[&str] = &{simples:?};\n{ganchos}");
+            a.insert("src/horizon_itens.rs".into(), HORIZON_ITENS.into());
+        }
         let lib = a.get_mut("src/lib.rs")?;
-        *lib += &format!("mod horizon;\n\nconst ID: &str = {id:?};\nconst NOME: &str = {nome:?};\n\nfn comeca(eventos: jogo::Eventos) -> apoio::J<()> {{\n    {e}\n}}\n{GANCHOS}");
+        *lib += &format!("mod horizon;\n\nconst ID: &str = {id:?};\nconst NOME: &str = {nome:?};\n\nfn comeca(eventos: jogo::Eventos) -> apoio::J<()> {{\n    {e}\n}}\n{ganchos}");
         a.insert("src/horizon.rs".into(), HORIZON.into());
         a.insert("Cargo.toml".into(), format!("[package]\nname = \"mod-{id}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\n# o Horizon põe a pasta .horizon/sdk aqui quando compila o mod\nhorizon-mod-api = {{ path = \".horizon/sdk/api/crates/horizon-mod-api\" }}\n"));
         Some(a)
@@ -207,7 +228,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
             us.dedup();
             // código de outra pessoa leva junto o aviso de licença dela
             let aviso = MODELOS.iter().filter(|m| c.modelo && c.modulo == format!("bibliotecas::{}", m.0)).find_map(|m| m.2.split_inclusive("*/").next().filter(|x| x.starts_with("/*"))).map(|x| format!("{x}\n")).unwrap_or_default();
-            arqs.insert(a.clone(), format!("{aviso}use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));
+            arqs.insert(a.clone(), format!("{aviso}use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.mundo.get() { "use crate::jogo::*;\nuse crate::mundo::*;\n" } else if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));
             let mut m = c.modulo.as_str();
             loop {
                 let (pai, f) = m.rsplit_once("::").unwrap_or(("", m));
@@ -233,7 +254,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
     for (pai, v) in &mods {
         let l: String = v.iter().map(|m| format!("pub mod {m};\n")).collect();
         if pai.is_empty() {
-            arqs.insert("src/lib.rs".into(), format!("//! Convertido de Java pelo JRUST Studio. O que ficou para revisar está marcado com `NÃO CONVERTIDO`.\n#![allow(dead_code, unused, unreachable_code, clippy::all)]\n\n#[macro_use]\npub mod apoio;\n{}{}{l}", if p.jogo.get() { "pub mod jogo;\n" } else { "" }, if p.pacotes.get() { "pub mod pacotes;\n" } else { "" }));
+            arqs.insert("src/lib.rs".into(), format!("//! Convertido de Java pelo JRUST Studio. O que ficou para revisar está marcado com `NÃO CONVERTIDO`.\n#![allow(dead_code, unused, unreachable_code, clippy::all)]\n\n#[macro_use]\npub mod apoio;\n{}{}{l}", if p.mundo.get() { "pub mod jogo;\npub mod mundo;\n" } else if p.jogo.get() { "pub mod jogo;\n" } else { "" }, if p.pacotes.get() { "pub mod pacotes;\n" } else { "" }));
         } else {
             let a = arquivo(pai);
             let t = arqs.remove(&a).unwrap_or_default();
@@ -247,6 +268,9 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
     arqs.insert("src/apoio.rs".into(), APOIO.into());
     if p.jogo.get() {
         arqs.insert("src/jogo.rs".into(), JOGO.into());
+    }
+    if p.mundo.get() {
+        arqs.insert("src/mundo.rs".into(), MUNDO.into());
     }
     if p.pacotes.get() {
         // as telas não conhecem as imagens; quem usa as duas recebe a ligação

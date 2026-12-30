@@ -55,6 +55,11 @@ pub(crate) fn com_codigo(s: &mut Saida, codigo: BTreeMap<String, String>, a: &Al
     let mut m: toml::Table = toml::from_str(m).map_err(|e| e.to_string())?;
     let n: toml::Table = [("game", &a.jogo), ("horizon", &a.horizon), ("mixins", &a.mixins)].into_iter().map(|(k, x)| (k.to_string(), x.as_str().into())).collect();
     m.insert("native".into(), n.into());
+    // quem declara os itens é o código, com o que o mod pede de cada um; o Horizon recusa o mesmo nome duas vezes
+    if codigo.contains_key("src/horizon_itens.rs") {
+        s.arquivos.retain(|c, _| !(c.starts_with("data/") && c.contains("/horizon/item/")));
+        m.insert("side".into(), "both".into());
+    }
     s.arquivos.insert("horizon-mod.toml".into(), toml::to_string(&m).map_err(|e| e.to_string())?.into_bytes());
     s.arquivos.extend(codigo.into_iter().map(|(n, t)| (n, t.into_bytes())));
     Ok(())
@@ -363,7 +368,7 @@ mod testes {
     fn codigo_entra_com_a_versao_do_horizon_no_manifesto() {
         let v = json!({ "build": { "commit": "a".repeat(40), "game": "26.5" }, "mixins": { "rev": "b".repeat(40) } });
         let a = Alvo::le(&v).unwrap();
-        let mut s = faz("[26.3]", &[("assets/rubi/lang/en_us.json", "{}")]);
+        let mut s = faz("[26.3]", &[("assets/rubi/lang/en_us.json", r#"{"item.rubi.gema":"Gema"}"#), ("assets/rubi/models/item/gema.json", "{}")]);
         com_codigo(&mut s, [("src/lib.rs".to_string(), "// oi".to_string())].into(), &a).unwrap();
         let m = manifesto(&s);
         assert_eq!((m["native"]["game"].as_str(), m["native"]["horizon"].as_str(), m["native"]["mixins"].as_str()), (Some("26.5"), Some(&*"a".repeat(40)), Some(&*"b".repeat(40))));
@@ -372,6 +377,11 @@ mod testes {
         for ruim in [json!({}), json!({ "build": { "commit": "x", "game": "26.5" }, "mixins": { "rev": "b".repeat(40) } }), json!({ "build": { "commit": "a".repeat(40), "game": "26\n5" }, "mixins": { "rev": "b".repeat(40) } })] {
             assert_eq!(Alvo::le(&ruim), None);
         }
+        // sem itens no código, quem os declara é o pacote
+        assert!(s.arquivos.contains_key("data/rubi/horizon/item/gema.json"));
+        com_codigo(&mut s, [("src/horizon_itens.rs".to_string(), String::new())].into(), &a).unwrap();
+        assert!(!s.arquivos.contains_key("data/rubi/horizon/item/gema.json"));
+        assert_eq!(manifesto(&s)["side"].as_str(), Some("both"));
     }
 
     #[test]

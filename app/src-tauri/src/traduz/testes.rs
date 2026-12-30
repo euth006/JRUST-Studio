@@ -312,7 +312,7 @@ fn so_traduz(java: &[(&str, &str)], atual: bool) -> Traduzido {
 fn so_vai_para_o_horizon_quem_tem_por_onde_comecar() {
     let todos = [("m.Meu", MOD), ("m.Botao", BOTAO), ("m.Cor", COR), ("m.Fundo", FUNDO), ("m.Lista", LISTA)];
     let t = so_traduz(&todos, true);
-    let a = t.para_horizon("m", "Meu \"mod\"").unwrap();
+    let a = t.para_horizon("m", "Meu \"mod\"", &[]).unwrap();
     assert!(a["src/lib.rs"].contains("mod_api::horizon_mod") && a["src/lib.rs"].contains(r#"const NOME: &str = "Meu \"mod\"";"#) && a["src/lib.rs"].contains("meu::Meu::novo(eventos)"));
     assert!(a["Cargo.toml"].contains("horizon-mod-api") && a.contains_key("src/horizon.rs"));
     // o projeto que a pessoa abre continua compilando sem o Horizon
@@ -1199,4 +1199,135 @@ fn java_comum_de_mods_como_no_java() {
     let difere: Vec<_> = s.lines().zip(quer.lines()).filter(|(a, b)| a != b).collect();
     let falta: Vec<String> = c.iter().filter(|c| c["estado"] != "toda").map(|c| format!("{} {} {:?} {}", c["nome"], c["motivo"], motivos(std::slice::from_ref(c)), c["avisos"])).collect();
     assert!(difere.is_empty() && falta.is_empty() && s == quer, "{difere:#?}\n{falta:#?}");
+}
+
+const VARINHA: &str = include_str!("casos/itens/Varinha.java");
+const SIMULADO: &str = include_str!("casos/itens/simulado.rs");
+const USA_VARINHA: &str = r#"
+    let ana = Ente { id: 7, uuid: Some(0x1234) };
+    let varinha = itens()[0].clone();
+    let jogo = |cliente, agachado, vida, bloco| Rc::new(Simulado { cliente, agachado, vida, mao: std::cell::RefCell::new(Some((varinha.base().id().unwrap(), 1))), bloco });
+    let mostra = |r: J<Resultado>| match r { Ok(r) => println!("{r:?}"), Err(e) => println!("erro {}", e.texto()) };
+    for (c, a, v) in [(false, false, 10.0), (true, false, 10.0), (false, false, 20.0), (false, true, 10.0)] {
+        mostra(com_lado(jogo(c, a, v, "stone"), || varinha.clone().usa(Nivel, ana, false)));
+    }
+    let uso = Uso { quem: ana, outra: false, lugar: Lugar(3, 70, -4), face: Lugar(0, 1, 0), ponto: Ponto(3.5, 71.0, -3.5) };
+    for (c, b) in [(false, "stone"), (true, "stone"), (false, "dirt")] {
+        mostra(com_lado(jogo(c, false, 10.0, b), || varinha.clone().usa_em(uso)));
+    }
+    let vaca = Ente { id: 9, uuid: None };
+    for outra in [false, true] {
+        mostra(com_lado(jogo(false, false, 10.0, "stone"), || varinha.clone().usa_em_criatura(Pilha::lida(varinha.base().id().unwrap(), 1), ana, vaca, outra)));
+    }
+    let linhas = Rc::new(|c: Componente| { println!("  {}", c.puro()); Ok(()) });
+    varinha.clone().dica(Pilha::lida(varinha.base().id().unwrap(), 1), (), (), linhas, ()).map_err(|e| e.texto()).unwrap();
+"#;
+const VARINHA_USADA: &str = r#"  som minecraft:block.amethyst_block.chime Ponto(1.5, 64.0, -2.5) Players 1.0 1.5 menos Some("Ana")
+  cura Ana 4.0
+  EfeitoAtivo { efeito: "minecraft:regeneration", tiques: 100, forca: 1, ambiente: false, visivel: true, icone: true }
+  espera varinha 40
+  gasta false 1
+  diz a Ana: item.n.varinha.usou[Ana] false
+Sucesso
+  som minecraft:block.amethyst_block.chime Ponto(1.5, 64.0, -2.5) Players 1.0 1.5 menos Some("Ana")
+Sucesso
+Passa
+DoJogo
+  põe torch BlockPos{x=3, y=71, z=-4} 3
+  diz a Ana: Luz em 3, 71 true
+Sucesso
+Sucesso
+Passa
+  queima vaca 50
+Consome
+Falha
+  item.n.varinha.dica
+  x1
+"#;
+
+#[test]
+fn itens_do_neoforge_entram_no_jogo() {
+    let uso = r#"
+    use teste::{jogo::{self, *}, mundo::*};
+    use std::rc::Rc;
+    fn comeca(eventos: Eventos) -> J<()> { ENTRADA }
+    liga(comeca);
+    faz_itens();
+    for i in itens() { println!("{:?} {:?}", i.base().id().unwrap(), i.base().0); }
+    for a in ["ingredients", "combat"] { println!("{a} {:?}", aba(Id("minecraft".into(), a.into()))); }
+    let ana_ = Ente { id: 7, uuid: Some(0x1234) };
+    for m in [Some(("stick", 5)), Some(("stick", 2)), None] {
+        println!("entrou com {m:?}");
+        let s = Rc::new(Simulado { cliente: false, agachado: false, vida: 20.0, mao: std::cell::RefCell::new(m.map(|(i, n)| (Id("minecraft".into(), i.into()), n))), bloco: "stone" });
+        com_lado(s, || entrou(ana_));
+    }
+    for e in erros() { println!("erro {}", e.texto()); }
+"#;
+    let (s, c) = roda_de("itens", &[("n.Meu", include_str!("casos/itens/Meu.java")), ("n.Varinha", VARINHA)], &Pacote::default(), &|e| format!("{}{USA_VARINHA}\n{SIMULADO}", uso.replace("ENTRADA", &e.replace("meu::", "teste::meu::"))));
+    assert_eq!(motivos(&c), Vec::<String>::new());
+    assert_eq!(
+        s,
+        r#"Id("n", "varinha") DadosDoItem { id: Some(Id("n", "varinha")), pilha: Some(1), uso: Some(64), raridade: Some(Rare), comida: None, sem_fogo: true, espera: None }
+Id("n", "rubi") DadosDoItem { id: Some(Id("n", "rubi")), pilha: Some(16), uso: None, raridade: None, comida: None, sem_fogo: false, espera: None }
+Id("n", "bolo") DadosDoItem { id: Some(Id("n", "bolo")), pilha: None, uso: None, raridade: None, comida: Some(Comida { fome: 4, modificador: 0.3, sempre: true }), sem_fogo: false, espera: None }
+ingredients [Id("n", "rubi"), Id("n", "bolo")]
+combat []
+entrou com Some(("stick", 5))
+  conta false 4
+  dá a Ana rubi 3
+  diz a Ana: Oi, Ana false
+entrou com Some(("stick", 2))
+  diz a Ana: Oi, Ana false
+entrou com None
+  na mão false Some((Id("n", "varinha"), 1))
+  diz a Ana: Oi, Ana false
+"#
+        .to_string()
+            + VARINHA_USADA
+    );
+}
+
+#[test]
+fn itens_do_fabric_entram_no_jogo() {
+    let uso = r#"
+    use teste::{jogo::{self, *}, mundo::*};
+    use std::rc::Rc;
+    fn comeca(eventos: Eventos) -> J<()> { ENTRADA }
+    liga(comeca);
+    faz_itens();
+    for i in itens() { println!("{:?} {:?}", i.base().id().unwrap(), i.base().0); }
+    for a in ["ingredients", "combat"] { println!("{a} {:?}", aba(Id("minecraft".into(), a.into()))); }
+    let ana_ = Ente { id: 7, uuid: Some(0x1234) };
+    let s = Rc::new(Simulado { cliente: false, agachado: false, vida: 20.0, mao: std::cell::RefCell::new(Some((Id("minecraft".into(), "stick".into()), 5))), bloco: "stone" });
+    com_lado(s, || entrou(ana_));
+    for e in erros() { println!("erro {}", e.texto()); }
+"#;
+    let p = Pacote { comecos: Comecos::do_fabric(r#"{"entrypoints":{"main":["n.Fab"]}}"#), ..Default::default() };
+    let (s, c) = roda_de("itens_fabric", &[("n.Fab", include_str!("casos/itens/Fab.java")), ("n.Varinha", VARINHA)], &p, &|e| format!("{}{USA_VARINHA}\n{SIMULADO}", uso.replace("ENTRADA", &e.replace("fab::", "teste::fab::"))));
+    assert_eq!(motivos(&c), Vec::<String>::new());
+    assert_eq!(
+        s,
+        r#"Id("n", "varinha") DadosDoItem { id: Some(Id("n", "varinha")), pilha: Some(1), uso: Some(64), raridade: Some(Rare), comida: None, sem_fogo: true, espera: None }
+Id("n", "rubi") DadosDoItem { id: Some(Id("n", "rubi")), pilha: Some(16), uso: None, raridade: None, comida: None, sem_fogo: false, espera: None }
+ingredients []
+combat [Id("n", "varinha")]
+  conta false 1
+  dá a Ana rubi 1
+  diz a Ana: Oi, Ana false
+"#.to_string() + VARINHA_USADA
+    );
+}
+
+#[test]
+fn itens_no_horizon_saem_do_codigo() {
+    let t = so_traduz(&[("n.Meu", include_str!("casos/itens/Meu.java")), ("n.Varinha", VARINHA)], true);
+    let a = t.para_horizon("n", "Meu", &["n:rubi".into(), "n:solto".into()]).unwrap();
+    let l = &a["src/lib.rs"];
+    for quer in ["mod horizon_itens;", r#"const SIMPLES: &[&str] = &["n:rubi", "n:solto"];"#, "horizon_itens::declara(e.items, c);", "horizon_itens::registra(r);", "horizon_itens::entrou(host, e.player);", "horizon_itens::aba(host, e.tab, e.items);"] {
+        assert!(l.contains(quer), "falta {quer}");
+    }
+    assert!(a.contains_key("src/horizon_itens.rs"));
+    // sem itens, nada disso entra
+    let a = so_traduz(&[("m.Meu", MOD), ("m.Botao", BOTAO), ("m.Cor", COR), ("m.Fundo", FUNDO), ("m.Lista", LISTA)], true).para_horizon("m", "Meu", &["m:rubi".into()]).unwrap();
+    assert!(!a["src/lib.rs"].contains("horizon_itens") && !a.contains_key("src/horizon_itens.rs"));
 }

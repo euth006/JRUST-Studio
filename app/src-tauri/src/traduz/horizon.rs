@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Quantos tiques esperar o jogo aceitar uma tela, como quando outra ainda está fechando.
@@ -126,23 +127,42 @@ impl Motor for Carregando {
         self.mods.get(id).map(|m| m.version().into())
     }
 }
+/// O que o Horizon disse ao carregar, para todas as linhas de execução.
+static CARREGA: OnceLock<(Option<String>, LoadedMods)> = OnceLock::new();
+/// Guarda a pasta do jogo e a lista de mods. Vem antes de o mod começar.
+pub fn prepara(c: &RegistrationContext) {
+    CARREGA.get_or_init(|| {
+        let pasta = match c.instance_dir() {
+            Ok(InstanceDirectory::Unix(b)) => String::from_utf8(b.clone()).ok(),
+            Ok(InstanceDirectory::Windows(b)) => String::from_utf16(b).ok(),
+            _ => None,
+        };
+        if pasta.is_none() {
+            eprintln!("[{}] o Horizon não informou a pasta do jogo ({:?}). Ao carregar, o mod usou {}", crate::ID, c.instance_dir(), jogo::SemJogo.pasta());
+            SEM_PASTA.store(true, Ordering::Relaxed);
+        }
+        (pasta, c.mods().clone())
+    });
+}
+/// Começa o mod nesta linha de execução, se ele ainda não começou nela.
+pub fn liga() -> Vec<Rc<jogo::Atalho>> {
+    let Some((pasta, mods)) = CARREGA.get().cloned() else { return jogo::liga(crate::comeca) };
+    jogo::com_motor(Rc::new(Carregando { pasta, mods }), || jogo::liga(crate::comeca))
+}
 /// As teclas do mod entram em Opções, Controles.
 pub fn registra(r: &mut dyn Registrar, c: &RegistrationContext) {
-    let pasta = match c.instance_dir() {
-        Ok(InstanceDirectory::Unix(b)) => String::from_utf8(b.clone()).ok(),
-        Ok(InstanceDirectory::Windows(b)) => String::from_utf16(b).ok(),
-        _ => None,
-    };
-    if pasta.is_none() {
-        eprintln!("[{}] o Horizon não informou a pasta do jogo ({:?}). Ao carregar, o mod usou {}", crate::ID, c.instance_dir(), jogo::SemJogo.pasta());
-        SEM_PASTA.store(true, Ordering::Relaxed);
-    }
-    let motor = Rc::new(Carregando { pasta, mods: c.mods().clone() });
-    for a in catch_unwind(AssertUnwindSafe(|| jogo::com_motor(motor, || jogo::liga(crate::comeca)))).unwrap_or_default() {
+    prepara(c);
+    for a in catch_unwind(AssertUnwindSafe(liga)).unwrap_or_default() {
         r.register_key_mapping(KeyRegistration::new(&a.nome, &a.tecla).label(&a.nome).category(&format!("key.category.{}.{}", a.categoria.0, a.categoria.1)));
     }
 }
 
+/// O motivo inteiro fica no registro do jogo, uma vez só.
+pub fn anota(e: &crate::apoio::Ex) {
+    if AVISADOS.with(|a| a.borrow_mut().insert(e.texto())) {
+        eprintln!("[{}] {}", crate::ID, e.texto());
+    }
+}
 fn na_nossa(host: &dyn ClientHost) -> bool {
     host.mod_screen() == Some(crate::ID)
 }
@@ -205,10 +225,7 @@ pub fn tique(host: &mut dyn ClientHost) {
     }
     let (falta, erros): (Vec<_>, Vec<_>) = jogo::erros().into_iter().partition(|e| e.eh(crate::apoio::NAO_CONVERTIDO));
     for e in falta.iter().chain(&erros) {
-        // o motivo inteiro fica no registro do jogo, uma vez só
-        if AVISADOS.with(|a| a.borrow_mut().insert(e.texto())) {
-            eprintln!("[{}] {}", crate::ID, e.texto());
-        }
+        anota(e);
     }
     // quem clicou precisa de resposta todas as vezes; o resto, um aviso por sessão
     if !falta.is_empty() && (clicou || AVISADOS.with(|a| a.borrow_mut().insert("falta".into()))) {

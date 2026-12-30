@@ -620,7 +620,7 @@ impl Raiz {
         let recursos = s.arquivos.keys().filter(|c| !c.starts_with("data/") && *c != "horizon-mod.toml").count();
         let mut jogo = None;
         if let Some((t, a)) = codigo {
-            if let Some(c) = t.para_horizon(&s.id, q["nome"].as_str().filter(|n| !n.is_empty()).unwrap_or(&s.id)) {
+            if let Some(c) = t.para_horizon(&s.id, q["nome"].as_str().filter(|n| !n.is_empty()).unwrap_or(&s.id), &s.itens) {
                 converte::com_codigo(&mut s, c, a)?;
                 jogo = Some(&a.jogo);
             }
