@@ -144,7 +144,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
         let c = &p.cs[i];
         let a = arquivo(&c.modulo);
         if !arqs.contains_key(&a) {
-            let mut us: Vec<String> = prontas.iter().enumerate().filter(|(j, _)| p.cs[*j].modulo == c.modulo).filter_map(|(_, x)| x.as_ref()).flat_map(|x| x.usa.iter()).filter(|j| p.cs[**j].modulo != c.modulo && !p.sem.contains_key(j)).map(|j| format!("use crate::{}::{};\n", p.cs[*j].modulo, p.cs[*j].rust)).collect();
+            let mut us: Vec<String> = prontas.iter().enumerate().filter(|(j, _)| p.cs[*j].modulo == c.modulo).filter_map(|(_, x)| x.as_ref()).flat_map(|x| x.usa.iter()).filter(|j| p.cs[**j].modulo != c.modulo && !p.sem.contains_key(j)).flat_map(|j| p.nomes(*j).into_iter().map(|n| format!("use crate::{}::{n};\n", p.cs[*j].modulo))).collect();
             us.sort();
             us.dedup();
             arqs.insert(a.clone(), format!("use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));

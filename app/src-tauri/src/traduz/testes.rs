@@ -795,3 +795,35 @@ fn contas_mapas_filas_e_funcoes_da_biblioteca() {
     assert_eq!(s, include_str!("casos/contas.txt").replace('\r', ""));
     assert_eq!(estado(&c, "m.Contas"), "toda", "{c:#?}");
 }
+#[test]
+fn interfaces_heranca_e_object() {
+    let (s, c) = roda("formas", &[("m.Formas", include_str!("casos/Formas.java"))], "teste::formas::Formas::main(Vetor::de(vec![])).unwrap();");
+    // formas.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/formas.txt").replace('\r', ""));
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn ordem_dos_construtores_e_qual_metodo_vale() {
+    let (s, c) = roda("ordem", &[("m.Ordem", include_str!("casos/Ordem.java"))], "teste::ordem::Ordem::main(Vetor::de(vec![])).unwrap();");
+    assert_eq!(s, include_str!("casos/ordem.txt").replace('\r', ""));
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn heranca_e_object_com_duvida_ficam_por_fazer() {
+    let java = r#"package m;
+public class H {
+   static int fora = 8;
+   static class Mae { int v; Mae() { int fora = 3; this.v = fora; this.liga(); } void liga() { } int le() { return this.v; } }
+   static class Sombra extends Mae { int w; Sombra() { this.w = H.fora + fora; } }
+   static class Troca extends Mae { int w = 5; void liga() { this.v = this.w; } }
+   static class Certa extends Mae { int w; Certa() { this.w = 2; } }
+   static boolean mesmo(Object a, Object b) { return a == b; }
+   static boolean igual(Object a, Object b) { return a.equals(b); }
+   static int certa() { return new Certa().le(); }
+   static int troca() { return new Troca().le(); }
+}"#;
+    let t = so_traduz(&[("m.H", java)], true);
+    let bons: Vec<&str> = t.classes.iter().find(|c| c["nome"] == "m.H").unwrap()["metodos"].as_array().unwrap().iter().filter(|m| m["ok"] == true).map(|m| m["nome"].as_str().unwrap()).collect();
+    assert_eq!(bons, ["igual", "certa", "construtor"]);
+    assert_eq!(["m.H$Mae", "m.H$Certa", "m.H$Sombra", "m.H$Troca"].map(|n| estado(&t.classes, n)), ["toda", "toda", "nada", "nada"], "{:#?}", t.classes);
+}

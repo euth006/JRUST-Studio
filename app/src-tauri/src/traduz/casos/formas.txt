@@ -1,0 +1,10 @@
+<um q>10[<cubo q>10]<pt>8<roxo>0
+quadrado/peca um q2n 6.5 9.0 true <um q>10 3
+cubo/quadrado/peca cubo q7!m 4.5 24.0 false [<cubo q>10] 8
+2 truefalsefalse31
+3 234null
+texto x, inteiro 5, quadrado cubo/quadrado/peca cubo q8!m, nomeado pt, nomeado azul, nada, outro, quadrado quadrado/peca um q3n
+cubo/quadrado/peca cubo q8!m, nao e peca
+a qcubo qtruefalsetruefalsetruetrue
+22 9 -1[corre pt, lambda, corre pt]
+<azul>-1truetruePonto[nome=pt, peso=7]/ROXO

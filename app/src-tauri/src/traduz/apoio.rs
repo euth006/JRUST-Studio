@@ -2,6 +2,7 @@
 //! com o mesmo comportamento. Licença MIT.
 #![allow(dead_code, clippy::all)]
 
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -143,6 +144,70 @@ pub fn mesmo<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
         (Some(a), Some(b)) => std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
         (a, b) => a.is_none() && b.is_none(),
     }
+}
+/// `Object`: qualquer objeto do mod, um texto ou um número na caixa.
+pub trait Objeto: 'static {
+    fn eu(&self) -> &dyn Any;
+    fn qualquer_(self: Rc<Self>) -> Rc<dyn Any>;
+    /// Diz se dois objetos são o mesmo, e não só iguais.
+    fn ident(&self) -> (TypeId, usize);
+    /// `equals`.
+    fn igual(&self, o: &dyn Any) -> bool;
+    /// `hashCode`, só para guardar em mapas: o número não é o do Java.
+    fn espalha(&self) -> u64;
+    /// `toString`.
+    fn em_texto_(self: Rc<Self>) -> J<String>;
+}
+impl PartialEq for dyn Objeto {
+    fn eq(&self, o: &Self) -> bool {
+        self.igual(o.eu())
+    }
+}
+impl Eq for dyn Objeto {}
+impl Hash for dyn Objeto {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        h.write_u64(self.espalha())
+    }
+}
+/// `new Object()`, que só serve para ser diferente dos outros.
+#[derive(PartialEq, Eq, Hash)]
+pub struct Solto(pub u8);
+macro_rules! objeto {
+    ($($t:ty, $x:ident => $igual:expr, $espalha:expr, $texto:expr;)*) => { $(impl Objeto for $t {
+        fn eu(&self) -> &dyn Any { self }
+        fn qualquer_(self: Rc<Self>) -> Rc<dyn Any> { self }
+        fn ident(&self) -> (TypeId, usize) { (TypeId::of::<$t>(), self as *const Self as usize) }
+        fn igual(&self, o: &dyn Any) -> bool { let $x = self; o.downcast_ref::<$t>().is_some_and($igual) }
+        fn espalha(&self) -> u64 { let $x = self; espalha(&$espalha) }
+        fn em_texto_(self: Rc<Self>) -> J<String> { let $x = self; $texto }
+    })* };
+}
+objeto! {
+    String, x => |o| x == o, x, Ok(x.texto());
+    bool, x => |o| x == o, x, Ok(x.texto());
+    i8, x => |o| x == o, x, Ok(x.texto());
+    i16, x => |o| x == o, x, Ok(x.texto());
+    u16, x => |o| x == o, x, Ok(x.texto());
+    i32, x => |o| x == o, x, Ok(x.texto());
+    i64, x => |o| x == o, x, Ok(x.texto());
+    f32, x => |o| bits32(*x) == bits32(*o), bits32(*x), Ok(x.texto());
+    f64, x => |o| bits64(*x) == bits64(*o), bits64(*x), Ok(x.texto());
+    Solto, x => |o| std::ptr::eq(x, o), x as *const Solto as usize, { drop(x); Err(nao_convertido("texto de Object")) };
+}
+pub fn espalha(x: &impl Hash) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    x.hash(&mut h);
+    h.finish()
+}
+pub fn mesmo_objeto(a: &Option<Rc<dyn Objeto>>, b: &Option<Rc<dyn Objeto>>) -> bool {
+    a.as_ref().map(|x| x.ident()) == b.as_ref().map(|x| x.ident())
+}
+/// `String.valueOf` de um objeto que pode ser `null`.
+pub fn texto_de(x: Option<Rc<dyn Objeto>>) -> J<String> {
+    x.map_or(Ok("null".into()), |x| x.em_texto_())
+}
+pub fn cast_ruim(para: &str) -> Ex {
+    Ex::nova("java.lang.ClassCastException", Some(format!("o objeto não é {para}")))
 }
 /// `Thread.sleep`.
 pub fn dorme(ms: i64) -> J<()> {
