@@ -1,7 +1,7 @@
 //! Abre pacotes de mod (.jar, .hmod e outros zips) em uma pasta de trabalho.
 //! O pacote original só é lido: fica uma cópia dele no projeto, e gerar cria sempre um arquivo novo.
 
-use crate::{converte, traduz};
+use crate::{converte, modelo, traduz};
 use crate::github::{fora, R};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
@@ -776,10 +776,27 @@ pub async fn pr_importa(caminho: Option<String>, app: AppHandle, raiz: State<'_,
     .await
 }
 
+/// Sem os scripts, por falta de internet ou de versão do loader, o projeto é criado assim mesmo e `aviso` diz o motivo.
+pub(crate) fn novo_com_scripts(r: &Raiz, nome: &str, arquivos: &BTreeMap<String, String>, scripts: Option<R<modelo::Arquivos>>) -> R<Value> {
+    let id = r.novo(nome, arquivos)?;
+    let (scripts, aviso) = match scripts {
+        Some(Ok(l)) => (l, None),
+        Some(Err(e)) => (vec![], Some(e)),
+        None => (vec![], None),
+    };
+    let p = r.projeto(&id)?;
+    for (c, b) in scripts {
+        grava_inteiro(&dentro(&p, c)?, &b)?;
+    }
+    let mut v = detalhe(r, &id)?;
+    v["aviso"] = json!(aviso);
+    Ok(v)
+}
+
 #[tauri::command]
-pub async fn pr_novo(nome: String, arquivos: BTreeMap<String, String>, raiz: State<'_, Raiz>) -> R<Value> {
+pub async fn pr_novo(nome: String, arquivos: BTreeMap<String, String>, modelo: Option<modelo::Pedido>, raiz: State<'_, Raiz>) -> R<Value> {
     let r = raiz.inner().clone();
-    fora(move || detalhe(&r, &r.novo(&nome, &arquivos)?)).await
+    fora(move || novo_com_scripts(&r, &nome, &arquivos, modelo.map(|m| modelo::scripts(&m, modelo::busca)))).await
 }
 
 #[tauri::command]
@@ -1780,6 +1797,19 @@ mod testes {
         fs::remove_dir_all(r.lixo(&k).unwrap()).unwrap();
         assert!(r.lixeira().is_empty() && r.lixo("..").is_err() && r.lixo("").is_err() && f.join("src/main/java/A.java").exists());
         fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn projeto_novo_leva_os_scripts_ou_diz_o_que_faltou() {
+        let r = Raiz(base("novo"));
+        let f = BTreeMap::from([("src/main/resources/fabric.mod.json".to_string(), r#"{"id":"m","version":"1.0.0"}"#.to_string())]);
+        let v = novo_com_scripts(&r, "com", &f, Some(Ok(vec![("gradle/wrapper/gradle-wrapper.jar", vec![0, 159, 1])]))).unwrap();
+        assert!(v["aviso"].is_null());
+        assert_eq!(fs::read(r.projeto("com").unwrap().join("gradle/wrapper/gradle-wrapper.jar")).unwrap(), [0, 159, 1]);
+        let v = novo_com_scripts(&r, "sem", &f, Some(Err("sem internet".into()))).unwrap();
+        assert_eq!((v["aviso"].as_str(), v["quem"]["id"].as_str()), (Some("sem internet"), Some("m")));
+        assert!(novo_com_scripts(&r, "sem", &f, None).is_err(), "não escreve por cima de um projeto que já existe");
+        fs::remove_dir_all(&r.0).unwrap();
     }
 
     #[test]

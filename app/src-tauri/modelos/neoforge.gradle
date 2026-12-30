@@ -1,0 +1,34 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.152'
+}
+
+// a versão do mod fica só no neoforge.mods.toml
+version = (file('src/main/resources/META-INF/neoforge.mods.toml').getText('UTF-8') =~ /(?m)^\s*version\s*=\s*"([^"]+)"/)[0][1]
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(@@JAVA@@)
+
+neoForge {
+    // a versão do NeoForge fica no gradle.properties
+    version = project.neo_version
+
+    runs {
+        client {
+            client()
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        '@@ID@@' {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
