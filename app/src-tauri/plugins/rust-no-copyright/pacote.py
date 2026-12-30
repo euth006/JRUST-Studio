@@ -4,12 +4,14 @@ import json
 import re
 import stat
 import struct
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 MAX_ARQUIVO = 64 << 20
 MAX_TOTAL = 256 << 20
 MAX_ITENS = 50000
-SAIDAS = {"build", "target", "node_modules", "out", "run"}
+# Só é pasta de saída a que está ao lado do arquivo do programa que a cria.
+SAIDAS = {"target": ("Cargo.toml", "pom.xml"), "node_modules": ("package.json",),
+          **dict.fromkeys(("build", "out", "run"), ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"))}
 ASSINATURA = re.compile(r"META-INF/(?:[^/]+\.(?:SF|RSA|DSA|EC)|SIG-[^/]+)$", re.I)
 
 
@@ -28,10 +30,42 @@ def sem_atalho(p):
     return p
 
 
+def confere_zip(f):
+    """Conta as entradas pelo índice antes de o ZipFile montar a lista toda."""
+    fim = f.seek(0, 2)
+    f.seek(max(0, fim - 65557))
+    cauda = f.read()
+    ultimo = cauda[-22:]
+    pos = len(cauda) - 22 if ultimo[:4] == b"PK\5\6" and ultimo[-2:] == b"\0\0" else cauda.rfind(b"PK\5\6")
+    if pos < 0 or len(cauda) < pos + 22:
+        raise BadZipFile("índice do pacote não encontrado")
+    if b"PK\6\7" == cauda[max(0, pos - 20):pos][:4]:
+        raise ValueError("Pacotes no formato ZIP64 não são lidos")
+    tamanho = struct.unpack("<I", cauda[pos + 12:pos + 16])[0]
+    inicio = fim - len(cauda) + pos - tamanho
+    if inicio < 0:
+        raise BadZipFile("índice do pacote inválido")
+    f.seek(inicio)
+    quantos = 0
+    while tamanho >= 46:
+        cab = f.read(46)
+        if len(cab) < 46 or cab[:4] != b"PK\1\2":
+            break
+        resto = sum(struct.unpack("<HHH", cab[28:34]))
+        f.seek(resto, 1)
+        tamanho -= 46 + resto
+        quantos += 1
+        if quantos > MAX_ITENS:
+            raise ValueError("O pacote tem mais de 50 mil itens")
+    f.seek(0)
+
+
 class Limite:
     def __init__(self):
         self.resta = MAX_TOTAL
         self.itens = MAX_ITENS
+        self.pastas = set()  # entradas de pasta do JAR aberto
+        self.fora = []  # pastas de saída que não entram na cópia
 
     def reserva(self, nome, tamanho):
         if tamanho > MAX_ARQUIVO or tamanho > self.resta or self.itens <= 0:
@@ -50,11 +84,14 @@ class Limite:
         return b
 
     def pacote(self, origem, extraidos=()):
-        itens = {}
+        itens, pastas = {}, set()
+        confere_zip(origem)
         with ZipFile(origem) as z:
             vistos = set()
             for i in z.infolist():
                 if i.is_dir():
+                    self.reserva(i.orig_filename, 0)
+                    pastas.add(seguro(i.orig_filename.rstrip("/")))
                     continue
                 nome = seguro(i.orig_filename)
                 if nome in vistos:
@@ -63,7 +100,7 @@ class Limite:
                 if nome not in extraidos:
                     self.reserva(nome, i.file_size)
                     itens[nome] = z.read(i)
-            return itens, any(ASSINATURA.fullmatch(n) for n in vistos)
+            return itens, any(ASSINATURA.fullmatch(n) for n in vistos), pastas
 
 
 def projeto(pasta):
@@ -79,12 +116,16 @@ def projeto(pasta):
         if not isinstance(extraidos, list) or not all(isinstance(n, str) for n in extraidos):
             raise ValueError("Lista de extraídos inválida em .jrust/projeto.json")
         arq = sem_atalho(ficha.parent / seguro(nome))
-        itens, assinado = limite.pacote(arq, set(extraidos))
+        with arq.open("rb") as f:
+            itens, assinado, limite.pastas = limite.pacote(f, set(extraidos))
 
     # Vale a cópia da pasta, inclusive quando um arquivo extraído foi removido.
     def visita(d):
         for p in d.iterdir():
-            if p.is_dir() and (p.name.startswith(".") or (not jar and p.name.lower() in SAIDAS)):
+            if p.is_dir() and p.name.startswith("."):
+                continue
+            if p.is_dir() and not jar and any((d / n).exists() for n in SAIDAS.get(p.name.lower(), ())):
+                limite.fora.append(p.relative_to(pasta).as_posix())
                 continue
             sem_atalho(p)
             if p.is_dir():
@@ -134,8 +175,103 @@ TAMANHOS = {3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4,
             12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
 
 
-def classe(b, troca):
-    """Troca apenas constantes de texto. Índices e instruções da JVM ficam no lugar."""
+def tipos(s, nome):
+    """Aplica `nome` às classes de um descritor ou de uma assinatura genérica."""
+    i, o = 0, []
+
+    def ate(fins):
+        nonlocal i
+        ini = i
+        while s[i] not in fins:
+            i += 1
+        return s[ini:i]
+
+    def copia():
+        nonlocal i
+        o.append(s[i])
+        i += 1
+
+    def tipo():
+        while s[i] == "[":
+            copia()
+        if s[i] == "T":
+            o.append(ate(";"))
+        elif s[i] == "L":
+            copia()
+            o.append(nome(ate(";<.")))
+            while s[i] != ";":
+                if s[i] == ".":
+                    copia()
+                    o.append(nome(ate(";<.")))
+                else:
+                    copia()
+                    while s[i] != ">":
+                        if s[i] in "+-*":
+                            copia()
+                            if s[i - 1] == "*":
+                                continue
+                        tipo()
+                    copia()
+        elif s[i] not in "BCDFIJSZV":
+            raise ValueError("Tipo Java desconhecido")
+        copia()
+
+    if s[:1] == "<":
+        copia()
+        while s[i] != ">":
+            o.append(ate(":"))
+            while s[i] == ":":
+                copia()
+                if s[i] != ":":
+                    tipo()
+        copia()
+    while i < len(s):
+        if s[i] in "()^":
+            copia()
+        else:
+            tipo()
+    return "".join(o)
+
+
+# Tamanho dos operandos de cada instrução. As de tamanho variável são tratadas à parte.
+OPERANDOS = {16: 1, 17: 2, 18: 1, 19: 2, 20: 2, **dict.fromkeys(range(21, 26), 1), **dict.fromkeys(range(54, 59), 1),
+             132: 2, **dict.fromkeys(range(153, 169), 2), 169: 1, **dict.fromkeys(range(178, 185), 2), 185: 4, 186: 4,
+             187: 2, 188: 1, 189: 2, 192: 2, 193: 2, 197: 3, 198: 2, 199: 2, 200: 4, 201: 4}
+
+
+def casos(c):
+    """Os números que os `switch` de um método comparam, em faixas."""
+    i, faixas = 0, []
+    while i < len(c):
+        op = c[i]
+        if op in (170, 171):
+            i += 4 - i % 4
+            a, b = struct.unpack(">ii", c[i + 4:i + 12] if op == 170 else c[i + 4:i + 8] * 2)
+            if op == 170:
+                faixas.append((a, b))
+                i += 12 + 4 * (b - a + 1)
+            else:
+                faixas += [(k, k) for k, _ in struct.iter_unpack(">ii", c[i + 8:i + 8 + 8 * a])]
+                i += 8 + 8 * a
+        elif op == 196:
+            i += 6 if c[i + 1] == 132 else 4
+        else:
+            i += 1 + OPERANDOS.get(op, 0)
+    return faixas
+
+
+def hash_java(s):
+    h = 0
+    for u, in struct.iter_unpack("<H", s.encode("utf-16-le", "surrogatepass")):
+        h = (h * 31 + u) & 0xffffffff
+    return h - (1 << 32) if h >> 31 else h
+
+
+def classe(b, troca=None, nome=None):
+    """Troca apenas constantes de texto. Índices e instruções da JVM ficam no lugar.
+
+    `troca` vale para textos e `nome` para o que a JVM usa como nome ou tipo.
+    """
     if len(b) < 10 or b[:4] != b"\xca\xfe\xba\xbe":
         raise ValueError("Cabeçalho de classe inválido")
     f = io.BytesIO(b)
@@ -144,41 +280,117 @@ def classe(b, troca):
     def u2():
         return struct.unpack(">H", f.read(2))[0]
 
-    pool, textos, referencias = {}, {}, []
+    pool, textos, lugares = {}, {}, {}
     total = u2()
-    i, inicio, saida = 1, 0, bytearray()
+    i = 1
     while i < total:
         tag = f.read(1)[0]
         if tag == 1:
             pos = f.tell()
             tamanho = u2()
-            s = decodifica(f.read(tamanho))
-            textos[i] = s
-            novo = troca(s)
-            if s != novo:
-                dados = codifica(novo)
-                if len(dados) > 65535:
-                    raise ValueError("Texto longo demais para uma classe Java")
-                saida.extend(b[inicio:pos])
-                saida.extend(struct.pack(">H", len(dados)) + dados)
-                inicio = f.tell()
+            textos[i] = decodifica(f.read(tamanho))
+            lugares[i] = (pos, f.tell())
         elif tag in TAMANHOS:
             raw = f.read(TAMANHOS[tag])
-            if tag == 7:
-                pool[i] = struct.unpack(">H", raw)[0]
-            if tag in (9, 10, 11, 12):
-                pool[i] = struct.unpack(">HH", raw)
-                if tag != 12:
-                    referencias.append(pool[i])
+            if tag in (7, 8, 16):
+                pool[i] = (tag, *struct.unpack(">H", raw))
+            elif tag in (9, 10, 11, 12, 17, 18):
+                pool[i] = (tag, *struct.unpack(">HH", raw))
             if tag in (5, 6):
                 i += 1
         else:
             raise ValueError(f"Constante Java desconhecida ({tag})")
         i += 1
+
+    nomes, descritores, fixos, faixas = set(), set(), set(), []
+
+    def atributos(fim=None):
+        for _ in range(u2()):
+            rotulo = u2()
+            fixos.add(rotulo)
+            tamanho, = struct.unpack(">I", f.read(4))
+            fim = f.tell() + tamanho
+            if textos[rotulo] == "Code":
+                f.read(4)
+                faixas.extend(casos(f.read(struct.unpack(">I", f.read(4))[0])))
+                f.read(8 * u2())
+                atributos()
+            elif textos[rotulo] in ("LocalVariableTable", "LocalVariableTypeTable"):
+                for _ in range(u2()):
+                    f.read(4)
+                    nomes.add(u2())
+                    descritores.add(u2())
+                    f.read(2)
+            elif textos[rotulo] == "Signature":
+                descritores.add(u2())
+            elif textos[rotulo] == "Record":
+                membros(False)
+            f.seek(fim)
+
+    def membros(acesso=True):
+        lista = []
+        for _ in range(u2()):
+            a, n, d = u2() if acesso else 0, u2(), u2()
+            nomes.add(n)
+            descritores.add(d)
+            lista.append((a, n, d))
+            atributos()
+        return lista
+
     u2()  # access_flags
-    nome = textos[pool[u2()]]
-    u2()  # super_class
-    apis = {textos[pool[dono]] + "." + textos[pool[metodo][0]] for dono, metodo in referencias}
-    if inicio:
-        saida.extend(b[inicio:])
-    return nome, textos, sorted(apis), bytes(saida) if inicio else b
+    este, mae = u2(), u2()
+    maes = [mae] * (mae > 0) + [u2() for _ in range(u2())]
+    campos, metodos = membros(), membros()
+    atributos()
+
+    so_textos = set()
+    for v in pool.values():
+        if v[0] == 7:
+            (descritores if textos[v[1]].startswith("[") else nomes).add(v[1])
+        elif v[0] == 8:
+            so_textos.add(v[1])
+        elif v[0] == 16:
+            descritores.add(v[1])
+        elif v[0] == 12:
+            nomes.add(v[1])
+            descritores.add(v[2])
+
+    def dono(k):
+        return textos[pool[k][1]]
+
+    def par(k):
+        return textos[pool[k][1]], textos[pool[k][2]]
+
+    referencias = [(dono(v[1]), *par(v[2]), v[0] == 9) for v in pool.values() if v[0] in (9, 10, 11)]
+    info = {"nome": dono(este), "maes": [dono(k) for k in maes], "textos": textos, "referencias": referencias,
+            "dinamicas": [par(v[2]) for v in pool.values() if v[0] in (17, 18)],
+            "campos": [(a, textos[n], textos[d]) for a, n, d in campos],
+            "metodos": [(a, textos[n], textos[d]) for a, n, d in metodos]}
+    if not troca:
+        return info, b
+
+    usa_hash = any(r[:2] == ("java/lang/String", "hashCode") for r in referencias)
+    saida, inicio = bytearray(), 0
+    for k, s in textos.items():
+        # O mesmo texto pode ter mais de um papel na classe. Todos precisam querer a mesma troca.
+        quer = {s} if k in fixos else set()
+        if k in nomes:
+            quer.add(nome(s))
+        if k in descritores:
+            quer.add(tipos(s, nome))
+        if k in so_textos or not quer:
+            quer.add(troca(s))
+        if len(quer) > 1:
+            raise ValueError(f"\"{s[:80]}\" é usado na classe como texto, nome ou tipo ao mesmo tempo")
+        novo, = quer
+        if s == novo:
+            continue
+        if usa_hash and k in so_textos and any(x <= hash_java(s) <= y for x, y in faixas):
+            raise ValueError(f"\"{s[:80]}\" é um caso de switch, e a troca mudaria o que ele faz")
+        dados = codifica(novo)
+        if len(dados) > 65535:
+            raise ValueError("Texto longo demais para uma classe Java")
+        pos, fim = lugares[k]
+        saida += b[inicio:pos] + struct.pack(">H", len(dados)) + dados
+        inicio = fim
+    return info, bytes(saida + b[inicio:]) if inicio else b

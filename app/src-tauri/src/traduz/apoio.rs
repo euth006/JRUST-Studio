@@ -636,8 +636,8 @@ pub fn sem_caixa(a: &str, b: &str) -> Ordering {
     a.chars().map(um).cmp(b.chars().map(um))
 }
 /// A largura de `%5d`, `%-5s` ou `%05d`.
-pub fn completa(t: String, largura: usize, esquerda: bool, zero: bool) -> String {
-    let falta = largura.saturating_sub(tamanho(&t) as usize);
+pub fn completa(t: String, largura: i32, esquerda: bool, zero: bool) -> String {
+    let falta = largura.saturating_sub(tamanho(&t)).max(0) as usize;
     if esquerda {
         return t + &" ".repeat(falta);
     }
@@ -1016,10 +1016,10 @@ impl<T: Clone> Vetor<T> {
     }
     /// `new int[a][b]`.
     pub fn tabela(a: i32, b: i32, x: T) -> J<Vetor<Vetor<T>>> {
-        let um = Vetor::cheio(b, x.clone())?;
-        let v = Vetor::cheio(a, um)?;
-        v.0.borrow_mut().iter_mut().for_each(|l| *l = Vetor::cheio(b, x.clone()).unwrap_or_else(|_| l.clone()));
-        Ok(v)
+        if let Some(n) = [a, b].into_iter().find(|n| *n < 0) {
+            return Err(Ex::nova("java.lang.NegativeArraySizeException", Some(n.to_string())));
+        }
+        Ok(Vetor::de((0..a).map(|_| Vetor::cheio(b, x.clone())).collect::<J<_>>()?))
     }
     pub fn cheio(n: i32, x: T) -> J<Self> {
         if n < 0 {

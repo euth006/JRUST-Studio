@@ -113,7 +113,7 @@ def executar(ev):
             if not caminho.is_file():
                 raise ValueError("Cópia não encontrada")
             return print(json.dumps({"tipo": "pacote", "caminho": str(caminho)}))
-        itens, jar, assinado, _ = projeto(atual)
+        itens, jar, assinado, limite = projeto(atual)
         if marca(atual, jar, itens) != r["origem"] or assinado != r["assinado"]:
             raise ValueError("O projeto mudou desde a análise. Analise novamente.")
 
@@ -134,7 +134,7 @@ def executar(ev):
             if regras is None:
                 return tela(controles + resumo(r, pasta))
             salvar(plano, regras)
-        saida, mudancas = preparar(itens, regras, jar)
+        saida, mudancas = preparar(itens, regras, jar, limite.pastas)
         versao = marca(atual, jar, saida)
         if acao == "gerar":
             if versao != ev.get("versao"):
@@ -149,7 +149,9 @@ def executar(ev):
                         + "<p>Confira a compilação e o funcionamento. O original foi preservado.</p>" + proximo + ANALISAR)
         salvar(pasta / "previa.json", {"resultado": versao, "arquivos": mudancas, "plano": regras})
         lista = [[k, a, b or "(retirar trecho)"] for k in ("nomes", "textos") for a, b in regras[k].items()]
-        doc = "" if regras["readme"] is None else "<h3>Novo README</h3><pre>" + escape(regras["readme"][:2000]) + "</pre>"
+        falta = len(regras["readme"] or "") - 2000
+        falta = f"<p>Faltam {falta} caracteres nesta tela. O texto inteiro está em previa.json.</p>" if falta > 0 else ""
+        doc = "" if regras["readme"] is None else "<h3>Novo README</h3><pre>" + escape(regras["readme"][:2000]) + "</pre>" + falta
         return tela(f'<h2>Prévia • {escape(atual.name)} • {len(mudancas)} arquivos</h2>'
                     + tabela(["Tipo", "De", "Para"], lista) + doc
                     + tabela(["Origem", "Destino", "Bytes antes", "Depois"], mudancas)

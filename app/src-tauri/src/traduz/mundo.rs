@@ -62,17 +62,20 @@ pub trait Lado {
 thread_local! {
     static LADO: RefCell<Option<Rc<dyn Lado>>> = const { RefCell::new(None) };
     static ITENS: RefCell<Vec<Item>> = const { RefCell::new(vec![]) };
+    /// As pilhas que o mod já pegou de cada mão neste momento do jogo: pegar de novo é pegar a mesma.
+    static MAOS: RefCell<Vec<((Ente, bool), Pilha)>> = const { RefCell::new(vec![]) };
     static ENTROU: RefCell<Vec<Rc<dyn Fn(EvEntrou) -> J<()>>>> = const { RefCell::new(vec![]) };
 }
 /// Usa `l` como jogo enquanto `f` roda.
 pub fn com_lado<X>(l: Rc<dyn Lado>, f: impl FnOnce() -> X) -> X {
-    struct Volta(Option<Rc<dyn Lado>>);
+    struct Volta(Option<Rc<dyn Lado>>, Vec<((Ente, bool), Pilha)>);
     impl Drop for Volta {
         fn drop(&mut self) {
             LADO.with(|x| *x.borrow_mut() = self.0.take());
+            MAOS.with(|x| *x.borrow_mut() = std::mem::take(&mut self.1));
         }
     }
-    let _volta = Volta(LADO.with(|x| x.borrow_mut().replace(l)));
+    let _volta = Volta(LADO.with(|x| x.borrow_mut().replace(l)), MAOS.take());
     f()
 }
 fn lado() -> J<Rc<dyn Lado>> {
@@ -149,7 +152,25 @@ impl Ente {
         Ok(lado()?.velocidade(*self))
     }
     pub fn na_mao(&self, outra: bool) -> J<Pilha> {
-        Ok(Pilha::na_mao(*self, outra, lado()?.na_mao(*self, outra)))
+        let l = lado()?;
+        let (onde, agora) = ((*self, outra), l.na_mao(*self, outra));
+        if let Some(p) = MAOS.with(|m| m.borrow().iter().find(|x| x.0 == onde).map(|x| x.1.clone())) {
+            // no cliente, o que o mod mudou só existe na pilha dele
+            if l.cliente() {
+                return Ok(p);
+            }
+            let n = agora.as_ref().map_or(0, |x| x.1);
+            if n == 0 && p.vazia() {
+                return Ok(p);
+            }
+            if agora.as_ref().map(|x| &x.0) == p.item().as_ref() {
+                p.0.borrow_mut().n = n;
+                return Ok(p);
+            }
+        }
+        let p = Pilha::na_mao(*self, outra, agora);
+        p.segura(onde);
+        Ok(p)
     }
     pub fn diz(&self, t: &Componente, acima: bool) -> J<()> {
         Ok(lado()?.diz(*self, t, acima))
@@ -186,6 +207,9 @@ impl Ente {
         Ok(lado()?.alimenta(*self, fome, saturacao))
     }
     pub fn experiencia(&self, n: i32) -> J<()> {
+        if n < 0 {
+            return Err(nao_convertido("tira pontos de experiência"));
+        }
         Ok(lado()?.experiencia(*self, n))
     }
     pub fn niveis(&self, n: i32) -> J<()> {
@@ -200,6 +224,7 @@ impl Ente {
         l.poe_na_mao(*self, outra, p.item().map(|i| (i, p.conta())).as_ref().map(|(i, n)| (i, *n)))?;
         // daqui em diante, mexer nela é mexer na mão
         p.0.borrow_mut().lugar = Some((*self, outra));
+        p.segura((*self, outra));
         Ok(())
     }
     /// `addItem`: o que não cabe cai no chão, como no comando `/give`.
@@ -240,6 +265,9 @@ impl Esperas {
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Ponto(pub f64, pub f64, pub f64);
 impl Ponto {
+    pub fn mais(&self, p: Ponto) -> Ponto {
+        self.soma(p.0, p.1, p.2)
+    }
     pub fn soma(&self, x: f64, y: f64, z: f64) -> Ponto {
         Ponto(self.0 + x, self.1 + y, self.2 + z)
     }
@@ -342,12 +370,24 @@ pub enum Raridade {
     Rare,
     Epic,
 }
-/// `FoodProperties`, e o `Builder` dele.
+/// `FoodProperties`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Comida {
     pub fome: i32,
     pub modificador: f32,
     pub sempre: bool,
+}
+/// `FoodProperties.Builder`: cada método muda e devolve o mesmo objeto.
+#[derive(Clone, Debug, Default)]
+pub struct Receita(Rc<RefCell<Comida>>);
+impl Receita {
+    pub fn com<T>(self, x: T, f: impl FnOnce(&mut Comida, T)) -> Receita {
+        f(&mut self.0.borrow_mut(), x);
+        self
+    }
+    pub fn pronta(&self) -> Comida {
+        *self.0.borrow()
+    }
 }
 impl Comida {
     pub fn saturacao(&self) -> f32 {
@@ -370,6 +410,11 @@ pub struct DadosDoItem {
     pub veste: Option<(&'static str, bool)>,
 }
 impl Props {
+    /// `x` é calculado depois do objeto, como no Java.
+    pub fn com_valor<T>(self, x: T, f: impl FnOnce(&mut DadosDoItem, T)) -> Props {
+        f(&mut self.0.borrow_mut(), x);
+        self
+    }
     pub fn com(self, f: impl FnOnce(&mut DadosDoItem)) -> Props {
         f(&mut self.0.borrow_mut());
         self
@@ -575,10 +620,12 @@ struct DaPilha {
     lugar: Option<(Ente, bool)>,
     /// Veio do jogo e só pode ser lida.
     lida: bool,
+    /// Estava na mão, e outra tomou o lugar dela.
+    solta: bool,
 }
 impl Pilha {
     fn de(item: Option<Id>, n: i32, lugar: Option<(Ente, bool)>, lida: bool) -> Pilha {
-        Pilha(Rc::new(RefCell::new(DaPilha { item, n, lugar, lida })))
+        Pilha(Rc::new(RefCell::new(DaPilha { item, n, lugar, lida, solta: false })))
     }
     pub fn nova(i: &Item, n: i32) -> J<Pilha> {
         let id = i.base().id().ok_or_else(|| Ex::nova("java.lang.NullPointerException", Some("Item not registered".into())))?;
@@ -595,9 +642,22 @@ impl Pilha {
     pub fn lida(i: Id, n: i32) -> Pilha {
         Pilha::de(Some(i), n, None, true)
     }
+    /// Passa a ser a pilha daquela mão. Mexer na que estava lá não mexe mais na mão.
+    fn segura(&self, onde: (Ente, bool)) {
+        let antiga = MAOS.with(|m| {
+            let mut m = m.borrow_mut();
+            let k = m.iter().position(|x| x.0 == onde).map(|k| m.swap_remove(k).1);
+            m.push((onde, self.clone()));
+            k
+        });
+        if let Some(p) = antiga.filter(|p| !Rc::ptr_eq(&p.0, &self.0)) {
+            let mut d = p.0.borrow_mut();
+            (d.lugar, d.solta) = (None, true);
+        }
+    }
     fn so_nova(&self, porque: &str) -> J<()> {
         let d = self.0.borrow();
-        if d.lugar.is_some() || d.lida { Err(nao_convertido(porque)) } else { Ok(()) }
+        if d.lugar.is_some() || d.lida || d.solta { Err(nao_convertido(porque)) } else { Ok(()) }
     }
     pub fn vazia(&self) -> bool {
         self.item().is_none()
@@ -616,13 +676,22 @@ impl Pilha {
     pub fn conta(&self) -> i32 {
         if self.vazia() { 0 } else { self.0.borrow().n }
     }
+    /// Uma pilha guardada de outro momento pode já não ser a que está na mão.
+    fn confere(&self, l: &Rc<dyn Lado>, e: Ente, m: bool) -> J<()> {
+        if !l.cliente() && l.na_mao(e, m).map(|x| x.0) != self.item() {
+            return Err(nao_convertido("muda uma pilha que saiu da mão"));
+        }
+        Ok(())
+    }
     pub fn poe_conta(&self, n: i32) -> J<()> {
         let lugar = self.0.borrow().lugar;
         if self.0.borrow().lida {
             return Err(nao_convertido("muda uma pilha que o jogo só deixou ler"));
         }
         if let Some((e, m)) = lugar.filter(|_| !self.vazia()) {
-            lado()?.conta_na_mao(e, m, n)?;
+            let l = lado()?;
+            self.confere(&l, e, m)?;
+            l.conta_na_mao(e, m, n)?;
         }
         self.0.borrow_mut().n = n;
         Ok(())
@@ -641,6 +710,13 @@ impl Pilha {
         }
         self.soma(n.wrapping_neg())
     }
+    /// `hurtAndBreak` com quem segura e onde.
+    pub fn gasta_de<M>(&self, n: i32, e: Ente, _: M) -> J<()> {
+        if self.0.borrow().lugar.is_some_and(|x| x.0 != e) {
+            return Err(nao_convertido("gasta o item de um em nome de outro"));
+        }
+        self.gasta(n)
+    }
     /// `hurtAndBreak`: só o servidor gasta o item.
     pub fn gasta(&self, n: i32) -> J<()> {
         let l = lado()?;
@@ -648,6 +724,7 @@ impl Pilha {
             return Ok(());
         }
         let Some((e, m)) = self.0.borrow().lugar else { return Err(nao_convertido("gasta um item que não está na mão")) };
+        self.confere(&l, e, m)?;
         let n = l.gasta(e, m, n)?;
         self.0.borrow_mut().n = n;
         Ok(())

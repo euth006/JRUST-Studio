@@ -118,6 +118,7 @@ pub fn em_camadas(f: Rc<dyn Fn(Rc<EntityRenderersEventAddLayers>) -> J<()>>) {
     [
         ("//@neoforge", neoforge, tem("neoforge")),
         ("//@fabric", "roda(crate::bibliotecas::fabric::Evento::avisa());", tem("fabric")),
+        ("//@moldes", "roda((|| {\n        for n in crate::bibliotecas::conjunto::EntityModelSet::nomes()?.itens() {\n            roda(crate::bibliotecas::conjunto::EntityModelSet::prepara(n));\n        }\n        Ok(())\n    })());", tem("conjunto")),
         ("//@mundo", "crate::mundo::faz_itens();", tem("mundo")),
         ("//@veste campo", campo, veste),
         ("//@veste poe", &poe, veste),
@@ -292,9 +293,9 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, pacote
             let assinam: String = p
                 .assinantes()
                 .iter()
-                .map(|(c, m, f)| match p.chamada_fixa(&prontas, c, m, "e") {
+                .map(|(c, m, f)| match p.chamada_de(&prontas, *c, *m, "e") {
                     Ok(x) => format!("desenhos::{f}(std::rc::Rc::new(|e| {x}));\n    "),
-                    Err(x) => format!("jogo::roda(Err(apoio::nao_convertido({:?})));\n    ", format!("{c}.{m}: {x}")),
+                    Err(x) => format!("jogo::roda(Err(apoio::nao_convertido({:?})));\n    ", format!("{}.{}: {x}", p.cs[*c].fqn, p.cs[*c].c.metodos[*m].nome)),
                 })
                 .collect();
             let entrada = entrada.map(|e| assinam + &e);

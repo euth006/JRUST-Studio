@@ -52,6 +52,8 @@ pub struct Gancho {
     /// O método que o JRUST escreveu em volta dele, sempre com os mesmos parâmetros.
     pub ponte: String,
     pub hora: Hora,
+    /// O `order` do `@Inject`, a prioridade do mixin e o lugar dele na lista do pacote.
+    ordem: (i64, i64, usize),
 }
 #[derive(Default)]
 pub struct Mixins {
@@ -62,7 +64,7 @@ pub struct Mixins {
     /// `classe.metodo: motivo` do que o jogo chamaria e o mod convertido não tem.
     pub faltam: Vec<String>,
 }
-pub const PONTE: &str = "gancho$";
+pub const PONTE: &str = "gancho$jrust$";
 
 /// As classes que os arquivos `*.mixins.json` do pacote ligam na janela do jogo. `None` se algum não abre.
 pub fn da_lista(jsons: &[String]) -> Option<Vec<String>> {
@@ -82,7 +84,8 @@ pub fn curto(n: &str) -> &str {
     n.rsplit('.').next().unwrap_or(n)
 }
 fn inteiro(imports: &[String], n: &str) -> String {
-    imports.iter().find(|i| curto(i) == n).cloned().unwrap_or_else(|| n.into())
+    let de_todos = || imports.iter().filter_map(|i| i.strip_suffix('*')).map(|p| format!("{p}{n}")).find(|n| ALVOS.iter().any(|a| a.0 == n));
+    imports.iter().find(|i| curto(i) == n).cloned().or_else(de_todos).unwrap_or_else(|| n.into())
 }
 
 impl Mixins {
@@ -130,15 +133,18 @@ pub fn prepara(arqs: &mut [Arquivo], lista: Option<&[String]>) -> Mixins {
             if let Some(x) = c.mixin.take() {
                 let fqn = if a.pacote.is_empty() { c.nome.clone() } else { format!("{}.{}", a.pacote, c.nome) };
                 m.classes.push(fqn.clone());
-                let ligado = lista.is_none_or(|l| l.contains(&fqn));
-                classe(c, *x, &fqn, &mut a.imports, ligado, &mut m);
+                let lugar = lista.map_or(Some(m.classes.len()), |l| l.iter().position(|n| *n == fqn));
+                classe(c, *x, &fqn, &mut a.imports, lugar, &mut m);
             }
         }
     }
+    // a ordem em que o Mixin põe um depois do outro no mesmo ponto
+    m.ganchos.sort_by_key(|g| g.ordem);
     m
 }
 
-fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, ligado: bool, m: &mut Mixins) {
+fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, lugar: Option<usize>, m: &mut Mixins) {
+    let ligado = lugar.is_some();
     let alvos: Vec<String> = x.alvos.iter().filter_map(|a| match a {
         Valor::Classe(n) => Some(inteiro(imports, n)),
         Valor::Txt(n) => Some(n.replace('/', ".")),
@@ -169,6 +175,18 @@ fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, ligado
     let do_jogo = |n: &[Nota]| n.iter().any(|n| n.nome == "Shadow");
     let proprios: Vec<(String, bool)> = c.metodos.iter().zip(&x.metodos).filter(|(_, n)| !do_jogo(n)).map(|(m, _)| (m.nome.clone(), m.estatico)).collect();
     let guardados: Vec<String> = c.campos.iter().filter(|f| !f.estatico && !x.sombras.contains(&f.nome)).map(|f| f.nome.clone()).collect();
+    // o campo que não é estático some, e com ele o que o valor inicial faria além de calcular
+    for f in c.campos.iter().filter(|f| guardados.contains(&f.nome)) {
+        let d = format!("{:?}", f.valor);
+        if ["Atrib(", "Pos(", "Un(\"++\"", "Un(\"--\"", "Chama("].iter().any(|x| d.contains(x)) {
+            avisos.push(format!("campo {}: o valor inicial faz mais do que calcular, e aqui ele não roda", f.nome));
+        }
+    }
+    let prioridade = match x.prioridade {
+        None => Some(1000),
+        Some(Valor::Num(n)) => Some(n),
+        _ => None,
+    };
     c.campos.retain(|f| f.estatico && !x.sombras.contains(&f.nome));
     for t in ["net.minecraft.client.model.Montagem", ESTADO, JOGADOR].iter().filter(|_| alvo.is_some_and(|a| a.1 == BONECO || a.1 == JOGADOR)) {
         imports.push(t.to_string());
@@ -198,8 +216,14 @@ fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, ligado
                 });
             };
             let quando = inj.map(|n| momento(n, a, &nome)).transpose()?;
+            let ordem = match inj.map_or(&[][..], |n| n.valores("order")) {
+                [] => Some(1000),
+                [Valor::Num(n)] => Some(*n),
+                _ => None,
+            };
+            let ordem = ordem.zip(prioridade).ok_or("a ordem entre os mixins não é um número escrito ali")?;
             if let Some(q) = &quando {
-                let k = me.params.iter().position(|p| p.0.nome.starts_with("CallbackInfo")).ok_or("um @Inject sem CallbackInfo")?;
+                let k = me.params.iter().position(|p| curto(&p.0.nome).starts_with("CallbackInfo")).ok_or("um @Inject sem CallbackInfo")?;
                 if k + 1 < me.params.len() {
                     return Err("captura variáveis de dentro do método do jogo".into());
                 }
@@ -214,7 +238,15 @@ fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, ligado
                 me.generico = false;
             }
             let mut erro = None;
-            me.corpo.iter_mut().flatten().for_each(|s| anda(s, &mut |e| troca(e, a, &este, &proprios, &guardados, &mut erro)));
+            // `hat` é `this.hat`, a não ser que ali exista outro `hat`
+            let d = format!("{:?}{:?}", me.params, me.corpo);
+            let conta = |x: String| d.matches(&x).count();
+            for n in x.sombras.iter().filter(|n| d.contains(&format!("Nome({n:?})"))) {
+                if me.params.iter().any(|p| p.1 == *n) || conta(format!("Some({n:?})")) > 0 || conta(format!("{n:?}")) > conta(format!("{n:?})")) + conta(format!("{n:?}, [")) {
+                    return Err(format!("usa {n}, do jogo, e tem outro {n}"));
+                }
+            }
+            me.corpo.iter_mut().flatten().for_each(|s| anda(s, &mut |e| troca(e, a, &este, &proprios, (&guardados, &x.sombras), &mut erro)));
             if let Some(e) = erro {
                 return Err(e);
             }
@@ -225,7 +257,7 @@ fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, ligado
                 let ps: Vec<(TipoJ, String)> = std::iter::once((a.1, este.clone())).chain(q.params.iter().enumerate().map(|(i, t)| (*t, format!("p{i}")))).map(|(t, n)| (tipo(t), n)).collect();
                 let args = ps.iter().take(me.params.len()).map(|p| E::Nome(p.1.clone())).collect();
                 pontes.push(Metodo { nome: ponte.clone(), generico: false, volta: tipo("void"), params: ps, estatico: true, privado: false, varia: false, corpo: Some(vec![S::Expr(E::Chama(None, me.nome.clone(), args))]) });
-                m.ganchos.push(Gancho { classe: fqn.into(), metodo: me.nome.clone(), ponte, hora: q.hora });
+                m.ganchos.push(Gancho { classe: fqn.into(), metodo: me.nome.clone(), ponte, hora: q.hora, ordem: (ordem.0, ordem.1, lugar.unwrap_or(0)) });
             }
             Ok(())
         })();
@@ -256,8 +288,9 @@ fn momento<'a>(n: &Nota, a: &'a (&str, &str, &[Alvo]), nome: &str) -> R<&'a Alvo
     };
     let metodo = um(n.valores("method")).ok_or("entra em mais de um método do jogo")?;
     // `Lnet/x/Y;nome(...)V`, `nome(...)V`, `nome*` ou `nome`
-    let curto = metodo.split('(').next().unwrap_or("");
-    let curto = curto.rsplit(';').next().unwrap_or("").trim_end_matches('*');
+    let (antes, resto) = metodo.split_at(metodo.find('(').unwrap_or(metodo.len()));
+    let (dono, curto) = antes.rsplit_once(';').map_or((None, antes), |(d, n)| (Some(d), n));
+    let curto = curto.trim_end_matches('*');
     let at = match n.valores("at") {
         [Valor::Nota(x)] if x.args.iter().all(|a| a.0 == "value") => um(x.valores("value")),
         _ => None,
@@ -266,16 +299,22 @@ fn momento<'a>(n: &Nota, a: &'a (&str, &str, &[Alvo]), nome: &str) -> R<&'a Alvo
     if !a.2.iter().any(|x| x.metodo == curto) {
         return Err(format!("entra em {nome}.{curto}, e o JRUST ainda não conhece um momento igual no Horizon"));
     }
+    let escrito = |x: &Alvo| format!("({})V", x.params.iter().map(|p| format!("L{};", p.replace('.', "/"))).collect::<String>());
+    if dono.is_some_and(|d| d.trim_start_matches('L').replace('/', ".") != a.0) || !resto.is_empty() && !a.2.iter().any(|x| x.metodo == curto && escrito(x) == resto) {
+        return Err(format!("entra em {metodo}, que não é o {nome}.{curto} que o JRUST conhece"));
+    }
     a.2.iter().find(|x| x.metodo == curto && x.onde.contains(&at.as_str())).ok_or_else(|| format!("entra em {nome}.{curto} em {at}, e o Horizon só avisa em {}", a.2.iter().filter(|x| x.metodo == curto).map(|x| x.onde[0]).collect::<Vec<_>>().join(" e ")))
 }
 
 /// `this` vira o objeto que o jogo entrega.
-fn troca(e: &mut E, a: &(&str, &str, &[Alvo]), este: &str, proprios: &[(String, bool)], guardados: &[String], erro: &mut Option<String>) {
+fn troca(e: &mut E, a: &(&str, &str, &[Alvo]), este: &str, proprios: &[(String, bool)], (guardados, sombras): (&[String], &[String]), erro: &mut Option<String>) {
     let eu = || E::Nome(este.to_string());
     let dono = |x: &Option<Box<E>>| x.as_deref().is_none_or(|x| *x == E::Este);
     match e {
         E::Cast(t, x) if (t.nome == "Object" || t.nome == curto(a.0) || t.nome == curto(a.1)) && so_este(x) => *e = eu(),
         E::Este => *e = eu(),
+        E::Nome(n) if sombras.contains(n) => *e = E::Campo(Box::new(eu()), n.clone()),
+        E::Chama(_, n, _) if n == "setInitialPose" && (a.1 == BONECO || a.1 == JOGADOR) => *erro = Some("muda a pose inicial do modelo, que no Horizon não fica guardada".into()),
         E::Campo(x, n) if **x == E::Este && guardados.contains(n) => *erro = Some(format!("guarda {n} em cada {} do jogo", curto(a.0))),
         E::Ref(x, n) if **x == E::Este => *erro = Some(format!("usa this::{n} num mixin")),
         E::Chama(x, n, v) if dono(x) => match proprios.iter().find(|p| p.0 == *n) {

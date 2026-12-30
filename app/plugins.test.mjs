@@ -251,6 +251,73 @@ test('rust-no-copyright examina JAR interno sem alterá-lo e reconhece campos JS
   assert.deepEqual(JSON.parse(readFileSync(join(destino, 'dados.json'))), { authors: ['Bia "B"'] });
 });
 
+test('rust-no-copyright recusa no JAR a troca que mudaria o que o programa faz', () => {
+  const r = revisao(projeto({ 'm/A.java': `package m;
+    class B { int gB(){ return 1; } } class C extends B { int xC(){ return 2; } }
+    class D { static int xD(){ return 1; } static int yD(){ return 2; } }
+    class E { public String xE(){ return ""; } }
+    class F implements Runnable { public void run(){} }
+    class G { int f(StringBuilder s){ return s.length(); } }
+    class H { static int f(String s){ switch(s){ case "Ana": return 1; default: return 0; } } }
+    class I { static int f(String s){ switch(s){ case "a": return 1; case "b": return 2; case "c": return 3; default: return 0; } } }
+    class K { static int I = 1; static int f(){ return I; } }
+    class L { static String xL(){ return "xL"; } }` }));
+  const nega = (nomes, textos, motivo) => assert.match(r.prever({ nomes, textos }), motivo);
+  nega({ xC: 'gB' }, {}, /ficariam com o mesmo nome/);
+  nega({ xD: 'yD' }, {}, /ficariam com o mesmo nome/);
+  nega({ xE: 'toString' }, {}, /toda classe herda/);
+  nega({ run: 'roda' }, {}, /não está no projeto/);
+  nega({ length: 'tamanho' }, {}, /não está no projeto/);
+  nega({}, { Ana: 'Bia' }, /caso de switch/);
+  nega({ b: 'z' }, {}, /caso de switch/); // com hashes seguidos, o javac usa tableswitch
+  nega({ K: 'Z', I: 'J' }, {}, /ao mesmo tempo/); // o nome do campo e o tipo int são o mesmo texto na classe
+  nega({}, { xL: 'z' }, /ao mesmo tempo/);
+});
+
+test('rust-no-copyright troca pacotes, tipos genéricos e membros sem quebrar a classe, e guarda pastas e binários', () => {
+  const p = projeto({
+    'm/n/A.java': `package m.n; import java.util.*;
+      public class A<T extends A<T>> { static int I = 7; interface Faz { int valor(int a); } class Dentro {}
+        static A eco(int i, A a, long[] l){ return a; }
+        static <X extends A<?> & Runnable> Map<String, List<? super X>> g(Map<X, A<?>[]> m, int k){ return null; }
+        static int soma(Faz f){ return f.valor(1); }
+        public static void main(String[] s) throws Exception {
+          int extra = 4; Faz f = a -> a + extra;
+          for (var m : A.class.getDeclaredMethods()) m.toGenericString();
+          String quem = "Ana"; switch (quem.length() > 9 ? "x1" : "x2") { case "x2": quem += "!"; }
+          System.out.print(eco(0, new A(), null).getClass().getName() + " " + I + " " + soma(f) + " " + quem + " "
+            + (A.class.getResource("/dados/") != null) + " " + A.class.getResourceAsStream("/dados.bin").read());
+        } }`,
+  }, { 'dados.bin': 'Ana', 'dados/x.txt': 'Ana' });
+  const r = revisao(p);
+  const h = r.executar('gerar', versaoPrevia(r.prever({ nomes: { 'm.n': 'p.q', valor: 'conta' }, textos: { Ana: 'Bia' } }))).html;
+  assert.match(h, /Cópia criada/);
+  const jar = join(r.dir, readdirSync(r.dir).find(n => n.startsWith('copia-')), 'mod.jar');
+  assert.equal(execFileSync('java', ['-Xverify:all', '-cp', jar, 'p.q.A'], { encoding: 'utf8' }), 'p.q.A 7 5 Bia! true 65');
+});
+
+test('rust-no-copyright não junta nomes nos fontes, leva módulos chamados run e avisa o que ficou de fora', () => {
+  const p = nova();
+  writeFileSync(join(p, 'lib.rs'), 'pub mod run;\npub fn f() -> i32 { let x = 1; let y = 2; x }');
+  for (const [n, c] of [['run/mod.rs', 'pub fn valor() -> i32 { 1 }'], ['sub/Cargo.toml', ''], ['sub/target/a.rs', 'fn z() {}']]) { mkdirSync(join(p, n, '..'), { recursive: true }); writeFileSync(join(p, n), c); }
+  const r = revisao(p);
+  assert.match(r.h, /sub\/target • pasta de saída/);
+  assert.match(r.prever({ nomes: { x: 'y' } }), /já existe em lib.rs/);
+  assert.match(r.prever({ nomes: { x: 'w', y: 'w' } }), /outra coisa já usa/);
+  const h = r.prever({ readme: 'a'.repeat(2000) + 'fim' });
+  assert.match(h, /Faltam 3 caracteres/);
+  assert.match(r.executar('gerar', versaoPrevia(h)).html, /Cópia criada/);
+  const destino = join(r.dir, readdirSync(r.dir).find(n => n.startsWith('copia-')), 'fontes');
+  assert.ok(existsSync(join(destino, 'run/mod.rs')) && !existsSync(join(destino, 'sub/target')));
+});
+
+test('rust-no-copyright mostra o caminho do campo num JSON fundo e largo', () => {
+  const p = nova();
+  writeFileSync(join(p, 'a.json'), JSON.stringify({ ['k'.repeat(1 << 20)]: Array(20000).fill('\n'), b: [{ author: 'Ana' }] }));
+  const r = revisao(p);
+  assert.ok(r.ler('relatorio.json').ocorrencias.some(o => o[0] == 'Autoria' && o[2] == '$.b[0].author'));
+});
+
 test('REA não baixa nada sozinha: abre a tela com o botão e avisa se pedirem análise antes', () => {
   const pl = instala('rea');
   assert.match(tela(roda(pl, 'abrir')), /data-pev="baixar"/);

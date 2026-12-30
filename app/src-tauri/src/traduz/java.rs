@@ -114,6 +114,12 @@ pub struct Metodo {
     pub varia: bool,
     pub corpo: Option<Vec<S>>,
 }
+impl Metodo {
+    /// O nome e os tipos dos parâmetros, que é o que separa um método dos outros da classe.
+    pub fn quem(&self) -> String {
+        format!("{}{:?}", self.nome, self.params.iter().map(|p| &p.0).collect::<Vec<_>>())
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Classe {
@@ -165,6 +171,7 @@ impl Nota {
 pub enum Valor {
     Txt(String),
     Classe(String),
+    Num(i64),
     Nota(Nota),
     Outro,
 }
@@ -176,6 +183,8 @@ pub struct Mixin {
     pub metodos: Vec<Vec<Nota>>,
     /// Os campos com `@Shadow`, que são os do jogo.
     pub sombras: Vec<String>,
+    /// `priority`: o de número menor entra primeiro. Sem ela, 1000.
+    pub prioridade: Option<Valor>,
 }
 
 /// Constante de um enum.
@@ -361,6 +370,8 @@ struct P {
     nivel: usize,
     /// Expressões abertas agora, uma dentro da outra.
     abertas: usize,
+    /// O tipo escrito no único parâmetro da última lambda lida, e onde ela acabou.
+    tipo_da_lambda: Option<(usize, TipoJ)>,
     elos: usize,
     /// A linha onde passou do limite.
     demais: Option<usize>,
@@ -369,7 +380,7 @@ struct P {
 }
 
 pub fn le(t: &str) -> R<Arquivo> {
-    let mut p = P { t: fichas(t)?, i: 0, nivel: 0, abertas: 0, elos: 0, demais: None, notas: vec![] };
+    let mut p = P { t: fichas(t)?, i: 0, nivel: 0, abertas: 0, tipo_da_lambda: None, elos: 0, demais: None, notas: vec![] };
     let a = arquivo(&mut p);
     match p.demais {
         Some(l) => Err(format!("linha {l}: código com níveis demais, um dentro do outro")),
@@ -536,6 +547,8 @@ impl P {
         Ok(match self.expr()? {
             E::Txt(t) => Valor::Txt(t),
             E::ClasseDe(t) => Valor::Classe(t.nome),
+            E::Int(n) => Valor::Num(n.into()),
+            E::Un(o, n) if o == "-" && matches!(*n, E::Int(_)) => Valor::Num(if let E::Int(n) = *n { -i64::from(n) } else { 0 }),
             _ => Valor::Outro,
         })
     }
@@ -627,7 +640,7 @@ impl P {
         Ok(c)
     }
     fn classe_(&mut self, m: &[String]) -> R<Option<Classe>> {
-        let mixin = self.notas.iter().find(|n| n.nome == "Mixin").map(|n| Box::new(Mixin { alvos: [n.valores("value"), n.valores("targets")].concat(), ..Default::default() }));
+        let mixin = self.notas.iter().find(|n| n.nome == "Mixin").map(|n| Box::new(Mixin { alvos: [n.valores("value"), n.valores("targets")].concat(), prioridade: n.valores("priority").first().cloned(), ..Default::default() }));
         let especie = if self.eh_id(0, "class") {
             Especie::Classe
         } else if self.eh_id(0, "interface") {
@@ -757,7 +770,7 @@ impl P {
         let antes = (c.metodos.len(), c.campos.len());
         self.membro_(c, m)?;
         if ouve {
-            c.ouvem.extend(c.metodos[antes.0..].iter().map(|m| m.nome.clone()));
+            c.ouvem.extend(c.metodos[antes.0..].iter().map(Metodo::quem));
         }
         if let Some(x) = &mut c.mixin {
             x.metodos.resize(c.metodos.len(), vec![]);
@@ -1203,13 +1216,14 @@ impl P {
     }
     fn lambda(&mut self) -> R<Option<E>> {
         if let Some(ps) = self.prova(|p| {
-            let mut v = vec![];
+            let (mut v, mut tipos) = (vec![], vec![]);
             if p.op("(") {
                 while !p.op(")") {
                     if matches!(p.ve(), T::Id(_)) && (p.eh_op(1, ",") || p.eh_op(1, ")")) {
                         v.push(p.nome()?);
                     } else {
-                        p.tipo()?;
+                        p.mods()?;
+                        tipos.push(p.tipo()?);
                         v.push(p.nome()?);
                     }
                     if !p.eh_op(0, ")") {
@@ -1219,9 +1233,11 @@ impl P {
             } else {
                 v.push(p.nome()?);
             }
-            Ok(p.op("->").then_some(v))
+            Ok(p.op("->").then_some((v, tipos)))
         }) {
+            let (ps, mut tipos) = ps;
             let c = if self.eh_op(0, "{") { S::Bloco(self.bloco()?) } else { S::Rende(self.expr()?) };
+            self.tipo_da_lambda = tipos.pop().filter(|t| ps.len() == 1 && t.nome != "var").map(|t| (self.i, t));
             return Ok(Some(E::Lambda(ps, Box::new(c))));
         }
         Ok(None)
@@ -1334,7 +1350,13 @@ impl P {
                 }
                 let n = self.nome()?;
                 e = if self.eh_op(0, "(") {
-                    E::Chama(Some(Box::new(e)), n, self.args()?)
+                    let mut a = self.args()?;
+                    // quem ouve um evento diz qual é pelo tipo do parâmetro
+                    if let (Some(E::Lambda(..)), "addListener", Some((_, t))) = (a.last(), &*n, self.tipo_da_lambda.take().filter(|t| t.0 + 1 == self.i)) {
+                        let f = a.pop().unwrap();
+                        a.push(E::Cast(TipoJ { nome: "java.util.function.Consumer".into(), args: vec![t], dims: 0 }, Box::new(f)));
+                    }
+                    E::Chama(Some(Box::new(e)), n, a)
                 } else if n == "this" {
                     let (E::Nome(f) | E::Campo(_, f)) = e else { return self.erro("this de algo que não é uma classe") };
                     E::EsteDe(f)

@@ -1162,6 +1162,32 @@ fn pontos_da_revisao_como_no_java() {
     assert!(difere.is_empty() && falta.is_empty() && s == quer, "{difere:#?}\n{falta:#?}");
 }
 #[test]
+fn avaliacao_como_no_java() {
+    let (s, c) = roda("avaliacao", &[("m.Avaliacao", include_str!("casos/Avaliacao.java"))], "teste::avaliacao::Avaliacao::main(Vetor::de(vec![])).unwrap();");
+    // avaliacao.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/avaliacao.txt").replace('\r', ""));
+    assert_eq!(motivos(&c), [""; 0]);
+}
+/// Cada um destes sairia diferente do Java.
+#[test]
+fn avaliacao_que_fica_por_fazer() {
+    let casos = [
+        ("static int x; static { x = ler(); } static int y = 7; static int ler() { return y; } static int f() { return x; }", "bloco static"),
+        ("static int x; static { x = Integer.reverse(1) + 1; } static int f() { return x; }", "bloco static"),
+        ("static boolean f() { java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>(); return q.peek() == q.poll(); }", "podem ser null com =="),
+        ("static final int N = 1; interface I { int N = 2; int get(); } static int f() { I i = new I() { public int get() { return N; } }; return i.get(); }", "constante da interface"),
+        ("static int f(Object x) { return switch (x) { case String s -> 1; case null, default -> 2; }; }", "case null"),
+        ("static String f() { StringBuilder b = new StringBuilder(); return String.format(\"%2s\", b, b.append(\"x\")); }", "pode mudar antes"),
+        ("static String f() { return String.format(\"%+4d\", 7); }", "%+4d"),
+        ("static String f() { return String.format(\"%18446744073709551615d\", 1); }", "%18446744073709551615d"),
+    ];
+    for (corpo, quer) in casos {
+        let t = so_traduz(&[("m.A", &format!("package m; class A {{ {corpo} }}"))], true);
+        let m = motivos(&t.classes);
+        assert!(m.iter().any(|m| m.contains(quer)), "{corpo}\n{m:#?}");
+    }
+}
+#[test]
 fn pontos_da_revisao_que_ficam_por_fazer() {
     let java = r#"package m; import java.util.List; import java.util.ArrayList;
         class Mae { int valor(int n) { return 1; } Object lista() { return null; } }
@@ -1340,6 +1366,35 @@ fn itens_no_horizon_saem_do_codigo() {
     assert!(!a["src/lib.rs"].contains("horizon_itens") && !a.contains_key("src/horizon_itens.rs"));
 }
 
+/// O Java não tem o jogo para rodar aqui: o que se espera é o que as regras dele dizem.
+#[test]
+fn pilhas_ordem_e_objetos_dos_itens_como_no_java() {
+    let uso = r#"
+    use teste::{mexe::Mexe, jogo::{Componente, Id}, mundo::*, bibliotecas::mao::InteractionHand};
+    use std::rc::Rc;
+    let ana = Ente { id: 7, uuid: Some(0x1234) };
+    let jogo = || Rc::new(Simulado { cliente: false, agachado: false, vida: 20.0, mao: std::cell::RefCell::new(Some((Id("minecraft".into(), "stick".into()), 3))), bloco: "stone" });
+    println!("{}", com_lado(jogo(), || Mexe::duas(ana)).unwrap());
+    println!("{}", com_lado(jogo(), || Mexe::troca(ana)).unwrap());
+    println!("{:?}", Mexe::soma());
+    println!("{}", com_lado(jogo(), || Mexe::nivel(ana)).unwrap());
+    println!("{}", Mexe::em_ordem());
+    println!("{:?}", Mexe::comida());
+    com_lado(jogo(), || Mexe::gasta(ana, InteractionHand::MAIN_HAND)).unwrap();
+    println!("{:?}", com_lado(jogo(), || Mexe::pontos(ana, -5)).map_err(|e| e.eh(NAO_CONVERTIDO)));
+"#;
+    let (s, c) = roda_de("mexe", &[("n.Mexe", include_str!("casos/itens/Mexe.java"))], &Pacote::default(), &|_| format!("{uso}\n{SIMULADO}"));
+    assert_eq!(s, "  conta false 2\n2\n  na mão false Some((Id(\"minecraft\", \"diamond\"), 5))\n  conta false 3\n2 3\n4.0\n  cura Ana 2.0\n1\n2\nComida { fome: 4, modificador: 0.5, sempre: false }\n  cura Ana 2.0\n  gasta false 1\nErr(true)\n");
+    let m = motivos(&c).join("\n");
+    for quer in ["tira pontos de experiência", "copia um bloco com o estado dele", "chama super.use com outros valores", "A__B"] {
+        assert!(m.contains(quer), "falta {quer} em {m}");
+    }
+    // `use` com `ServerPlayer` é outro método, que o jogo não chama
+    let t = so_traduz(&[("n.Mexe", include_str!("casos/itens/Mexe.java")), SO_ENTRADA], true);
+    let a = t.para_horizon("n", "Mexe", &[]).unwrap();
+    let sobra = a.values().find_map(|x| x.split_once("impl ItemV for MexeSobra ").map(|x| x.1.split_once("\n}").unwrap().0.to_string())).unwrap();
+    assert!(!sobra.contains("fn usa("), "{sobra}");
+}
 const MIXINS: &[(&str, &str)] = &[
     ("n.Passo", include_str!("casos/mixins/Passo.java")),
     ("n.Diario", include_str!("casos/mixins/Diario.java")),
@@ -1423,7 +1478,7 @@ fn mixins_do_jogo_do_hud_e_das_telas_viram_ganchos() {
     for e in jogo::erros() { println!("{}", e.texto()); }
 "#;
     let (s, c) = roda_de("mixins_jogo", MIXINS, &Pacote::default(), &|e| liga_mixins(uso, e));
-    assert_eq!(s, "depois|antes true|depois|antes true|titulo 200x100|\n[Caixa([1, 2, 197, 4], -65536)]\n");
+    assert_eq!(s, "antes true|depois|antes true|titulo 200x100|\n[Caixa([1, 2, 197, 4], -65536)]\n");
     for (n, quer) in [("Boneco", "toda"), ("Hud", "toda"), ("Titulo", "toda"), ("Jogo", "parte"), ("Todos", "parte"), ("Outros", "nada")] {
         assert_eq!(estado(&c, &format!("n.mixin.{n}Mixin")), quer, "{n}");
     }
@@ -1432,6 +1487,35 @@ fn mixins_do_jogo_do_hud_e_das_telas_viram_ganchos() {
     assert!(!format!("{c:?}").contains("gancho$"));
 }
 
+#[test]
+fn mixins_seguem_prioridade_assinatura_e_campos_como_no_java() {
+    let mixin = |n: &str, valor: &str, corpo: &str| (format!("n.mixin.{n}"), format!("package n.mixin; import n.Diario; import net.minecraft.client.*; import net.minecraft.client.model.player.PlayerModel; import net.minecraft.client.model.geom.*; import org.spongepowered.asm.mixin.*; import org.spongepowered.asm.mixin.injection.*; import org.spongepowered.asm.mixin.injection.callback.CallbackInfo; @Mixin({valor}) public abstract class {n} {{ {corpo} }}"));
+    let gancho = |metodo: &str, texto: &str| format!("@Inject(method = \"{metodo}\", at = @At(\"HEAD\")) private void n$a(CallbackInfo ci) {{ Diario.poe(\"{texto}\"); }}");
+    let java = [
+        ("n.Diario".to_string(), include_str!("casos/mixins/Diario.java").to_string()),
+        mixin("Alto", "value = Minecraft.class, priority = 1500", &gancho("tick", "alto")),
+        mixin("Baixo", "value = Minecraft.class, priority = 500", &gancho("Lnet/minecraft/client/Minecraft;tick()V", "baixo").replace("(CallbackInfo", "(org.spongepowered.asm.mixin.injection.callback.CallbackInfo")),
+        mixin("Dono", "Minecraft.class", &gancho("tick(I)V", "outro")),
+        mixin("Manga", "PlayerModel.class", "@Shadow @Final public ModelPart leftSleeve; @Inject(method = \"setupAnim\", at = @At(\"TAIL\")) private void n$a(CallbackInfo ci) { leftSleeve.xRot = 1.0F; }"),
+        mixin("Pose", "PlayerModel.class", "@Shadow @Final public ModelPart leftSleeve; @Inject(method = \"setupAnim\", at = @At(\"TAIL\")) private void n$a(CallbackInfo ci) { this.leftSleeve.setInitialPose(PartPose.offset(20.0F, 0.0F, 0.0F)); }"),
+        mixin("Conta", "Minecraft.class", "@Unique private static int n; @Unique private int valor = ++n; @Unique private static void gancho$0() { } @Inject(method = \"tick\", at = @At(\"TAIL\")) private void n$a(CallbackInfo ci) { Diario.poe(\"fim\"); }"),
+    ];
+    let java: Vec<_> = java.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    let uso = r#"
+    use teste::{diario::Diario, jogo};
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    jogo::liga(comeca);
+    let _ = jogo::erros();
+    jogo::tique();
+    println!("{}", Diario::texto(|x| x.borrow().clone()));
+"#;
+    let (s, c) = roda_de("mixins_ordem", &java, &Pacote::default(), &|e| liga_mixins(uso, e));
+    assert_eq!(s, "baixo|alto|\n");
+    assert_eq!(["Alto", "Baixo", "Manga"].map(|n| estado(&c, &format!("n.mixin.{n}"))), ["toda"; 3], "{c:#?}");
+    let m = motivos(&c).join("\n");
+    assert!(m.contains("n.mixin.Dono") && m.contains("n.mixin.Pose"), "{m}");
+    assert!(c.iter().find(|c| c["nome"] == "n.mixin.Conta").unwrap()["avisos"].to_string().contains("valor"), "{c:#?}");
+}
 #[test]
 fn so_valem_os_mixins_da_lista_do_pacote() {
     let l = lista_de_mixins(&[r#"{"package":"n.mixin","mixins":["HudMixin"],"client":["sub.Outro"],"server":["TodosMixin"]}"#.into()]).unwrap();
@@ -1539,6 +1623,77 @@ fn modelos_do_mod_entram_pela_anotacao_do_neoforge() {
     assert_eq!(enfeitados("camadas_anotacao", &[SO_ENTRADA, ("n.cliente.Assina", include_str!("casos/camadas/Assina.java"))], &Pacote::default()), "[\"slim\"]\n");
 }
 
+/// O estado e os pedidos são de todas as camadas, cada definição é feita uma vez, e vale o tipo escrito na lambda.
+#[test]
+fn camadas_dividem_o_estado_e_a_ordem_como_no_java() {
+    let camada = |n: &str, corpo: &str| {
+        let t = include_str!("casos/camadas/ChapeuLayer.java").replace("ChapeuLayer", n);
+        let (a, b) = (t.find("      if (state.isInvisible)").unwrap(), t.rfind("      poseStack.popPose();").unwrap());
+        (format!("n.cliente.{n}"), format!("{}{corpo}{}", &t[..a], &t[b..]).replace("poseStack.popPose();", ""))
+    };
+    let pede = |ordem: i32, imagem: &str| format!("collector.order({ordem}).submitModel(this.model, state, poseStack, RenderTypes.entityCutout({imagem}), light, OverlayTexture.NO_OVERLAY, state.outlineColor);");
+    let java = [
+        ("n.cliente.ChapeuModel".to_string(), include_str!("casos/camadas/ChapeuModel.java").to_string()),
+        camada("Um", &format!("state.isInvisible = true; {}", pede(10, "TEXTURA"))),
+        camada("Dois", &format!("if (state.isInvisible) {{ {} }}", pede(0, "OLHOS"))),
+        ("n.Meu".to_string(), r#"package n; import n.cliente.ChapeuModel; import n.cliente.Um; import n.cliente.Dois; import net.minecraft.client.model.geom.builders.LayerDefinition; import net.minecraft.client.player.AbstractClientPlayer; import net.minecraft.client.renderer.entity.player.AvatarRenderer; import net.minecraft.world.entity.player.PlayerModelType; import net.neoforged.bus.api.IEventBus; import net.neoforged.fml.common.Mod; import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+            @Mod("n") public class Meu {
+                static int feitas;
+                static int chamadas;
+                static LayerDefinition cria() { feitas++; return ChapeuModel.createBodyLayer(); }
+                public Meu(IEventBus bus) {
+                    bus.addListener((EntityRenderersEvent.AddLayers e) -> { chamadas++; });
+                    bus.addListener((EntityRenderersEvent.RegisterLayerDefinitions e) -> e.registerLayerDefinition(ChapeuModel.LAYER, Meu::cria));
+                    bus.addListener(Meu::camadas);
+                }
+                private static void camadas(EntityRenderersEvent.AddLayers e) {
+                    AvatarRenderer<AbstractClientPlayer> r = e.getPlayerRenderer(PlayerModelType.WIDE);
+                    r.addLayer(new Um(r, e.getEntityModels()));
+                    r.addLayer(new Dois(r, e.getEntityModels()));
+                    System.out.println("feitas " + feitas + " chamadas " + chamadas);
+                }
+            }"#.to_string()),
+    ];
+    let java: Vec<_> = java.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    let uso = r#"
+    use teste::{desenhos::*, jogo, bibliotecas::pose::Pose};
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    jogo::liga(comeca);
+    println!("{:?}", monta(&[]));
+    let q = Quadro { id: 3, pose: Pose::STANDING, numeros: [0.0; 9], respostas: [false; 4], invisivel: false, luz: 0, partes: Some([None; 12]) };
+    desenha("wide", &q, &mut |d| { println!("{}", d.imagem.1); Ok(()) });
+    for e in jogo::erros() { println!("{}", e.texto()); }
+"#;
+    let (s, c) = roda_de("camadas_juntas", &java, &Pacote::default(), &|e| uso.replace("ENTRADA", &format!("use teste::*;\n    {e}")));
+    assert_eq!(motivos(&c), [""; 0]);
+    assert_eq!(s, "feitas 1 chamadas 1\n[\"wide\"]\ntextures/entity/olhos.png\ntextures/entity/chapeu.png\n");
+}
+/// Duas sobrecargas: o jogo chama a que troca a da mãe.
+#[test]
+fn sobrecargas_dos_modelos_e_dos_eventos_ficam_separadas() {
+    let modelo = include_str!("casos/camadas/ChapeuModel.java").replace("   @Override\n", "").replace("   @Override\r\n", "").replace(
+        "   public void setupAnim(AvatarRenderState state) {",
+        "   public void setupAnim(net.minecraft.client.renderer.entity.state.HumanoidRenderState s) { this.pena.zRot = 9.0F; }\n   public void setupAnim(AvatarRenderState state) {",
+    );
+    let assina = "package n.cliente; import net.neoforged.bus.api.SubscribeEvent; import net.neoforged.fml.common.EventBusSubscriber; import net.neoforged.neoforge.client.event.EntityRenderersEvent.AddLayers; import net.neoforged.neoforge.client.event.EntityRenderersEvent.RegisterLayerDefinitions; import net.minecraft.world.entity.player.PlayerModelType;
+        @EventBusSubscriber(modid = \"n\") public class Assina {
+            @SubscribeEvent static void f(RegisterLayerDefinitions e) { e.registerLayerDefinition(ChapeuModel.LAYER, ChapeuModel::createBodyLayer); }
+            @SubscribeEvent static void f(AddLayers e) { var r = e.getPlayerRenderer(PlayerModelType.SLIM); r.addLayer(new ChapeuLayer(r, e.getEntityModels())); }
+        }";
+    let uso = r#"
+    use teste::{desenhos::*, jogo, bibliotecas::pose::Pose};
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    jogo::liga(comeca);
+    println!("{:?}", monta(&[]));
+    let q = Quadro { id: 3, pose: Pose::STANDING, numeros: [0.0; 9], respostas: [false; 4], invisivel: false, luz: 0, partes: Some([None; 12]) };
+    desenha("slim", &q, &mut |d| { println!("{:?}", *d.raiz.filhas.pares()[0].1.filhas.pares()[0].1.z_rot.borrow()); Ok(()) });
+    for e in jogo::erros() { println!("{}", e.texto()); }
+"#;
+    let java = [("n.cliente.ChapeuModel", modelo.as_str()), ("n.cliente.ChapeuLayer", include_str!("casos/camadas/ChapeuLayer.java")), ("n.cliente.Assina", assina), SO_ENTRADA];
+    let (s, c) = roda_de("camadas_sobrecarga", &java, &Pacote::default(), &|e| uso.replace("ENTRADA", &format!("use teste::*;\n    {e}")));
+    assert_eq!(motivos(&c), [""; 0]);
+    assert_eq!(s, "[\"slim\"]\n0.5\n0.5\n");
+}
 #[test]
 fn modelos_do_mod_no_horizon_usam_as_camadas_dele() {
     let a = so_traduz(CAMADAS, true).para_horizon("n", "Meu", &[]).unwrap();

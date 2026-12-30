@@ -54,6 +54,9 @@ public class HumanoidModel extends EntityModel {
    /** O Horizon já animou o corpo: aqui as partes acompanham as dele. */
    public void setupAnim(EntityRenderState estado) {
       super.setupAnim(estado);
+      if (Montagem.dele != estado) {
+         throw new UnsupportedOperationException("HumanoidModel.setupAnim com um estado que não é o da criatura desenhada");
+      }
       Montagem.imita(this);
    }
 
@@ -75,6 +78,8 @@ public class HumanoidModel extends EntityModel {
 public final class Montagem {
    /** O corpo que o Horizon está desenhando, enquanto as camadas dele rodam. */
    public static HumanoidModel atual;
+   /** O estado que as camadas dele receberam. */
+   public static EntityRenderState dele;
 
    private static ModelPart parte(float[] v, int i, Map<String, ModelPart> filhas) {
       int k = i * 18;

@@ -7,7 +7,7 @@ use mod_api::{BlockEntityDrawContext, ClientHost, EntityRenderLayer, EntityRende
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +19,7 @@ static ENFEITADOS: Mutex<Vec<String>> = Mutex::new(vec![]);
 thread_local! {
     /// A vez em que esta linha de execução montou as camadas dela.
     static MINHA: Cell<u32> = const { Cell::new(0) };
-    static ARVORES: RefCell<HashMap<usize, (Rc<ModelPart>, ml::ModelPart)>> = RefCell::default();
+    static ARVORES: RefCell<HashMap<usize, (Weak<ModelPart>, ml::ModelPart)>> = RefCell::default();
     static VISTOS: RefCell<HashMap<u32, Visto>> = RefCell::default();
 }
 /// O que só dá para perguntar ao jogo fora do desenho.
@@ -127,7 +127,12 @@ fn um(draw: &mut dyn BlockEntityDrawContext, d: Desenho) -> J<()> {
     let luz = d.luz as u32;
     let achou = ARVORES.with(|a| {
         let mut a = a.borrow_mut();
-        let (_, t) = a.entry(Rc::as_ptr(&d.raiz) as usize).or_insert_with(|| (d.raiz.clone(), arvore(&d.raiz)));
+        let k = Rc::as_ptr(&d.raiz) as usize;
+        if !a.contains_key(&k) {
+            // o modelo que o mod já largou não volta. Enquanto a `Weak` existe, ninguém reusa o endereço dela
+            a.retain(|_, v| v.0.strong_count() > 0);
+        }
+        let (_, t) = a.entry(k).or_insert_with(|| (Rc::downgrade(&d.raiz), arvore(&d.raiz)));
         if let Some(r) = t.get_child_mut(RAIZ) {
             copia(&d.raiz, r);
         }

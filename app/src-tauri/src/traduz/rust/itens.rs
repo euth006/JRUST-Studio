@@ -17,7 +17,8 @@ pub fn do_mundo(f: &str) -> Option<&'static str> {
         "world.item.ItemCooldowns" => "Esperas",
         "world.item.Rarity" => "Raridade",
         "world.item.Item.TooltipContext" | "world.item.component.TooltipDisplay" | "world.item.TooltipFlag" => "ParteDaDica",
-        "world.food.FoodProperties" | "world.food.FoodProperties.Builder" => "Comida",
+        "world.food.FoodProperties" => "Comida",
+        "world.food.FoodProperties.Builder" => "Receita",
         "world.item.context.UseOnContext" => "Uso",
         "world.InteractionResult" | "world.InteractionResult.Success" => "Resultado",
         "world.entity.Entity" | "world.entity.LivingEntity" | "world.entity.player.Player" | "server.level.ServerPlayer" => "Ente",
@@ -47,7 +48,7 @@ pub fn em_rust(n: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-pub const DO_MUNDO: &[&str] = &["Item", "Props", "Pilha", "Esperas", "Raridade", "ParteDaDica", "Comida", "Uso", "Resultado", "Ente", "Nivel", "Bloco", "Estado_", "Lugar", "Ponto", "Som", "Canal_", "EfeitoAtivo", "Efeito", "FilaDeItens", "Depois", "EvEntrou", "EvAba", "ChaveDoItem", "ChaveDaAba", "Fome", "Conexao"];
+pub const DO_MUNDO: &[&str] = &["Item", "Props", "Pilha", "Esperas", "Raridade", "ParteDaDica", "Comida", "Receita", "Uso", "Resultado", "Ente", "Nivel", "Bloco", "Estado_", "Lugar", "Ponto", "Som", "Canal_", "EfeitoAtivo", "Efeito", "FilaDeItens", "Depois", "EvEntrou", "EvAba", "ChaveDoItem", "ChaveDaAba", "Fome", "Conexao"];
 /// Métodos de `Item` que o mod pode trocar e que ainda não são chamados.
 pub const ITEM_SEM_CHAMADA: &[&str] = &["getName", "isFoil", "finishUsingItem", "releaseUsing", "onUseTick", "getUseDuration", "getUseAnimation", "inventoryTick", "hurtEnemy", "postHurtEnemy", "mineBlock", "isBarVisible", "getBarWidth", "getBarColor", "onCraftedBy", "onCraftedPostProcess", "getDestroySpeed", "isCorrectToolForDrops", "canDestroyBlock", "getDefaultInstance", "onDestroyed", "overrideStackedOnOther", "overrideOtherStackedOnMe", "getTooltipImage", "getAttackDamageBonus", "useOnRelease", "canFitInsideContainerItems"];
 
@@ -127,7 +128,7 @@ impl Gera<'_> {
     pub fn constante_do_mundo(&mut self, t: &str, n: &str) -> Option<V> {
         let f = self.p.fqn_lib(self.i, t);
         let baixo = n.to_lowercase();
-        let nome = || baixo.split('_').map(|x| x[..1].to_uppercase() + &x[1..]).collect::<String>();
+        let nome = |certos: &[&str]| certos.contains(&n).then(|| n[..1].to_string() + &baixo[1..]);
         if f == "net.minecraft.world.entity.EntityTypes" {
             let i = self.p.cs.iter().position(|c| c.fqn == "net.minecraft.world.entity.EntityType")?;
             return self.do_mod(i, None, "de", &[E::Txt(format!("minecraft:{baixo}"))]).ok();
@@ -146,9 +147,9 @@ impl Gera<'_> {
                 l("Resultado"),
             ),
             "sounds.SoundEvents" => v(format!("{:?}.to_string()", format!("minecraft:{}", som(n)?)), l("Som")),
-            "sounds.SoundSource" => v(format!("Canal_::{}", nome()), l("Canal_")),
+            "sounds.SoundSource" => v(format!("Canal_::{}", nome(&["MASTER", "MUSIC", "RECORDS", "WEATHER", "BLOCKS", "HOSTILE", "NEUTRAL", "PLAYERS", "AMBIENT", "VOICE", "UI"])?), l("Canal_")),
             "world.effect.MobEffects" => v(format!("{:?}.to_string()", format!("minecraft:{baixo}")), l("Efeito")),
-            "world.item.Rarity" => v(format!("Raridade::{}", nome()), l("Raridade")),
+            "world.item.Rarity" => v(format!("Raridade::{}", nome(&["COMMON", "UNCOMMON", "RARE", "EPIC"])?), l("Raridade")),
             "world.item.Items" => v(format!("item_do_jogo({baixo:?})"), l("Item")),
             "world.item.ItemStack" if n == "EMPTY" => v("Pilha::vazia_()", l("Pilha")),
             "world.level.block.Blocks" => v(format!("Id(\"minecraft\".into(), {baixo:?}.into())"), l("Bloco")),
@@ -171,7 +172,7 @@ impl Gera<'_> {
     fn encaixe(&self, e: &E) -> R<()> {
         match e {
             E::Campo(a, _) if self.fqn(a).as_deref() == Some("net.minecraft.world.entity.EquipmentSlot") => Ok(()),
-            E::Chama(Some(_), n, _) if n == "asEquipmentSlot" || n == "getEquipmentSlotForItem" => Ok(()),
+            E::Chama(Some(a), n, v) if (n == "asEquipmentSlot" || n == "getEquipmentSlotForItem") && pura(a) && v.iter().all(pura) => Ok(()),
             _ => Err("gasta um item num lugar que o tradutor não entende".into()),
         }
     }
@@ -293,7 +294,7 @@ impl Gera<'_> {
                     _ => "Props::default()".into(),
                 };
                 let g = self.conv(V { lugar: true, ..v("item", t.clone()) }, &l("Item"), None)?;
-                Ok(v(self.falha(format!("(|| {{ let id = {k}; let item = ({f})({p}.com(|d| d.id = Some(id.clone())))?; registra_item(&id, item.clone(), {g}) }})()")), l("Item")))
+                Ok(v(self.falha(format!("(|| {{ let (id, f, p) = ({k}, {f}, {p}); let item = f(p.com(|d| d.id = Some(id.clone())))?; registra_item(&id, item.clone(), {g}) }})()")), l("Item")))
                     .and_then(|x| Ok(v(self.conv(v(x.c, t), &l("Item"), None)?, l("Item"))))
             })(),
             ("core.BlockPos", "containing", [a, b, c]) => self.numeros(&[a.clone(), b.clone(), c.clone()], F64).map(|x| v(format!("Lugar::em(Ponto({x}))"), l("Lugar"))),
@@ -333,7 +334,7 @@ impl Gera<'_> {
         let r = match (f.strip_prefix("net.minecraft.")?, args) {
             ("world.item.Item", [p]) => self.como(p, &l("Props")).map(|p| v(format!("item_comum({p})"), l("Item"))),
             ("world.item.Item.Properties", []) => Ok(v("Props::default()", l("Props"))),
-            ("world.food.FoodProperties.Builder", []) => Ok(v("Comida::default()", l("Comida"))),
+            ("world.food.FoodProperties.Builder", []) => Ok(v("Receita::default()", l("Receita"))),
             ("world.item.ItemStack", [i, r @ ..]) if r.len() < 2 => (|| {
                 let i = self.itemlike(i)?;
                 let n = if let [n] = r { self.como(n, &I32)? } else { "1".into() };
@@ -346,8 +347,8 @@ impl Gera<'_> {
                     x[k] = self.como(a, if k < 2 { &I32 } else { &Bool })?;
                 }
                 // sem dizer, o ícone aparece quando as partículas aparecem
-                let icone = if x[4].is_empty() { "visivel".into() } else { x[4].clone() };
-                Ok(v(format!("{{ let (efeito, tiques, forca, ambiente, visivel) = ({e}, {}, {}, {}, {}); EfeitoAtivo {{ efeito, tiques, forca: forca.clamp(0, 255), ambiente, visivel, icone: {icone} }} }}", x[0], x[1], x[2], x[3]), l("EfeitoAtivo")))
+                let icone = if x[4].is_empty() { "None".into() } else { format!("Some({})", x[4]) };
+                Ok(v(format!("{{ let (efeito, tiques, forca, ambiente, visivel, icone) = ({e}, {}, {}, {}, {}, {icone}); EfeitoAtivo {{ efeito, tiques, forca: forca.clamp(0, 255), ambiente, visivel, icone: icone.unwrap_or(visivel) }} }}", x[0], x[1], x[2], x[3]), l("EfeitoAtivo")))
             })(),
             ("core.BlockPos", a) if a.len() == 3 => self.numeros(a, I32).map(|x| v(format!("Lugar({x})"), l("Lugar"))),
             ("world.phys.Vec3", a) if a.len() == 3 => self.numeros(a, F64).map(|x| v(format!("Ponto({x})"), l("Ponto"))),
@@ -372,6 +373,15 @@ impl Gera<'_> {
     }
     /// O que o item herdou de `Item`.
     pub fn super_do_item(&mut self, x: &V, n: &str, args: Args) -> R<V> {
+        // o jogo só faz o dele com o que passou ao método
+        let meus = self.chave.split_once('#').and_then(|(i, m)| Some(&self.p.cs[i.parse::<usize>().ok()?].c.metodos[m.parse::<usize>().ok()?]));
+        let iguais = meus.is_some_and(|m| {
+            let d = format!("{:?}", m.corpo);
+            m.nome == n && m.params.len() == args.len() && m.params.iter().zip(args).all(|(p, a)| *a == E::Nome(p.1.clone()) && !muda(&d, &p.1))
+        });
+        if ["use", "useOn", "interactLivingEntity", "appendHoverText"].contains(&n) && !iguais {
+            return Err(format!("chama super.{n} com outros valores"));
+        }
         Ok(match (n, args) {
             ("use", [_, _, _]) | ("useOn", [_]) | ("interactLivingEntity", [_, _, _, _]) => {
                 if !std::mem::take(&mut self.volta_super) {
@@ -406,25 +416,25 @@ impl Gera<'_> {
                 j!(l("Pilha"), "Pilha::nova(&{i}, {n})")
             }
 
-            ("Props", "stacksTo", [a]) => v(format!("{{ let n = {}; {c}.clone().com(|d| d.pilha = Some(n)) }}", self.como(a, &I32)?), l("Props")),
-            ("Props", "durability", [a]) => v(format!("{{ let n = {}; {c}.clone().com(|d| (d.uso, d.pilha) = (Some(n), Some(1))) }}", self.como(a, &I32)?), l("Props")),
-            ("Props", "rarity", [a]) => v(format!("{{ let r = {}; {c}.clone().com(|d| d.raridade = Some(r)) }}", self.como(a, &l("Raridade"))?), l("Props")),
-            ("Props", "food", [a]) => v(format!("{{ let r = {}; {c}.clone().com(|d| d.comida = Some(r)) }}", self.como(a, &l("Comida"))?), l("Props")),
+            ("Props", "stacksTo", [a]) => v(format!("{c}.clone().com_valor({}, |d, n| d.pilha = Some(n))", self.como(a, &I32)?), l("Props")),
+            ("Props", "durability", [a]) => v(format!("{c}.clone().com_valor({}, |d, n| (d.uso, d.pilha) = (Some(n), Some(1)))", self.como(a, &I32)?), l("Props")),
+            ("Props", "rarity", [a]) => v(format!("{c}.clone().com_valor({}, |d, r| d.raridade = Some(r))", self.como(a, &l("Raridade"))?), l("Props")),
+            ("Props", "food", [a]) => v(format!("{c}.clone().com_valor({}, |d, r| d.comida = Some(r))", self.como(a, &l("Comida"))?), l("Props")),
             ("Props", "fireResistant", []) => v(format!("{c}.clone().com(|d| d.sem_fogo = true)"), l("Props")),
-            ("Props", "useCooldown", [a]) => v(format!("{{ let n = {}; {c}.clone().com(|d| d.espera = Some(n)) }}", self.como(a, &F32)?), l("Props")),
+            ("Props", "useCooldown", [a]) => v(format!("{c}.clone().com_valor({}, |d, n| d.espera = Some(n))", self.como(a, &F32)?), l("Props")),
             ("Props", "equippable" | "equippableUnswappable", [E::Campo(_, onde)]) if LUGARES.iter().any(|l| l.0 == onde) => {
                 let onde = LUGARES.iter().find(|l| l.0 == onde).unwrap().1;
                 v(format!("{c}.clone().com(|d| d.veste = Some(({onde:?}, {})))", n == "equippable"), l("Props"))
             }
-            ("Props", "setId", [a]) => v(format!("{{ let k = {}; {c}.clone().com(|d| d.id = Some(k)) }}", self.como(a, &l("ChaveDoItem"))?), l("Props")),
-            ("Comida", "nutrition", [a]) => v(format!("Comida {{ fome: {}, ..{c} }}", self.como(a, &I32)?), l("Comida")),
-            ("Comida", "saturationModifier", [a]) => v(format!("Comida {{ modificador: {}, ..{c} }}", self.como(a, &F32)?), l("Comida")),
-            ("Comida", "alwaysEdible", []) => v(format!("Comida {{ sempre: true, ..{c} }}"), l("Comida")),
-            ("Comida", "build", []) => v(c, l("Comida")),
+            ("Props", "setId", [a]) => v(format!("{c}.clone().com_valor({}, |d, k| d.id = Some(k))", self.como(a, &l("ChaveDoItem"))?), l("Props")),
+            ("Receita", "nutrition", [a]) => v(format!("{c}.clone().com({}, |d, n| d.fome = n)", self.como(a, &I32)?), l("Receita")),
+            ("Receita", "saturationModifier", [a]) => v(format!("{c}.clone().com({}, |d, n| d.modificador = n)", self.como(a, &F32)?), l("Receita")),
+            ("Receita", "alwaysEdible", []) => v(format!("{c}.clone().com((), |d, _| d.sempre = true)"), l("Receita")),
+            ("Receita", "build", []) => v(format!("{c}.pronta()"), l("Comida")),
 
             ("Resultado", "consumesAction", []) => v(format!("{c}.usou()"), Bool),
             ("Uso", "getPlayer", []) => v(format!("Some({c}.quem)"), l("Ente").com_opt()),
-            ("Uso", "getLevel", []) => v("Nivel", l("Nivel")),
+            ("Uso", "getLevel", []) | ("Ente", "level", []) => v(if c.chars().all(|x| x.is_alphanumeric() || "_.#".contains(x)) { "Nivel".into() } else { format!("{{ let _ = {c}; Nivel }}") }, l("Nivel")),
             ("Uso", "getClickedPos", []) => v(format!("{c}.lugar"), l("Lugar")),
             ("Uso", "getClickLocation", []) => v(format!("{c}.ponto"), l("Ponto")),
             ("Uso", "getItemInHand", []) => j!(l("Pilha"), "{c}.quem.na_mao({c}.outra)"),
@@ -444,12 +454,18 @@ impl Gera<'_> {
             ("Pilha", "shrink", [a]) => j!(Nada, "{c}.soma(0_i32.wrapping_sub({}))", self.como(a, &I32)?),
             ("Pilha", "consume", [a, e]) => j!(Nada, "{c}.consome({}, {})", self.como(a, &I32)?, self.como(e, &l("Ente").com_opt())?),
             ("Pilha", "hurtAndBreak", [a, e, m]) => {
-                if !self.expr(m, None).is_ok_and(|x| self.p.eh_mao(&x.t)) {
-                    self.encaixe(m)?;
-                }
-                // quem segura já está na pilha
-                let _ = self.como(e, &l("Ente"))?;
-                j!(Nada, "{c}.gasta({})", self.como(a, &I32)?)
+                let (a, e) = (self.como(a, &I32)?, self.como(e, &l("Ente"))?);
+                let onde = match self.expr(m, None) {
+                    Ok(x) if self.p.eh_mao(&x.t) => {
+                        let x = self.cheio(x);
+                        self.dono(x)
+                    }
+                    _ => {
+                        self.encaixe(m)?;
+                        "()".into()
+                    }
+                };
+                j!(Nada, "{c}.gasta_de({a}, {e}, {onde})")
             }
 
             ("Esperas", "addCooldown", [p, a]) => j!(Nada, "{c}.poe(&{}, {})", self.pilha(p)?, self.como(a, &I32)?),
@@ -461,7 +477,6 @@ impl Gera<'_> {
 
             ("Conexao", "getPlayer", []) => v(c, l("Ente")),
             ("Fome", ..) => return self.fome(x, n, args),
-            ("Ente", "level", []) => v("Nivel", l("Nivel")),
             ("Ente", "getCooldowns", []) => v(format!("Esperas({c})"), l("Esperas")),
             ("Ente", "getName" | "getDisplayName", []) => j!(l("Componente"), "{c}.nome()"),
             ("Ente", "getStringUUID", []) => j!(Str, "{c}.uuid_texto()"),
@@ -489,7 +504,7 @@ impl Gera<'_> {
             ("Ente", "setHealth", [a]) => j!(Nada, "{c}.poe_vida({})", self.como(a, &F32)?),
             ("Ente", "addEffect", [a]) => j!(Bool, "{c}.poe_efeito(&{})", self.como(a, &l("EfeitoAtivo"))?),
             ("Ente", "removeEffect", [a]) => j!(Bool, "{c}.tira_efeito(&{})", self.como(a, &l("Efeito"))?),
-            ("Ente", "igniteForSeconds", [a]) => j!(Nada, "{{ let s: f32 = {}; {c}.queima((s * 20.0).floor() as i32) }}", self.como(a, &F32)?),
+            ("Ente", "igniteForSeconds", [a]) => j!(Nada, "{c}.queima((({}) as f32 * 20.0_f32).floor() as i32)", self.como(a, &F32)?),
             ("Ente", "igniteForTicks", [a]) => j!(Nada, "{c}.queima({})", self.como(a, &I32)?),
             ("Ente", "clearFire", []) => j!(Nada, "{c}.apaga()"),
             ("Ente", "teleportTo", a) if a.len() == 3 => j!(Nada, "{c}.leva({})", self.numeros(a, F64)?),
@@ -497,6 +512,7 @@ impl Gera<'_> {
             ("Ente", "setDeltaMovement", [a]) => j!(Nada, "{c}.poe_velocidade({})", self.como(a, &l("Ponto"))?),
             ("Ente", "setDeltaMovement", a) if a.len() == 3 => j!(Nada, "{c}.poe_velocidade(Ponto({}))", self.numeros(a, F64)?),
             ("Ente", "getFoodData", []) => v(c, l("Fome")),
+            ("Ente", "giveExperiencePoints", [e]) if matches!(e, E::Un(o, _) if o == "-") || matches!(e, E::Int(n) if *n < 0) => return Err("tira pontos de experiência".into()),
             ("Ente", "giveExperiencePoints", [a]) => j!(Nada, "{c}.experiencia({})", self.como(a, &I32)?),
             ("Ente", "giveExperienceLevels", [a]) => j!(Nada, "{c}.niveis({})", self.como(a, &I32)?),
             ("Ente", "setItemInHand", [m, p]) => {
@@ -521,6 +537,7 @@ impl Gera<'_> {
                 let c = format!("{c}.estado({})", self.como(p, &l("Lugar"))?);
                 v(format!("{}.vazio()", self.falha(c)), Bool)
             }
+            ("Nivel", "setBlockAndUpdate" | "setBlock", [_, E::Chama(Some(_), n, _), ..]) if n == "getBlockState" => return Err("copia um bloco com o estado dele".into()),
             ("Nivel", "setBlockAndUpdate", [p, e]) => j!(Bool, "{c}.poe({}, &{}, 3)", self.como(p, &l("Lugar"))?, self.como(e, &l("Estado_"))?),
             ("Nivel", "setBlock", [p, e, a]) => j!(Bool, "{c}.poe({}, &{}, {})", self.como(p, &l("Lugar"))?, self.como(e, &l("Estado_"))?, self.como(a, &I32)?),
             ("Nivel", "destroyBlock", [p, a]) => j!(Bool, "{c}.quebra({}, {})", self.como(p, &l("Lugar"))?, self.como(a, &Bool)?),
@@ -544,7 +561,7 @@ impl Gera<'_> {
             }
             ("Ponto", "x" | "y" | "z", []) => v(format!("{c}.{}", n.as_bytes()[0] - b'x'), F64),
             ("Ponto", "add", a) if a.len() == 3 => v(format!("{c}.soma({})", self.numeros(a, F64)?), l("Ponto")),
-            ("Ponto", "add", [a]) => v(format!("{{ let p = {}; {c}.soma(p.0, p.1, p.2) }}", self.como(a, &l("Ponto"))?), l("Ponto")),
+            ("Ponto", "add", [a]) => v(format!("{c}.mais({})", self.como(a, &l("Ponto"))?), l("Ponto")),
             ("Ponto", "scale", [a]) => v(format!("{c}.vezes({})", self.como(a, &F64)?), l("Ponto")),
             ("Ponto", "length", []) => v(format!("{c}.tamanho()"), F64),
             _ => return nao(),

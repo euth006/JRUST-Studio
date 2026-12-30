@@ -6,7 +6,7 @@ import struct
 import tomllib
 from zipfile import BadZipFile
 
-from pacote import classe, seguro, ASSINATURA
+from pacote import classe, seguro, tipos, ASSINATURA
 
 REGRAS = {
     "Licença": r"\blicen[csç](?:e|a|ed|ing|es|as)?\b|SPDX-|(?:L?GPL|AGPL|MPL|EPL|Apache|MIT|BSD|CC0|Unlicense)\b|permission is hereby granted",
@@ -19,6 +19,14 @@ REGRAS = {k: re.compile(v, re.I) for k, v in REGRAS.items()}
 AVISO = re.compile(r"(?i)(?:^|/)(?:licen[csç][ea]|copying|notice|authors?|contributors?|credits?|copyright|unlicense)(?:[._/-]|$)")
 README = re.compile(r"(?i)readme(?:\.(?:md|txt|rst|markdown))?")
 PACOTES = (".jar", ".zip", ".hmod", ".hnmod")
+BINARIOS = (".bin", ".dat", ".nbt", ".schem", ".schematic", ".litematic", ".db", ".pack", ".ser", ".spv", ".png", ".jpg", ".jpeg",
+            ".gif", ".webp", ".ico", ".ogg", ".mp3", ".wav", ".ttf", ".otf", ".so", ".dll", ".dylib", ".exe", ".gz", ".xz", ".zst", ".lz4")
+FONTES = (".rs", ".java", ".kt", ".kts", ".groovy", ".gradle", ".scala")
+# O que toda classe herda de Object, Enum e Record.
+HERDADOS = {"getClass", "hashCode", "equals", "clone", "toString", "notify", "notifyAll", "wait", "finalize",
+            "name", "ordinal", "compareTo", "describeConstable", "getDeclaringClass"}
+BASES = {"java/lang/Object", "java/lang/Enum", "java/lang/Record"}
+MAX_APIS = 32 << 20
 PLANO_VAZIO = {"nomes": {}, "textos": {}, "readme": None}
 
 
@@ -91,6 +99,8 @@ def autores(itens):
 
 def analisar(itens, limite, assinado):
     r = {"arquivos": [], "ocorrencias": [], "avisos": [], "bloqueios": [], "assinado": assinado}
+    r["avisos"] += [f"{n} • pasta de saída, fica fora da análise e da cópia" for n in limite.fora]
+    resta_apis = MAX_APIS
     if assinado:
         r["bloqueios"].append("Pacote assinado. Use os fontes ou uma compilação própria sem assinatura para editar.")
 
@@ -111,7 +121,7 @@ def analisar(itens, limite, assinado):
             def marca(tipo, pos, s):
                 if len(r["ocorrencias"]) >= 100000:
                     raise ValueError("Mais de 100 mil ocorrências. Divida o projeto para analisar.")
-                r["ocorrencias"].append([tipo, caminho, str(pos), s[:300]])
+                r["ocorrencias"].append([tipo, caminho, pos() if callable(pos) else str(pos), s[:300]])
 
             def verifica(pos, s):
                 for tipo, rx in regras.items():
@@ -128,7 +138,7 @@ def analisar(itens, limite, assinado):
                     r["avisos"].append(caminho + " • limite de pacotes internos atingido")
                     continue
                 try:
-                    internos, _ = limite.pacote(io.BytesIO(b))
+                    internos, _, _ = limite.pacote(io.BytesIO(b))
                 except (ValueError, RuntimeError, BadZipFile, OSError) as e:
                     r["avisos"].append(f"{caminho} • não lido ({e})")
                 else:
@@ -137,12 +147,19 @@ def analisar(itens, limite, assinado):
             if n.endswith(".class"):
                 item["tipo"] = "classe"
                 try:
-                    nome, constantes, apis, _ = classe(b, lambda s: s)
+                    info, _ = classe(b)
                 except (ValueError, LookupError, TypeError, OverflowError, struct.error):
                     (r["avisos"] if nivel else r["bloqueios"]).append(caminho + " • classe ilegível")
                     continue
-                item.update(classe=nome, apis=apis)
-                for i, s in constantes.items():
+                nonlocal resta_apis
+                apis = set()
+                for dono, nome, *_ in info["referencias"]:
+                    resta_apis -= len(dono) + len(nome) + 1
+                    if resta_apis < 0:
+                        break
+                    apis.add(dono + "." + nome)
+                item.update(classe=info["nome"], apis=sorted(apis))
+                for i, s in info["textos"].items():
                     verifica(f"#{i}", s)
                 continue
             try:
@@ -163,20 +180,32 @@ def analisar(itens, limite, assinado):
                     r["avisos"].append(f"{caminho} • {formato} inválido, analisado como texto")
                     continue
                 tem_escapes = "\\" in s
-                pilha = [("$", obj)]
+                # Cada valor guarda só o próprio nome e quem o contém. O caminho é escrito quando algo é achado.
+                def lugar(no):
+                    def escreve():
+                        o, x = [], no
+                        while x:
+                            o.append(x[1][:300])
+                            x = x[0]
+                        return "".join(reversed(o))[:300]
+                    return escreve
+
+                pilha = [((None, "$"), obj)]
                 while pilha:
                     chave, valor = pilha.pop()
                     if isinstance(valor, dict):
                         for k, v in valor.items():
-                            local = chave + "." + k
+                            local = (chave, "." + k)
                             if any(rx.search(k) for rx in REGRAS.values()):
-                                verifica(local, k + " = " + json.dumps(v, ensure_ascii=False, default=str)[:300])
+                                verifica(lugar(local), k + " = " + json.dumps(v, ensure_ascii=False, default=str)[:300])
                             pilha.append((local, v))
                     elif isinstance(valor, list):
-                        pilha.extend((f"{chave}[{j}]", v) for j, v in enumerate(valor) if isinstance(v, (dict, list, str)))
+                        pilha.extend(((chave, f"[{j}]"), v) for j, v in enumerate(valor) if isinstance(v, (dict, list, str)))
                     elif isinstance(valor, str) and tem_escapes:
-                        verifica(chave, valor)
+                        verifica(lugar(chave), valor)
     visita(itens)
+    if resta_apis < 0:
+        r["avisos"].append("A lista de campos e métodos usados foi cortada, por ser grande demais")
     return r
 
 
@@ -214,7 +243,66 @@ def trocar_json(s, trocar):
     return t
 
 
-def preparar(itens, plano, jar=False):
+def confere_membros(classes, nome):
+    """Recusa a troca de um campo ou método que mudaria quem a JVM encontra."""
+    def muda(m):
+        return nome(m[1]), tipos(m[2], nome)
+
+    def acima(n):
+        vistos, fila = [], [n]
+        while fila:
+            x = fila.pop()
+            if x not in vistos:
+                vistos.append(x)
+                fila += classes[x]["maes"] if x in classes else []
+        return vistos
+
+    linhas = {n: acima(n) for n in classes}
+    for n, c in classes.items():
+        for tipo in ("campos", "metodos"):
+            novos, daqui = {}, c[tipo]
+            fora = [x for x in linhas[n] if x not in classes and x not in BASES]
+            for x in linhas[n]:
+                for m in classes[x][tipo] if x in classes else ():
+                    antes = novos.setdefault(muda(m), m[1:])
+                    # um método private de outra classe não é herdado
+                    if antes != m[1:] and (x == n or not m[0] & 2):
+                        raise ValueError(f"{n} • {m[1]} e {antes[0]} ficariam com o mesmo nome")
+            for m in daqui:
+                if m[1] != nome(m[1]) and not m[0] & 2:
+                    if tipo == "metodos" and nome(m[1]) in HERDADOS:
+                        raise ValueError(f"{n} • {m[1]} passaria a trocar {nome(m[1])}, que toda classe herda")
+                    if fora:
+                        raise ValueError(f"{n} • não dá para conferir a troca de {m[1]}: a classe herda de {fora[0]}, que não está no projeto")
+        for dono, m, d, campo in c["referencias"]:
+            if m != nome(m) and not any((m, d) == x[1:] for y in linhas.get(dono, ()) if y in classes for x in classes[y]["campos" if campo else "metodos"]):
+                raise ValueError(f"{n} • {m} é de {dono}, que não está no projeto")
+        for m, d in c["dinamicas"]:
+            volta = d.rpartition(")")[2][1:-1]
+            if m != nome(m) and not any(m == x[1] for y in linhas.get(volta, ()) if y in classes for x in classes[y]["metodos"]):
+                raise ValueError(f"{n} • {m} é de {volta}, que não está no projeto")
+
+
+def confere_fontes(itens, nomes):
+    """Nos fontes a troca é pelo texto: um nome que já existe passaria a ser outra coisa."""
+    simples = {a: b for a, b in nomes.items() if not re.search(r"[./]", a + b)}
+    fontes = []
+    for n, b in itens.items():
+        if n.lower().endswith(FONTES):
+            try:
+                fontes.append((n, set(re.findall(r"[^\W\d][\w-]*|[^\W\d]\w*", texto(b)[0])) | set(re.findall(r"\w+", texto(b)[0]))))
+            except UnicodeError:
+                pass
+    usados = {a: b for a, b in simples.items() if any(a in p for _, p in fontes)}
+    for a, b in usados.items():
+        if list(usados.values()).count(b) > 1 or b in HERDADOS:
+            raise ValueError(f"{b} não pode ser o novo nome de {a}: outra coisa já usa esse nome")
+        onde = next((n for n, p in fontes if b in p and b not in simples), None)
+        if onde:
+            raise ValueError(f"{b} já existe em {onde}. Escolha outro nome para {a}.")
+
+
+def preparar(itens, plano, jar=False, pastas=()):
     valida(plano)
     nomes = dict(plano["nomes"])
     for a, b in plano["nomes"].items():
@@ -247,6 +335,11 @@ def preparar(itens, plano, jar=False):
     if plano["readme"] is not None:
         base.setdefault(principal, b"")
 
+    def so_nome(s):
+        return trocar(s, rx_nome)
+
+    confere_fontes(itens, plano["nomes"])
+    classes = {}
     destinos = set()
     for n, b in base.items():
         destino = n if n == principal else seguro(trocar(n, rx_nome))
@@ -258,13 +351,19 @@ def preparar(itens, plano, jar=False):
         if n == principal and plano["readme"] is not None:
             novo = plano["readme"].encode("utf8")
         elif n.endswith(".class"):
-            antes, _, _, novo = classe(b, lambda s: trocar(s, rx_java))
-            depois, _, _, _ = classe(novo, lambda s: s)
+            try:
+                info, novo = classe(b, lambda s: trocar(s, rx_java), so_nome)
+            except IndexError as e:
+                raise ValueError(f"{n} • classe ilegível") from e
+            except ValueError as e:
+                raise ValueError(f"{n} • {e}") from e
+            antes, depois = info["nome"], classe(novo)[0]["nome"]
+            classes[antes] = {k: info[k] for k in ("maes", "referencias", "dinamicas", "campos", "metodos")}
             if not destino.endswith("/" + depois + ".class") and destino != depois + ".class":
                 raise ValueError(f"{n} não corresponde ao nome interno {depois}")
             if antes != depois and not re.fullmatch(r"[\w$/-]+", depois):
                 raise ValueError(f"Nome Java inválido em {destino}")
-        elif not n.lower().endswith(PACOTES):
+        elif not n.lower().endswith(PACOTES + BINARIOS) and not re.search(rb"[\x01-\x08\x0e-\x1f]", b[:2] not in (b"\xff\xfe", b"\xfe\xff") and b or b""):
             try:
                 s, codifica = texto(b)
             except UnicodeError:
@@ -287,6 +386,9 @@ def preparar(itens, plano, jar=False):
         saida[destino] = novo
         if n != destino or b != novo or n not in itens:
             mudancas.append([n if n in itens else "(novo)", destino, len(b), len(novo)])
+    confere_membros(classes, so_nome)
+    for n in pastas:
+        saida[seguro(so_nome(n)) + "/"] = b""
     if not jar:
         for d in destinos:
             partes = d.split("/")

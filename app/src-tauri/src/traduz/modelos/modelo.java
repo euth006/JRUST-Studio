@@ -40,7 +40,7 @@ public abstract class Model {
       this.resetPose();
    }
 
-   public void gancho$anima(EntityRenderState estado) {
+   public void gancho$jrust$anima(EntityRenderState estado) {
       this.setupAnim(estado);
    }
 }

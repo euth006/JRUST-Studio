@@ -133,6 +133,8 @@ pub struct Projeto {
     tardios: HashSet<String>,
     /// Campos estáticos que ficaram de fora, por `classe.campo`.
     sem_const: HashSet<String>,
+    /// Campos que um bloco `static` não convertido deveria preencher, e a chave do bloco.
+    sem_bloco: HashMap<String, String>,
     /// Campos estáticos com valor que depende da ordem em que o Java carrega as classes, e por quê.
     fora_de_ordem: HashMap<String, String>,
     /// O que o valor inicial de cada campo estático lê e chama, por `classe.campo`.
@@ -219,14 +221,19 @@ fn funcoes_do_apoio() -> &'static HashSet<&'static str> {
     static NOMES: std::sync::OnceLock<HashSet<&str>> = std::sync::OnceLock::new();
     NOMES.get_or_init(|| [super::APOIO, super::JOGO, super::PACOTES, super::MUNDO].iter().flat_map(|a| a.lines()).filter_map(|l| l.strip_prefix("pub fn ")?.split(['(', '<']).next()).collect())
 }
+/// Variáveis que o código gerado cria em volta do que veio do Java: uma do mod com o mesmo nome seria escondida.
+const POR_DENTRO: &[&str] = &["depois", "mais", "de", "para", "deu", "pronto", "aviso", "dito", "tela", "peca", "fluxo", "meio", "efeito", "tiques", "forca", "ambiente", "visivel"];
 fn nome_livre(n: &str, usado: impl Fn(&str) -> bool) -> String {
     let mut s = cobra(n);
     // f_x é onde o construtor guarda o campo x
     if s.starts_with("f_") {
         s.insert(0, '_');
     }
+    if s.starts_with("guardado_") {
+        s.insert(0, '_');
+    }
     // uma variável com o nome de uma função do apoio esconderia a função
-    while usado(&s) || funcoes_do_apoio().contains(s.as_str()) {
+    while usado(&s) || funcoes_do_apoio().contains(s.as_str()) || POR_DENTRO.contains(&s.as_str()) {
         s = format!("{}_", s.trim_start_matches("r#"));
     }
     s
@@ -249,6 +256,10 @@ fn pura(e: &E) -> bool {
         E::Bin(_, a, b) => pura(a) && pura(b),
         _ => false,
     }
+}
+/// Um valor escrito no código.
+fn fixo(e: &E) -> bool {
+    matches!(e, E::Int(_) | E::Long(_) | E::Real(..) | E::Char(_) | E::Txt(_) | E::Bool(_) | E::Nulo)
 }
 /// Se calcular muda uma variável ou um campo, à vista. Uma função só muda algo quando roda.
 fn efeito(e: &E) -> bool {
@@ -418,7 +429,7 @@ impl Projeto {
     fn poe_modelos(&mut self) {
         let mut faltam = super::MODELOS.to_vec();
         loop {
-            let usa = |m: &(&str, &str, &str)| self.cs.iter().any(|c| c.imports.iter().any(|i| m.1.split(' ').any(|x| i == x)));
+            let usa = |m: &(&str, &str, &str)| self.cs.iter().any(|c| c.imports.iter().any(|i| m.1.split(' ').any(|x| i.strip_prefix(x).is_some_and(|r| r.is_empty() || r.starts_with('.')))));
             let (vai, fica): (Vec<_>, Vec<_>) = faltam.into_iter().partition(|m| usa(m));
             if vai.is_empty() {
                 return;
@@ -445,6 +456,10 @@ impl Projeto {
         };
         rust = rust.replace('$', "_");
         if DO_RUST.contains(&rust.as_str()) || nome_do_apoio(&rust) {
+            rust.push('_');
+        }
+        // o código escrito em Rust chama estas pelo nome
+        if !modulo.starts_with("bibliotecas::") && ["Pose", "Montagem", "Donos", "ModelPart", "PlayerModel", "EntityRenderState", "LivingEntityRenderState", "HumanoidRenderState", "AvatarRenderState"].contains(&rust.as_str()) {
             rust.push('_');
         }
         // um arquivo pode usar as duas
@@ -1689,6 +1704,18 @@ impl Projeto {
                 }
                 continue;
             };
+            // `ServerPlayer` e `Player` aqui são um tipo só; no Java, com outro tipo o método não troca o do jogo
+            if raiz == "Item" {
+                let outro = |(t, quer): (&(TipoJ, String), &Ty)| match (quer, self.fqn_lib(i, &t.0.nome).as_str()) {
+                    (L("Nivel", _), f) => f != "net.minecraft.world.level.Level",
+                    (L("Ente", _), "net.minecraft.world.entity.player.Player") => false,
+                    (L("Ente", _), f) => f != "net.minecraft.world.entity.LivingEntity" || t.1 == me.params[1].1,
+                    _ => false,
+                };
+                if me.params.iter().zip(ps.iter()).any(outro) {
+                    continue;
+                }
+            }
             let volta = &if *volta == PECAS { L("Lista", vec![L("Peca", vec![])]) } else { volta.clone() };
             // na 26.4.1 o ponteiro e a parte do tique vêm dentro do `GuiGraphicsExtractor`
             let curta = sem_ponteiro(ps).filter(|_| ps.len() != me.params.len());
@@ -1737,19 +1764,23 @@ impl Projeto {
     }
     /// Os métodos que o NeoForge chama pela anotação para montar os modelos do mod: a classe, o método e a
     /// função de `desenhos.rs` que os recebe.
-    pub fn assinantes(&self) -> Vec<(String, String, &'static str)> {
+    pub fn assinantes(&self) -> Vec<(usize, usize, &'static str)> {
         let evento = |i: usize, t: &TipoJ| match self.tipo(i, t) {
             Ok(Cls(k)) => EVENTOS_DE_CAMADAS.iter().find(|e| self.cs[k].fqn == format!("{EV_CAMADAS}${}", e.0)).map(|e| e.1),
             _ => None,
         };
-        let da_classe = |(i, x): (usize, &Info)| x.c.metodos.iter().filter(|m| x.c.ouvem.contains(&m.nome) && m.params.len() == 1).filter_map(|m| Some((x.fqn.clone(), m.nome.clone(), evento(i, &m.params[0].0)?))).collect::<Vec<_>>();
+        let da_classe = |(i, x): (usize, &Info)| x.c.metodos.iter().enumerate().filter(|(_, m)| x.c.ouvem.contains(&m.quem()) && m.params.len() == 1).filter_map(|(k, m)| Some((i, k, evento(i, &m.params[0].0)?))).collect::<Vec<_>>();
         self.cs.iter().enumerate().flat_map(da_classe).collect()
     }
     /// O método estático `n` da classe `fqn`, como um `J<()>`, se ele e quem ele chama foram convertidos.
     pub fn chamada_fixa(&self, prontas: &[Option<Pronta>], fqn: &str, n: &str, args: &str) -> R<String> {
         let i = self.cs.iter().position(|x| x.fqn == fqn).ok_or("a classe sumiu")?;
-        let p = prontas[i].as_ref().ok_or_else(|| self.sem.get(&i).cloned().unwrap_or_default())?;
         let m = self.cs[i].c.metodos.iter().position(|x| x.nome == n).ok_or("o método sumiu")?;
+        self.chamada_de(prontas, i, m, args)
+    }
+    /// O mesmo, pelo lugar da classe e do método: o nome pode ter mais de uma versão.
+    pub fn chamada_de(&self, prontas: &[Option<Pronta>], i: usize, m: usize, args: &str) -> R<String> {
+        let p = prontas[i].as_ref().ok_or_else(|| self.sem.get(&i).cloned().unwrap_or_default())?;
         if let Some(x) = p.metodos.iter().find(|x| x.chave == format!("{i}#{m}")).and_then(|x| x.motivo.clone()) {
             return Err(x);
         }
@@ -1894,7 +1925,7 @@ impl Projeto {
                 let mut g = Gera::novo(self, i, chave.clone(), me.estatico);
                 if me.nome == BLOCO {
                     g.pode_lancar();
-                } else if (me.estatico || me.nome.is_empty()) && g.p.cs[i].c.especie != Especie::Enum && g.p.carrega(i) {
+                } else if (me.estatico || me.nome.is_empty() && g.p.cs[i].c.especie != Especie::Enum) && g.p.carrega(i) {
                     g.chama_o_bloco(i);
                     let c = g.falha("Self::carrega__()".into());
                     g.l(format!("{c};"));
@@ -2008,6 +2039,31 @@ impl Projeto {
                 })
             });
             ruins.extend(ruim.map(|m| (k.clone(), m)));
+        }
+        // o bloco `static` que, por um método, chega a um campo que só ganha valor depois dele
+        let mut blocos = vec![];
+        for (i, c) in self.cs.iter().enumerate() {
+            let Some(b) = c.c.metodos.iter().position(|m| m.nome == BLOCO) else { continue };
+            let k = format!("{i}#{b}");
+            let v = alcanca(&k);
+            let tarde = c.c.campos.iter().skip(c.c.campos_antes).find(|f| f.estatico && f.valor.is_some() && !constante_do_java(f) && v.contains(&format!("{i}.{}", f.nome)));
+            blocos.extend(tarde.map(|f| (k, format!("bloco static que chega a {}, que só ganha valor depois", f.nome))));
+        }
+        // sem o bloco, o campo que ele preenche ficaria com outro valor, calado
+        let dep = self.dependem(ps);
+        for s in ps.iter().flatten().flat_map(|p| &p.metodos).filter(|s| dep.contains_key(&s.chave) || s.motivo.as_ref().is_some_and(|m| !m.starts_with("em parte"))) {
+            let i = classe(&s.chave);
+            let Some(b) = self.cs[i].c.metodos.iter().find(|m| m.nome == BLOCO).filter(|_| self.apelido(&s.chave).ends_with(".bloco static")) else { continue };
+            let (v, d) = (alcanca(&s.chave), format!("{:?}", b.corpo));
+            for f in self.cs[i].c.campos.iter().filter(|f| f.estatico && !constante_do_java(f)) {
+                let k = format!("{i}.{}", f.nome);
+                if v.contains(&k) || d.contains("Fora(") || d.contains(&format!("{:?})", f.nome)) || d.contains(&format!("{:?}, ", f.nome)) {
+                    self.mudou |= self.sem_bloco.insert(k, s.chave.clone()).is_none();
+                }
+            }
+        }
+        for (k, m) in blocos {
+            self.mudou |= self.barrados.insert(k, m).is_none();
         }
         for (k, m) in ruins {
             self.mudou |= self.fora_de_ordem.insert(k, m).is_none();
@@ -2672,6 +2728,9 @@ impl<'a> Gera<'a> {
         if self.p.sem_const.contains(&format!("{i}.{n}")) {
             return Err(format!("usa {}.{n}, que não foi convertido", self.p.cs[i].c.nome));
         }
+        if self.p.sem_bloco.get(&format!("{i}.{n}")).is_some_and(|b| *b != self.chave) {
+            return Err(format!("usa {}.{n}, que o bloco static não convertido preenche", self.p.cs[i].c.nome));
+        }
         let n = &n.replace('$', "_");
         let t = self.p.tipo(i, &f.tipo)?;
         if !f.fim {
@@ -2993,7 +3052,15 @@ impl<'a> Gera<'a> {
                 let t = match (&a.t, &b.t) {
                     (x, y) if x == y => x.clone(),
                     (Nulo, x) | (x, Nulo) => x.clone().com_opt(),
-                    (Opt(x), y) | (y, Opt(x)) if **x == *y => y.clone().com_opt(),
+                    (Opt(x), y) | (y, Opt(x)) if **x == *y => {
+                        // `Integer` de um lado e `int` do outro dão um `int`: no Java, null aí é erro
+                        let solto = if matches!(a.t, Opt(_)) { ex } else { ey };
+                        match self.em_caixa(solto) {
+                            Some(false) if y.num() || *y == Bool => y.clone(),
+                            None if y.num() || *y == Bool => return Err("escolha entre um número que pode ser null e outro que não sei se pode".into()),
+                            _ => y.clone().com_opt(),
+                        }
+                    }
                     // um número fixo que cabe no tipo menor fica no tipo menor
                     (x, I32) if cabe(ex, x) => x.clone(),
                     (I32, y) if cabe(ey, y) => y.clone(),
@@ -3006,6 +3073,7 @@ impl<'a> Gera<'a> {
                     },
                     (x, y) => return Err(format!("escolha entre {} e {}", self.p.nome(x), self.p.nome(y))),
                 };
+                let (a, b) = if matches!(t, Opt(_)) || !(t.num() || t == Bool) { (a, b) } else { (self.cheio(a), self.cheio(b)) };
                 let (mut a, mut b) = (self.conv(a, &t, None)?, self.conv(b, &t, None)?);
                 if t.num() {
                     // `(if x { 0 } else { 1 }).metodo()` não diz ao Rust que número é
@@ -3022,7 +3090,7 @@ impl<'a> Gera<'a> {
                 }
                 let t = self.p.tipo(self.i, t)?;
                 if let E::Lambda(..) | E::Ref(..) = **a {
-                    return self.expr(a, Some(&t));
+                    return self.expr(a, esp.filter(|e| matches!(e.sem_opt(), Fun(_) | Func(..))).or(Some(&t)));
                 }
                 let x = self.expr(a, Some(&t))?;
                 let x = self.fecha(x);
@@ -3412,6 +3480,9 @@ impl<'a> Gera<'a> {
         if (o == "==" || o == "!=") && self.em_caixa(a) != Some(false) && self.em_caixa(b) != Some(false) && [a, b].iter().any(|e| self.em_caixa(e) == Some(true)) {
             return Err("compara Integer com ==, que no Java olha o endereço".into());
         }
+        if (o == "==" || o == "!=") && matches!((&x.t, &y.t), (Opt(_), Opt(_))) && self.em_caixa(a) != Some(false) && self.em_caixa(b) != Some(false) {
+            return Err("compara dois números que podem ser null com ==, que no Java olha o endereço".into());
+        }
         let (x, y) = (self.cheio(x), self.cheio(y));
         if x.t == Bool && y.t == Bool && ["==", "!=", "&", "|", "^"].contains(&o) {
             return Ok(v(format!("({} {o} {})", x.c, y.c), Bool));
@@ -3621,6 +3692,13 @@ impl<'a> Gera<'a> {
                 });
             }
         }
+        if let (Fun(i), E::Lambda(..)) = (t, e) {
+            // uma classe anônima vê antes as constantes da interface; uma lambda, só as de fora
+            let d = format!("{e:?}");
+            if let Some(n) = self.p.todas_acima[*i].iter().chain([i]).flat_map(|k| &self.p.cs[*k].c.campos).map(|f| &f.nome).find(|n| d.contains(&format!("Nome({n:?})"))) {
+                return Err(format!("função que fala de {n}, que também é uma constante da interface"));
+            }
+        }
         let (ts, r, vaga) = self.assinatura(t)?;
         let este = std::mem::replace(&mut self.este, "este".into());
         let x = self.anonima(e, &ts, Some(r.clone()), vaga);
@@ -3802,6 +3880,8 @@ impl<'a> Gera<'a> {
         };
         self.chama.insert(k.clone());
         let c = if self.p.lancam.contains(&k) { self.falha(c) } else { c };
+        // no `new`, a classe carrega antes de os argumentos serem calculados
+        let c = if n.is_empty() && !args.iter().all(fixo) { self.carregada(i, c) } else { c };
         Ok(V { vaga: Some(format!("{k}:r")).filter(|_| !n.is_empty()), ..v(c, t) })
     }
     /// Chama o método que está escrito na própria classe `i`, sem olhar se o objeto tem outro.
@@ -4348,9 +4428,16 @@ impl<'a> Gera<'a> {
             ("Eventos", "addListener", [f]) => {
                 // o Java descobre o evento pelo tipo do parâmetro
                 let f_ = |e| Func(vec![L(e, vec![])], Box::new(Nada), "accept");
+                let (f, dito) = match f {
+                    E::Cast(t, f) if matches!(**f, E::Lambda(..)) && t.args.len() == 1 => (&**f, Some(self.p.tipo(self.i, &t.args[0])?)),
+                    _ => (f, None),
+                };
                 let mut erro = None;
                 for (e, m) in EVENTOS_DE_CAMADAS {
                     let Some(k) = self.p.cs.iter().position(|x| x.fqn == format!("{EV_CAMADAS}${e}")) else { continue };
+                    if dito.as_ref().is_some_and(|t| *t != Cls(k)) {
+                        continue;
+                    }
                     if let Ok(x) = self.funcao_crua(f, &Func(vec![Cls(k)], Box::new(Nada), "accept")) {
                         self.usa.insert(k);
                         return Ok(v(format!("crate::desenhos::{m}({})", x.c), Nada));
@@ -4358,7 +4445,7 @@ impl<'a> Gera<'a> {
                 }
                 let certo = match f {
                     E::Ref(a, m) if **a == E::Este => self.p.cs[self.i].c.metodos.iter().find(|x| x.nome == *m && x.params.len() == 1).map(|x| x.params[0].0.clone()).map(|t| self.p.tipo(self.i, &t)).transpose()?,
-                    _ => None,
+                    _ => dito,
                 };
                 for (e, m) in [("EvTela", "em_tela"), ("EvTique", "em_tique"), ("EvTeclas", "em_teclas"), ("EvEntrou", "em_entrou"), ("EvAba", "em_aba")] {
                     if certo.as_ref().is_some_and(|t| *t != l(e)) {
@@ -4462,12 +4549,16 @@ impl<'a> Gera<'a> {
             let (largura, casas) = y[..k].split_once('.').map_or((&y[..k], None), |(a, b)| (a, Some(b)));
             let casas = match casas {
                 None => 6,
-                Some(c) if &y[k..=k] == "f" => c.parse::<usize>().map_err(|_| nao())?,
+                Some(c) if &y[k..=k] == "f" => c.parse::<u16>().ok().filter(|_| c.bytes().all(|c| c.is_ascii_digit())).ok_or_else(nao)?,
                 Some(_) => return Err(nao()),
             };
+            // o texto de um objeto que muda só é lido depois de todos os argumentos
+            if !matches!(x.t.sem_opt(), Str | Bool | Nulo) && !x.t.sem_opt().num() && i.as_slice().iter().any(|e| !pura(e)) {
+                return Err("String.format com um objeto que pode mudar antes de virar texto".into());
+            }
             let (esquerda, l) = largura.strip_prefix('-').map_or((false, largura), |l| (true, l));
             let (zero, l) = l.strip_prefix('0').map_or((false, l), |l| (true, l));
-            let largura = if l.is_empty() { 0 } else { l.parse::<usize>().map_err(|_| nao())? };
+            let largura = if l.is_empty() { 0 } else { l.parse::<i32>().ok().filter(|_| l.bytes().all(|c| c.is_ascii_digit())).ok_or_else(nao)? };
             let numero = matches!(x.t, I8 | I16 | I32 | I64);
             if (esquerda || zero) && largura == 0 || zero && (esquerda || matches!(&y[k..=k], "s" | "b" | "c")) {
                 return Err(nao());
@@ -5478,6 +5569,16 @@ impl<'a> Gera<'a> {
                     ("filter", [f]) => v(format!("{c}.filtra({})", self.fecho(f, &[i], Some(Bool))?.0), t.clone()),
                     ("collect", [E::Chama(Some(k), m, junta)]) if self.nome_tipo(k).is_some_and(|k| self.p.fqn_lib(self.i, &k) == "java.util.stream.Collectors") => match (m.as_str(), &junta[..]) {
                         ("joining", [] | [_] | [_, _, _]) if i == Str => {
+                            if !junta.iter().all(fixo) {
+                                // o Java calcula os textos na ordem, e só depois anda pela lista
+                                let mut p = vec![];
+                                for x in junta {
+                                    p.push(self.como(x, &Str)?);
+                                }
+                                p.resize(3, "String::new()".into());
+                                let itens = self.falha("fluxo.itens()".into());
+                                return Ok(v(format!("{{ let (fluxo, meio, antes, depois) = ({c}, {}); format!(\"{{antes}}{{}}{{depois}}\", {itens}.join(&meio)) }}", p.join(", ")), Str));
+                            }
                             let mut p = vec![];
                             for x in junta {
                                 p.push(self.txt(x)?);
@@ -6429,7 +6530,8 @@ impl<'a> Gera<'a> {
             g.l("} else {");
             Ok(())
         })?;
-        self.dentro(|g| g.padroes(resto, r, valor))?;
+        // todos na mesma margem: descer a cada caso faria um arquivo enorme
+        self.padroes(resto, r, valor)?;
         self.ident += 1;
         self.l("}");
         self.ident -= 1;
@@ -6437,6 +6539,9 @@ impl<'a> Gera<'a> {
     }
     fn escolhe(&mut self, e: &E, cs: &[Caso], valor: Option<Option<&Ty>>) -> R<Option<V>> {
         if cs.iter().flat_map(|c| &c.rotulos).any(|x| matches!(x, E::Eh(..) | E::Abre(..)) || matches!(x, E::Bin(_, a, _) if matches!(**a, E::Eh(..) | E::Abre(..)))) {
+            if cs.iter().any(|c| c.rotulos.contains(&E::Nulo)) {
+                return Err("switch pelo tipo com case null".into());
+            }
             if cs.iter().any(|c| !c.seta || format!("{:?}", c.corpo).contains("Quebra(None)")) {
                 return Err("switch pelo tipo com break".into());
             }

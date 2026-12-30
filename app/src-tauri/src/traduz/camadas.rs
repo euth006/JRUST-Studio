@@ -81,13 +81,13 @@ fn ajeita(c: &mut Classe, b: &Base) {
             }
         });
     }
-    let apaga = |t: &mut TipoJ| {
-        if let Some(k) = ps.iter().position(|p| *p == t.nome) {
-            *t = TipoJ { dims: t.dims, ..limites[k].clone() };
-        }
-        t.args.retain(|x| !ps.contains(&x.nome));
-    };
+    let apaga = |t: &mut TipoJ| apaga(t, &ps, &limites);
     c.generica = false;
+    // o estado que a mãe escolheu, e que separa o método que troca o dela de outro com o mesmo nome
+    let do_estado = c.mae.as_ref().and_then(|m| m.args.first()).cloned().map(|mut t| {
+        apaga(&mut t);
+        t.nome
+    });
     c.mae.iter_mut().for_each(|m| m.args.clear());
     c.campos.iter_mut().for_each(|f| apaga(&mut f.tipo));
     let corpo = match b {
@@ -118,10 +118,26 @@ fn ajeita(c: &mut Classe, b: &Base) {
         Base::Modelo => ("setupAnim", "anima", &[ESTADO], 0),
         Base::Camada(..) => ("submit", "desenha", &[PILHA, COLETOR, "int", ESTADO, "float", "float"], 3),
     };
-    let Some(m) = c.metodos.iter().find(|m| m.nome == metodo && m.params.len() == params.len() && !m.estatico && m.corpo.is_some()) else { return };
+    let ms: Vec<&Metodo> = c.metodos.iter().filter(|m| m.nome == metodo && m.params.len() == params.len() && !m.estatico && m.corpo.is_some()).collect();
+    let certo = |m: &&&Metodo| do_estado.as_ref().is_some_and(|t| curto(t) == curto(&m.params[k].0.nome));
+    let Some(m) = ms.iter().find(certo).or(ms.first()) else { return };
+    let varios = ms.len() > 1 && !ms.iter().any(|m| certo(&m));
     let args = (0..params.len()).map(|i| E::Nome(format!("p{i}"))).map(|e| if e == E::Nome(format!("p{k}")) { E::Cast(m.params[k].0.clone(), Box::new(e)) } else { e }).collect();
-    let corpo = vec![S::Expr(E::Chama(Some(Box::new(E::Este)), metodo.into(), args))];
+    let corpo = vec![if varios { S::Fora(format!("mais de um {metodo}, e não sei qual o jogo chama")) } else { S::Expr(E::Chama(Some(Box::new(E::Este)), metodo.into(), args)) }];
     c.metodos.push(Metodo { nome: format!("{PONTE}{nome}"), generico: false, volta: tipo("void"), params: params.iter().enumerate().map(|(i, t)| (tipo(t), format!("p{i}"))).collect(), estatico: false, privado: false, varia: false, corpo: Some(corpo) });
+}
+
+/// As coleções e funções do Java, que no tradutor continuam genéricas.
+const GENERICAS: &[&str] = &["Iterable", "Iterator", "Collection", "List", "ArrayList", "LinkedList", "Set", "HashSet", "LinkedHashSet", "TreeSet", "Map", "HashMap", "LinkedHashMap", "TreeMap", "Entry", "Deque", "ArrayDeque", "Queue", "Optional", "Supplier", "Consumer", "BiConsumer", "Function", "BiFunction", "Predicate", "BiPredicate", "UnaryOperator", "BinaryOperator", "Stream"];
+/// Cada variável de tipo vira o limite dela.
+fn apaga(t: &mut TipoJ, ps: &[String], limites: &[TipoJ]) {
+    if let Some(k) = ps.iter().position(|p| *p == t.nome) {
+        *t = TipoJ { dims: t.dims, ..limites[k].clone() };
+    }
+    if !GENERICAS.contains(&curto(&t.nome)) {
+        t.args.retain(|x| !ps.contains(&x.nome));
+    }
+    t.args.iter_mut().for_each(|x| apaga(x, ps, limites));
 }
 
 /// Passa por todos os tipos escritos em um comando.

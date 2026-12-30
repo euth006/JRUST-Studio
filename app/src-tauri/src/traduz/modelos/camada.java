@@ -18,7 +18,7 @@ public abstract class RenderLayer {
       this.doPai = pai;
    }
 
-   public EntityModel gancho$pai() {
+   public EntityModel gancho$jrust$pai() {
       EntityModel m = this.doPai.getModel();
       if (m == null) {
          throw new IllegalStateException("o Horizon não entrega o corpo desta criatura");
@@ -26,7 +26,7 @@ public abstract class RenderLayer {
       return m;
    }
 
-   public abstract void gancho$desenha(PoseStack pilha, SubmitNodeCollector coletor, int luz, EntityRenderState estado, float yRot, float xRot);
+   public abstract void gancho$jrust$desenha(PoseStack pilha, SubmitNodeCollector coletor, int luz, EntityRenderState estado, float yRot, float xRot);
 
    protected static void coloredCutoutModelCopyLayerRender(Model modelo, Identifier imagem, PoseStack pilha, SubmitNodeCollector coletor, int luz, LivingEntityRenderState estado, int cor, int vez) {
       if (!estado.isInvisible) {
