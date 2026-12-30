@@ -15,6 +15,8 @@ use std::time::Instant;
 use tauri::State;
 
 const REGISTRO: &str = ".jrust/compila.log";
+/// Existe do começo de uma compilação até ela dar certo. Com ela, o que está em build/libs pode ser velho ou estar pela metade.
+const PENDENTE: &str = ".jrust/compilando";
 const SCRIPTS: [&str; 4] = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
 /// Arquivos que dizem que um .jar é um mod, e não uma biblioteca do projeto.
 const MARCAS: [&str; 7] = ["fabric.mod.json", "quilt.mod.json", "META-INF/neoforge.mods.toml", "META-INF/mods.toml", "mcmod.info", "plugin.yml", "paper-plugin.yml"];
@@ -266,6 +268,11 @@ pub(crate) fn jar_para(p: &Path, loader: &str) -> R<PathBuf> {
         _ => &[],
     };
     let l: Vec<PathBuf> = pacotes(p, &Plano::Wrapper).iter().map(|c| p.join(c)).collect();
+    if !l.is_empty() && p.join(PENDENTE).exists() {
+        return Err("A última compilação deste projeto não terminou bem. Compile de novo antes de testar".into());
+    }
+    // uma compilação feita fora do JRUST também pode ter parado no meio
+    let l: Vec<PathBuf> = l.into_iter().filter(|j| File::open(j).is_ok_and(|f| zip::ZipArchive::new(f).is_ok())).collect();
     if l.is_empty() {
         return Err("Este projeto é código-fonte e ainda não foi compilado. Aperte Compilar e teste de novo".into());
     }
@@ -323,6 +330,7 @@ fn abre(r: &Raiz, o: &Obras, id: &str) -> R<Value> {
     fs::create_dir_all(p.join(".jrust")).map_err(falhou)?;
     let reg = File::create(p.join(REGISTRO)).map_err(falhou)?;
     c.stderr(reg.try_clone().map_err(falhou)?).stdout(reg);
+    fs::write(p.join(PENDENTE), "").map_err(falhou)?;
     let filho = sem_janela(&mut c).spawn().map_err(|_| format!("O Windows não deixou abrir o {}", if matches!(pl, Plano::Cargo(_)) { "Cargo" } else { "Gradle" }))?;
     let com = nome(&pl);
     g.insert(id.to_string(), Obra { filho, plano: pl, pasta: p, ini: Instant::now(), levou: None, parado: false });
@@ -356,6 +364,9 @@ fn ve(o: &Obras, id: &str, de: u64) -> R<Value> {
     };
     let levou = *x.levou.get_or_insert(x.ini.elapsed().as_secs());
     let ok = codigo == 0 && !x.parado;
+    if ok {
+        let _ = fs::remove_file(x.pasta.join(PENDENTE));
+    }
     // os erros ficam no fim do registro; 4 MB bastam e não pesam
     let mut log = vec![];
     if let Ok(mut f) = File::open(x.pasta.join(REGISTRO)) {
@@ -508,6 +519,13 @@ mod testes {
         assert!(jar_para(&b.join("vazio"), "Fabric").unwrap_err().contains("não foi compilado"));
         assert!(jar_para(&b, "Forge").unwrap_err().contains("não é para Forge"));
         assert!(jar_para(&b.join("common"), "Forge").unwrap().ends_with("c-1.1.jar"));
+        // parou no meio: nem o pacote pela metade nem o da vez anterior servem
+        poe(&b, &[("meio/build/libs/x.jar", "PK"), (PENDENTE, "")]);
+        assert!(jar_para(&b.join("meio"), "Fabric").unwrap_err().contains("não foi compilado"));
+        assert!(jar_para(&b, "Fabric").unwrap_err().contains("não terminou bem"));
+        fs::remove_file(b.join(PENDENTE)).unwrap();
+        fs::remove_dir_all(b.join("meio")).unwrap();
+        assert!(jar_para(&b, "Fabric").is_ok());
         poe(&b, &[("target/horizon-mod/a.hmod", "x")]);
         assert_eq!(pacotes(&b, &Plano::Cargo(&["horizon-mod", "build"])), ["target/horizon-mod/a.hmod"]);
         fs::remove_dir_all(b).unwrap();
@@ -545,12 +563,14 @@ mod testes {
         assert!(l.iter().any(|x| x.contains("Compiling m")), "{l:?}");
         assert_eq!((v["erros"][0]["arquivo"].as_str(), v["erros"][0]["linha"].as_u64()), (Some("src/lib.rs"), Some(1)));
         assert!(v["pacotes"].as_array().unwrap().is_empty());
+        assert!(p.join(PENDENTE).exists(), "a compilação falhou");
         poe(&p, &[("src/lib.rs", "pub fn a() -> i32 { 1 }\n")]);
         abre(&r, &o, "meu mod").unwrap();
         let (v, l) = espera(&o, "meu mod");
         assert_eq!(v["codigo"], 0, "{l:?}");
         assert!(v["erros"].as_array().unwrap().is_empty());
         assert_eq!(v["pacotes"].as_array().unwrap().len(), 1);
+        assert!(!p.join(PENDENTE).exists(), "a compilação deu certo");
         fs::remove_dir_all(b).unwrap();
     }
 
@@ -568,6 +588,7 @@ mod testes {
         para(&o, "m").unwrap();
         let (v, _) = espera(&o, "m");
         assert!(v["parado"] == true && ini.elapsed() < Duration::from_secs(10));
+        assert!(b.join("Projetos/m").join(PENDENTE).exists(), "a compilação foi parada");
         let _ = fs::remove_dir_all(b);
     }
 

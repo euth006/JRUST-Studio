@@ -19,6 +19,8 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 const MAX_ITENS: usize = 200_000;
 const MAX_TOTAL: u64 = 4 << 30;
+/// Classes descompactadas de uma vez para reconstruir o Java. Os maiores mods ficam bem abaixo.
+const MAX_CLASSES: u64 = 512 << 20;
 pub(crate) const MAX_VER: u64 = 24 << 20;
 pub(crate) const NOSSA: &str = ".jrust";
 /// Únicos arquivos internos que a tela pode editar com pr_grava.
@@ -1400,6 +1402,12 @@ fn java_do_mod(r: &Raiz, id: &str, vf: &Path) -> R<Vec<(String, R<String>)>> {
     }
     Ok(v)
 }
+/// Tira do limite o tamanho de mais uma classe.
+fn desconta(resta: &mut u64, n: usize) -> R<()> {
+    *resta = resta.checked_sub(n as u64).ok_or("As classes deste mod são grandes demais para converter de uma vez")?;
+    Ok(())
+}
+
 /// Java das classes `de_fora`, com as internas delas. `mae` dá a classe de fora de uma interna.
 fn reconstroi(r: &Raiz, id: &str, vf: &Path, classes: &[&str], de_fora: &[&str], mae: &dyn Fn(&str) -> Option<String>) -> R<Vec<(String, R<String>)>> {
     if classes.len() > 5000 {
@@ -1416,12 +1424,14 @@ fn reconstroi(r: &Raiz, id: &str, vf: &Path, classes: &[&str], de_fora: &[&str],
         fs::create_dir_all(t.join("in")).map_err(e2s)?;
         // nomes nossos, pelo mesmo motivo de `fonte_java`
         let num: HashMap<&str, usize> = de_fora.iter().enumerate().map(|(i, c)| (*c, i)).collect();
-        let mut le = r.leitor(id)?;
+        let (mut le, mut resta) = (r.leitor(id)?, MAX_CLASSES);
         for (k, c) in classes.iter().enumerate() {
             let m = mae(c);
             let Some(i) = num.get(m.as_deref().unwrap_or(c)) else { continue };
             let n = if m.is_none() { i.to_string() } else { format!("{i}_{k}") };
-            fs::write(t.join(format!("in/{n}.class")), le.bytes(&format!("{c}.class"))?.0).map_err(e2s)?;
+            let b = le.bytes(&format!("{c}.class"))?.0;
+            desconta(&mut resta, b.len())?;
+            fs::write(t.join(format!("in/{n}.class")), b).map_err(e2s)?;
         }
         let mut c = std::process::Command::new(j);
         c.args(["-Xmx1g", "-Dfile.encoding=UTF-8", "-jar"]).arg(vf).args(["--silent", "--folder"]);
@@ -1851,6 +1861,13 @@ mod testes {
         let v = java_do_mod(&r, &id, &b.join("nada.jar")).unwrap();
         assert_eq!(v.iter().map(|x| (x.0.as_str(), x.1.is_ok())).collect::<Vec<_>>(), [("m.A", true), ("m.B", false)]);
         fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn classes_descompactadas_tem_limite() {
+        let mut resta = 10;
+        assert!(desconta(&mut resta, 6).is_ok() && desconta(&mut resta, 4).is_ok());
+        assert!(desconta(&mut resta, 1).unwrap_err().contains("grandes demais"));
     }
 
     #[test]
