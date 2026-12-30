@@ -18,7 +18,7 @@ A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases
 - Criar um projeto novo de Fabric, NeoForge ou Forge que já compila, com os scripts do Gradle e a versão mais nova do loader. No Horizon, cria um mod de conteúdo.
 - Compilar o código-fonte de um mod com o Gradle ou o Cargo do próprio projeto, sem terminal. O progresso aparece na tela, e cada erro abre o arquivo na linha certa.
 - Converter para Rust a parte do código Java que não depende do jogo, com regras fixas e sem IA. Só conta como convertido o que compila, e um relatório mostra o que ficou por fazer. Precisa do Java 17 e do Rust 1.89, ou mais novos.
-- Gerar um `.hmod` com texturas, modelos, idiomas e blocos e itens simples de um mod Java, sem o código.
+- Gerar um `.hmod` com texturas, modelos, idiomas e blocos e itens simples de um mod Java, e com o código em Rust quando a classe que inicia o mod é convertida.
 - Mapa do que depende do quê dentro do mod.
 - Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
 - Plugins locais que mudam a leitura de arquivos e a interface.
