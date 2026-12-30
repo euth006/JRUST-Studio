@@ -584,6 +584,10 @@ mod testes {
         if wrapper {
             assert!(Command::new(acha("gradle").unwrap()).args(["wrapper", "--no-daemon"]).current_dir(&p).status().unwrap().success());
             assert_eq!(plano(&p).unwrap(), Plano::Wrapper);
+            // Sem isto o wrapper baixa o Gradle numa tentativa só, e uma queda de rede reprova o teste.
+            let f = p.join("gradle/wrapper/gradle-wrapper.properties");
+            let t = fs::read_to_string(&f).unwrap();
+            fs::write(&f, format!("{}\nretries=4\nretryBackOffMs=2000\n", t.lines().filter(|l| !l.starts_with("retr")).collect::<Vec<_>>().join("\n"))).unwrap();
         }
         let o = Obras::default();
         abre(&r, &o, "meu mod").unwrap();
