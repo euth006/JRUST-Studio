@@ -110,10 +110,7 @@ fn ms(t: std::io::Result<std::time::SystemTime>) -> u64 {
 
 /// Muda sempre que o arquivo muda. Serve para não passar por cima do que outro programa salvou.
 fn marca(p: &Path) -> Option<String> {
-    marca_de(&fs::metadata(p).ok()?)
-}
-
-fn marca_de(m: &fs::Metadata) -> Option<String> {
+    let m = fs::metadata(p).ok()?;
     let t = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
     Some(format!("{}-{t}", m.len()))
 }
@@ -200,6 +197,7 @@ pub(crate) fn anda(base: &Path, pasta: &Path, sai: &mut Vec<(String, PathBuf)>) 
 }
 
 /// O mesmo, com tamanho e data. No Windows eles já vêm na leitura da pasta: não é preciso abrir cada arquivo.
+/// Podem vir atrasados enquanto outro programa está gravando: servem para mostrar, não para saber se algo mudou.
 fn anda_com(base: &Path) -> R<Vec<(String, fs::Metadata)>> {
     let mut l = vec![];
     anda_em(base, base, base.join(FONTE).is_file(), &mut |r, i| l.extend(i.metadata().ok().map(|m| (r, m))))?;
@@ -291,6 +289,17 @@ impl Leitor {
         let mut b = vec![];
         e.take(MAX_VER + 1).read_to_end(&mut b).map_err(|_| "Não consegui ler dentro do pacote")?;
         if b.len() as u64 > MAX_VER { Err(grande()) } else { Ok((b, None)) }
+    }
+
+    /// Como `bytes`, mas do que está no pacote lê só os primeiros `max`, sem recusar o que passa disso.
+    fn comeco(&mut self, i: &Value, max: u64) -> Option<Vec<u8>> {
+        let c = i["c"].as_str()?;
+        if i["z"] != true {
+            return self.bytes(c).ok().map(|x| x.0);
+        }
+        let mut b = vec![];
+        self.pacote().ok()??.by_name(c).ok()?.take(max).read_to_end(&mut b).ok()?;
+        Some(b)
     }
 
     /// Lê da raiz do pacote ou, em código-fonte, da pasta de recursos do Gradle.
@@ -1060,12 +1069,15 @@ pub async fn pr_marca(id: String, raiz: State<'_, Raiz>) -> R<String> {
 }
 
 fn resumo_da_pasta(p: &Path) -> R<String> {
-    let mut l = anda_com(p)?;
-    l.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut l = vec![];
+    anda(p, p, &mut l)?;
+    l.sort();
+    // pergunta a cada arquivo: a listagem da pasta atrasa enquanto outro programa grava
+    let marcas = em_paralelo(&l, 32, |x| x.iter().map(|(_, c)| marca(c).unwrap_or_default()).collect());
     let mut s = Sha256::new();
-    for (n, m) in l {
+    for ((n, _), m) in l.iter().zip(marcas) {
         s.update(n.as_bytes());
-        s.update(marca_de(&m).unwrap_or_default().as_bytes());
+        s.update(m.as_bytes());
     }
     Ok(s.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect())
 }
@@ -1189,30 +1201,36 @@ fn tipo_modelo(c: &str, b: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Os arquivos escolhidos por `serve`, na ordem, até somarem `limite` bytes.
-fn ate_o_limite(itens: &[Value], limite: u64, serve: impl Fn(&str) -> bool) -> Vec<&str> {
+/// Os arquivos escolhidos por `serve`, na ordem, até somarem `limite` bytes. Do pacote, cada um conta no máximo `cada`.
+fn ate_o_limite(itens: &[Value], limite: u64, cada: u64, serve: impl Fn(&str) -> bool) -> Vec<&Value> {
     let mut lido = 0;
     let mut l = vec![];
     for i in itens {
-        let Some(c) = i["c"].as_str().filter(|c| serve(c)) else { continue };
+        if !i["c"].as_str().is_some_and(&serve) {
+            continue;
+        }
         if lido > limite {
             break;
         }
-        lido += i["t"].as_u64().unwrap_or(0);
-        l.push(c);
+        let t = i["t"].as_u64().unwrap_or(0);
+        lido += if i["z"] == true { t.min(cada) } else if t > MAX_VER { 0 } else { t };
+        l.push(i);
     }
     l
 }
 
 fn modelos(r: &Raiz, id: &str) -> R<Vec<(String, &'static str)>> {
     let itens = r.itens(id)?;
-    let l = ate_o_limite(&itens, 512 << 20, |c| {
+    let l = ate_o_limite(&itens, 512 << 20, MAX_VER, |c| {
         let m = c.to_ascii_lowercase();
         [".json", ".bbmodel", ".mcmeta", ".class", ".java"].iter().any(|e| m.ends_with(e))
     });
     Ok(em_paralelo(&l, 64, |p| {
         let Ok(mut le) = r.leitor(id) else { return vec![] };
-        p.iter().filter_map(|c| tipo_modelo(c, &le.bytes(c).ok()?.0).map(|t| (c.to_string(), t))).collect()
+        p.iter().filter_map(|i| {
+            let c = i["c"].as_str()?;
+            tipo_modelo(c, &le.comeco(i, MAX_VER)?).map(|t| (c.to_string(), t))
+        }).collect()
     }))
 }
 
@@ -1268,11 +1286,10 @@ fn ligacoes(r: &Raiz, id: &str) -> R<Vec<(String, String, u32)>> {
         }
     }
     let eh_dado = |c: &str| [".json", ".toml", ".java", ".kt", ".rs", ".mcmeta"].iter().any(|e| c.ends_with(e));
-    let l = ate_o_limite(&itens, 256 << 20, |c| c.ends_with(".class") || eh_dado(c));
-    let cita = |le: &mut Leitor, c: &str| -> Vec<(String, String)> {
+    let l = ate_o_limite(&itens, 256 << 20, 4 << 20, |c| c.ends_with(".class") || eh_dado(c));
+    let cita = |le: &mut Leitor, i: &Value| -> Vec<(String, String)> {
+        let (Some(c), Some(b)) = (i["c"].as_str(), le.comeco(i, 4 << 20)) else { return vec![] };
         let classe = c.ends_with(".class");
-        let Ok((mut b, _)) = le.bytes(c) else { return vec![] };
-        b.truncate(4 << 20);
         let nomes: Vec<String> = if classe { citados(&b) } else { String::from_utf8_lossy(&b).split(|c: char| !(c.is_alphanumeric() || "_:/.-$".contains(c))).filter(|x| x.contains([':', '.', '/'])).map(String::from).collect() };
         let aqui = c.rsplit_once('/').map_or("", |x| x.0);
         let mut visto = HashSet::new();
@@ -1290,7 +1307,7 @@ fn ligacoes(r: &Raiz, id: &str) -> R<Vec<(String, String, u32)>> {
     };
     let pares = em_paralelo(&l, 64, |p| {
         let Ok(mut le) = r.leitor(id) else { return vec![] };
-        p.iter().flat_map(|c| cita(&mut le, c)).collect()
+        p.iter().flat_map(|i| cita(&mut le, i)).collect()
     });
     let mut soma: BTreeMap<(String, String), u32> = BTreeMap::new();
     for x in pares {
@@ -1462,19 +1479,26 @@ fn fonte_java(r: &Raiz, id: &str, caminho: &str, vf: &Path) -> R<String> {
     let mae = nome.char_indices().skip(1).find(|(_, c)| *c == '$').map(|(i, _)| if pasta.is_empty() { nome[..i].to_string() } else { format!("{pasta}/{}", &nome[..i]) });
     let mae = mae.filter(|m| nomes.contains(&format!("{m}.class"))).unwrap_or_else(|| caminho.trim_end_matches(".class").to_string());
     let junto = format!("{mae}$");
-    let mut classes = vec![le.bytes(&format!("{mae}.class"))?.0];
-    for c in nomes.iter().filter(|c| c.starts_with(&junto) && c.ends_with(".class")).take(500) {
-        classes.push(le.bytes(c)?.0);
-    }
-    // o Java pronto fica guardado com a soma das classes: se elas ou o Vineflower mudarem, a soma muda e ele é refeito
-    let mut s = Sha256::new();
-    s.update(marca(vf).unwrap_or_default());
-    s.update(le.ficha.as_ref().map_or("", |f| &f.sha));
-    for b in &classes {
-        s.update((b.len() as u64).to_le_bytes());
-        s.update(b);
-    }
-    let guardado = le.pasta.join(NOSSA).join("java").join(s.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect::<String>() + ".java");
+    let mut classes = vec![format!("{mae}.class")];
+    classes.extend(nomes.into_iter().filter(|c| c.starts_with(&junto) && c.ends_with(".class")).take(500));
+    // o Java pronto fica guardado com a soma das classes: se elas ou o Vineflower mudarem, a soma muda e ele é refeito.
+    // Lê uma classe por vez, para não juntar todas na memória
+    let guarda = le.pasta.join(NOSSA).join("java");
+    let soma = |le: &mut Leitor, para: Option<&Path>| -> R<PathBuf> {
+        let mut s = Sha256::new();
+        s.update(marca(vf).unwrap_or_default());
+        s.update(le.ficha.as_ref().map_or("", |f| &f.sha));
+        for (i, c) in classes.iter().enumerate() {
+            let b = le.bytes(c)?.0;
+            s.update((b.len() as u64).to_le_bytes());
+            s.update(&b);
+            if let Some(p) = para {
+                fs::write(p.join(format!("{i}.class")), b).map_err(e2s)?;
+            }
+        }
+        Ok(guarda.join(s.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect::<String>() + ".java"))
+    };
+    let mut guardado = soma(&mut le, None)?;
     if let Ok(t) = fs::read_to_string(&guardado) {
         return Ok(t);
     }
@@ -1483,9 +1507,8 @@ fn fonte_java(r: &Raiz, id: &str, caminho: &str, vf: &Path) -> R<String> {
     let res = (|| {
         // nomes nossos: classes ofuscadas podem se chamar CON, ou diferir só por maiúsculas
         fs::create_dir_all(t.join("in")).map_err(e2s)?;
-        for (i, b) in classes.iter().enumerate() {
-            fs::write(t.join(format!("in/{i}.class")), b).map_err(e2s)?;
-        }
+        // a soma vale para o que foi copiado, mesmo que uma classe tenha mudado depois da primeira leitura
+        guardado = soma(&mut le, Some(&t.join("in")))?;
         let mut c = std::process::Command::new(j);
         c.args(["-Xmx1g", "-Dfile.encoding=UTF-8", "-jar"]).arg(vf).args(["--silent", "--folder"]);
         if let Some(f) = &le.ficha {
@@ -1511,8 +1534,18 @@ fn fonte_java(r: &Raiz, id: &str, caminho: &str, vf: &Path) -> R<String> {
     let _ = fs::remove_dir_all(&t);
     if let Ok(x) = &res {
         let _ = grava_inteiro(&guardado, x.as_bytes());
+        poda(&guarda, 500);
     }
     res
+}
+
+/// Deixa na pasta só os `n` arquivos mais novos.
+fn poda(pasta: &Path, n: usize) {
+    let mut l: Vec<_> = fs::read_dir(pasta).into_iter().flatten().flatten().filter_map(|i| Some((i.metadata().ok().filter(|m| m.is_file())?.modified().ok()?, i.path()))).collect();
+    l.sort_by(|a, b| b.cmp(a));
+    for (_, c) in l.iter().skip(n) {
+        let _ = fs::remove_file(c);
+    }
 }
 
 #[tauri::command]
@@ -1955,6 +1988,61 @@ mod testes {
         fs::write(p.join("b.txt"), "").unwrap();
         assert_ne!(depois, resumo_da_pasta(&p).unwrap());
         let _ = fs::remove_dir_all(&r.0);
+    }
+
+    #[test]
+    fn resumo_nota_arquivo_ainda_aberto_e_ligado_por_outro_nome() {
+        let b = base("aberto");
+        let p = b.join("projeto");
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("a.txt"), "1").unwrap();
+        fs::write(b.join("fora.txt"), "1").unwrap();
+        fs::hard_link(b.join("fora.txt"), p.join("b.txt")).unwrap();
+        let antes = resumo_da_pasta(&p).unwrap();
+        let mut f = fs::OpenOptions::new().append(true).open(p.join("a.txt")).unwrap();
+        f.write_all(b"23").unwrap();
+        let depois = resumo_da_pasta(&p).unwrap();
+        assert_ne!(antes, depois);
+        drop(f);
+        let depois = resumo_da_pasta(&p).unwrap();
+        fs::write(b.join("fora.txt"), "123").unwrap();
+        assert_ne!(depois, resumo_da_pasta(&p).unwrap());
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn poda_deixa_os_mais_novos() {
+        let b = base("poda");
+        fs::create_dir_all(&b).unwrap();
+        for i in 0..5u64 {
+            let f = File::create(b.join(format!("{i}.java"))).unwrap();
+            f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1000 + i)).unwrap();
+        }
+        poda(&b, 2);
+        assert_eq!((0..5).filter(|i| b.join(format!("{i}.java")).exists()).collect::<Vec<_>>(), [3, 4]);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn mapa_le_arquivos_grandes() {
+        let b = base("mapagrande");
+        fs::create_dir_all(&b).unwrap();
+        let cita = "\"m:item/espada\" ";
+        // no pacote vale o começo; na pasta, o arquivo inteiro
+        let mut no_pacote = b"\xca\xfe\xba\xbe\0\0\0\x34\0\x03\x01\0\x0dm:item/espada\x08\0\x01".to_vec();
+        no_pacote.resize(MAX_VER as usize + 10, 0);
+        let na_pasta = " ".repeat(5 << 20) + cita;
+        pacote(&b.join("m.jar"), &[("assets/m/textures/item/espada.png", b"x"), ("um/A.class", &no_pacote)]);
+        let r = Raiz(b.join("raiz"));
+        let id = r.abre(&b.join("m.jar")).unwrap();
+        let p = r.projeto(&id).unwrap();
+        fs::create_dir_all(p.join("dois")).unwrap();
+        fs::write(p.join("dois/b.json"), na_pasta).unwrap();
+        let l = ligacoes(&r, &id).unwrap();
+        for d in ["um", "dois"] {
+            assert!(l.iter().any(|(x, y, _)| x == "assets/m/textures/item" && y == d), "{d}: {l:?}");
+        }
+        fs::remove_dir_all(b).unwrap();
     }
 
     #[test]
