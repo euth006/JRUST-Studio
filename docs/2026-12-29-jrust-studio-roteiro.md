@@ -371,11 +371,13 @@ Fica como nas duas referências do Pinterest: cena grande à esquerda, com brilh
 **Login real, desde a versão 0.3.0:** o programa usa o login por código de um GitHub App. Falta só registrar o JRUST uma vez, em Ajustes > Conta > Registrar, e colar o Client ID e o Public link. Os dois são públicos.
 
 - O acesso fica no Gerenciador de Credenciais do Windows. A interface nunca recebe o acesso, só o nome da conta e a lista de projetos.
-- A permissão pedida agora é só de leitura das informações dos projetos (Metadata). Salvar e publicar vão pedir mais, quando existirem.
+- O login começou só com leitura das informações dos projetos (Metadata). Salvar pede também ler e gravar arquivos (Contents), só nos projetos escolhidos. Quem já tinha entrado aprova essa permissão uma vez no GitHub; até lá, o programa continua só lendo e avisa o que falta.
 - Sair apaga o acesso deste PC. Para cancelar também do lado do GitHub, use a página de aplicativos autorizados.
 - O registro já nasce público, para outras pessoas também poderem entrar. Antes de lançar, o Client ID vai dentro do programa, em `app/src-tauri/github.json`.
 
-**Ainda são exemplos:** salvar, publicar, importar e modificar repositórios.
+**Salvar real:** o JRUST compara o projeto com o repositório, mostra o que vai mudar e só envia depois da confirmação. Tudo vai em um commit só, ou dois se o repositório estiver vazio. Ficam no PC: as senhas e chaves que ele reconhece, saídas de compilação, o que estiver no `.gitignore` e as classes compiladas de um `.jar`. Ele só apaga do GitHub o que ele mesmo salvou e você apagou do projeto.
+
+**Ainda são exemplos:** salvar sozinho, publicar, importar e modificar repositórios.
 
 ### Segurança do login
 
@@ -392,8 +394,8 @@ Fica como nas duas referências do Pinterest: cena grande à esquerda, com brilh
 | Aviso contra golpe do código: confirmar só o que você pediu | Feito |
 | Sair apaga o acesso, com atalho para ver os acessos no GitHub | Feito |
 | Assinar o instalador | Falta, precisa de um certificado |
-| Confirmar antes de publicar ou apagar no GitHub | Falta, junto com o salvar real |
-| Permissão de escrita só quando for usada | Falta, junto com o salvar real |
+| Confirmar antes de salvar ou apagar no GitHub | Feito. Publicar versão continua exemplo |
+| Permissão de escrita só quando for usada | Feito. Só vale depois que você aprova no GitHub, e o programa confere antes de cada salvamento |
 | Plugins sem alcance à conta | Falta, junto com os plugins reais |
 
 A mesma lista aparece em Ajustes > Conta > Segurança da conta.

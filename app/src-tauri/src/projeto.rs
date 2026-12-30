@@ -19,12 +19,12 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 const MAX_ITENS: usize = 200_000;
 const MAX_TOTAL: u64 = 4 << 30;
-const MAX_VER: u64 = 24 << 20;
-const NOSSA: &str = ".jrust";
+pub(crate) const MAX_VER: u64 = 24 << 20;
+pub(crate) const NOSSA: &str = ".jrust";
 /// Marca de um projeto que é código-fonte, sem pacote original.
-const FONTE: &str = ".jrust/fonte";
+pub(crate) const FONTE: &str = ".jrust/fonte";
 /// Saída de compilação e cache: não entram na cópia de um código-fonte.
-const SAIDAS: [&str; 7] = ["build", "target", "node_modules", ".gradle", "out", "run", ".idea"];
+pub(crate) const SAIDAS: [&str; 7] = ["build", "target", "node_modules", ".gradle", "out", "run", ".idea"];
 
 /// Pasta "JRUST Studio" em Documentos.
 #[derive(Clone)]
@@ -613,6 +613,8 @@ impl Raiz {
             if !obra.join(NOSSA).join("projeto.json").is_file() {
                 fs::create_dir_all(obra.join(NOSSA)).and_then(|_| fs::write(obra.join(FONTE), de.to_string_lossy().as_bytes())).map_err(e2s)?;
             }
+            // a cópia é outro projeto: não continua ligada ao repositório do original
+            let _ = fs::remove_file(obra.join(NOSSA).join("github.json"));
             let id = self.livre(&nome_limpo(nome));
             fs::rename(&obra, self.projetos().join(&id)).map_err(|_| "Não consegui criar a pasta do projeto")?;
             Ok(id)
@@ -1641,7 +1643,9 @@ mod testes {
         assert_eq!(r.quem(&id)["nome"], "Mod A");
         assert!(r.traz_pasta(&b, "tudo", &[]).is_err());
         assert_eq!(r.busca(&id, "alvo").unwrap()[0]["l"], 1);
+        fs::write(p.join(NOSSA).join("github.json"), "{}").unwrap();
         let c = r.traz_pasta(&p, "copia", &[]).unwrap();
+        assert!(p.join(NOSSA).join("github.json").exists() && !r.projeto(&c).unwrap().join(NOSSA).join("github.json").exists());
         assert!(r.renomeia(&c, &id).is_err() && r.renomeia(&c, "../fora").is_ok_and(|n| !n.contains('/')));
         // arquivo: renomear, apagar e trazer de volta
         r.move_arq(&id, "src/main/java/A.java", "src/main/java/b/B.java").unwrap();
