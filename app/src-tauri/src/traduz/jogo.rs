@@ -94,12 +94,17 @@ struct Estado {
     presa: Option<Peca>,
     /// Quando, com que botão e em que tela foi o último clique que alguém recebeu.
     ultimo: Option<(i64, i32, Weak<dyn TelaV>)>,
+    /// `getLastInputType`: o teclado foi o último a mexer na tela.
+    teclado: bool,
+    /// Onde o ponteiro está, e onde estava quando o teclado passou a valer.
+    ponteiro: [i32; 2],
+    ancora: [i32; 2],
 }
 thread_local! {
     static JOGO: RefCell<Estado> = RefCell::new(Estado {
         motor: Rc::new(SemJogo), tela: None, tamanho: (0, 0), trocou: false, fila: vec![], erros: vec![], atalhos: vec![],
         em_tela: vec![], em_tique: vec![], em_teclas: vec![], cliques: 0,
-        texturas: vec![], avisos: vec![], clicada: None, presa: None, ultimo: None,
+        texturas: vec![], avisos: vec![], clicada: None, presa: None, ultimo: None, teclado: false, ponteiro: [0; 2], ancora: [0; 2],
     });
 }
 fn com<X>(f: impl FnOnce(&mut Estado) -> X) -> X {
@@ -167,6 +172,9 @@ impl Gui {
     pub fn abre(&self, t: Option<Tela>) -> J<()> {
         if let Some(a) = self.tela() {
             a.saiu()?;
+        } else {
+            // quem estava jogando usava o mouse
+            com(|e| e.teclado = false);
         }
         // fora de um mundo, sem tela é a tela inicial
         let t = t.or_else(|| (!motor().no_mundo()).then(|| Nativa::nova("title") as Tela));
@@ -404,7 +412,7 @@ pub enum Traco {
 
 /// `GuiGraphicsExtractor`: anota o desenho, que `horizon.rs` repete no jogo.
 #[derive(Clone, Default)]
-pub struct Pincel(Rc<RefCell<Vec<Traco>>>, Rc<RefCell<Vec<[i32; 4]>>>, Rc<RefCell<Vec<Pose>>>);
+pub struct Pincel(Rc<RefCell<Vec<Traco>>>, Rc<RefCell<Vec<[i32; 4]>>>, Rc<RefCell<Vec<Pose>>>, Rc<Cell<(i32, i32, f32)>>);
 /// Quanto a pose aumenta e desloca: x e y de cada um.
 #[derive(Clone, Copy, PartialEq)]
 struct Pose([f32; 2], [f32; 2]);
@@ -419,6 +427,15 @@ impl Pose {
     }
 }
 impl Pincel {
+    /// Guarda onde está o ponteiro e em que parte do tique o jogo está.
+    pub fn aponta(&self, x: i32, y: i32, parte: f32) {
+        self.3.set((x, y, parte));
+    }
+    /// O desenho com `mouseX`, `mouseY` e `partialTicks`.
+    pub fn quadro(&self) -> (Pincel, i32, i32, f32) {
+        let (x, y, p) = self.3.get();
+        (self.clone(), x, y, p)
+    }
     /// A última pose é a que vale; a lista guarda as que esperam a volta.
     fn pose(&self) -> Pose {
         self.2.borrow().last().copied().unwrap_or(Pose::NADA)
@@ -724,6 +741,21 @@ pub struct Clique {
     pub botao: i32,
     pub modos: i32,
 }
+impl Clique {
+    /// `button()` da 26.3 em diante, na conta do SDL: 1 esquerdo, 2 meio, 3 direito.
+    pub fn numero(&self) -> i32 {
+        match self.botao {
+            0 => 1,
+            1 => 3,
+            2 => 2,
+            n => n + 1,
+        }
+    }
+    /// `modifiers()` da 26.3 em diante. O Horizon não diz de que lado do teclado: vale o esquerdo.
+    pub fn teclas(&self) -> i32 {
+        [(1, 1), (2, 64), (4, 256), (8, 1024)].iter().filter(|(m, _)| self.modos & m != 0).map(|x| x.1).sum()
+    }
+}
 /// `NarrationElementOutput`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Narracao;
@@ -755,6 +787,10 @@ impl PecaBase {
         let c = self.caixa();
         self.ativa() && x >= c[0] as f64 && y >= c[1] as f64 && x < c[2] as f64 && y < c[3] as f64
     }
+    /// `isHighlighted`: com o mouse, a peça embaixo dele; com o teclado, a que tem o foco.
+    pub fn destacada(&self) -> bool {
+        *if com(|e| e.teclado) { &self.focused } else { &self.isHovered }.borrow()
+    }
     /// `isActive`.
     pub fn ativa(&self) -> bool {
         *self.visible.borrow() && *self.active.borrow()
@@ -766,7 +802,7 @@ fn pinta<T: PecaV + ?Sized>(p: &Rc<T>, g: &Pincel, mx: i32, my: i32, a: f32) -> 
     if !*b.visible.borrow() {
         return Ok(());
     }
-    let sobre = g.aparece(mx, my) && dentro(b.caixa(), mx, my);
+    let sobre = !com(|e| e.teclado) && g.aparece(mx, my) && dentro(b.caixa(), mx, my);
     *b.isHovered.borrow_mut() = sobre;
     p.clone().conteudo(g.clone(), mx, my, a)?;
     if sobre {
@@ -785,6 +821,12 @@ fn pinta<T: PecaV + ?Sized>(p: &Rc<T>, g: &Pincel, mx: i32, my: i32, a: f32) -> 
 /// Desenha a tela inteira: fundo, conteúdo e botões.
 pub fn desenha(t: &Tela, mx: i32, my: i32, a: f32) -> Vec<Traco> {
     let g = Pincel::default();
+    g.aponta(mx, my, a);
+    // depois de uma tecla, o mouse só volta a valer quando anda mais de 7 pontos
+    com(|e| {
+        let [x, y] = [mx - e.ancora[0], my - e.ancora[1]];
+        (e.ponteiro, e.teclado) = ([mx, my], e.teclado && x * x + y * y <= 49);
+    });
     // numa tela do jogo, só os botões dos mods são nossos
     if t.nativa().is_none() {
         roda(t.clone().fundo(g.clone(), mx, my, a));
@@ -863,6 +905,7 @@ pub fn clica(x: f64, y: f64, botao: i32, modos: i32) -> bool {
     let agora = milis();
     // como em `MouseHandler`: vale o mesmo botão na mesma tela, mesmo que em outra peça
     let duplo = com(|e| {
+        e.teclado = false;
         (e.clicada, e.presa) = (None, None);
         e.ultimo.as_ref().is_some_and(|(q, b, u)| *b == botao && agora - q < 250 && std::ptr::addr_eq(u.as_ptr(), Rc::as_ptr(&t)))
     });
@@ -911,6 +954,7 @@ pub fn solta(botao: i32) -> bool {
 }
 pub fn rola(x: f64, y: f64, dx: f64, dy: f64) -> bool {
     let Some(t) = Gui.tela() else { return false };
+    com(|e| e.teclado = false);
     let r = t.clone().rola(x, y, dx, dy).and_then(|r| {
         // a tela que não troca `mouseScrolled` passa a roda para a peça embaixo do ponteiro
         let p = t.base().pecas().into_iter().find(|p| p.base().recebe(x, y)).filter(|_| !r);
@@ -921,7 +965,16 @@ pub fn rola(x: f64, y: f64, dx: f64, dy: f64) -> bool {
 /// `Screen.keyPressed`: Esc fecha, a peça com o foco recebe a tecla, e Tab e setas andam pelas peças.
 pub fn tecla(nome: &str, modos: i32) -> bool {
     let Some(t) = Gui.tela() else { return false };
-    respondeu(tecla_na(&t, nome.trim_start_matches("key.keyboard."), modos))
+    let nome = nome.trim_start_matches("key.keyboard.");
+    // Tab, setas, Enter e espaço, como em `KeyboardHandler`
+    if matches!(nome, "tab" | "left" | "right" | "up" | "down" | "enter" | "keypad.enter" | "space") {
+        com(|e| {
+            if !std::mem::replace(&mut e.teclado, true) {
+                e.ancora = e.ponteiro;
+            }
+        });
+    }
+    respondeu(tecla_na(&t, nome, modos))
 }
 fn tecla_na(t: &Tela, nome: &str, modos: i32) -> J<bool> {
     let b = t.base();

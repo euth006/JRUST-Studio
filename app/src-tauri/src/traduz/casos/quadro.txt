@@ -1,0 +1,15 @@
+5 5: Panorama Borra 1 Mao 2 2
+5 35: Panorama Borra 2 1 Mao 2
+5 35: Panorama Borra 1 2 2
+5 38: Panorama Borra 1 2 2
+5 45: Panorama Borra 2 1 Mao 2
+5 65: Panorama Borra 2 2 1 Mao
+5 65: Panorama Borra 1 2 2
+5 65: Panorama Borra 2 2 1 Mao
+1
+1
+2
+3
+m:a 3x2 24
+m:a 3x2 24
+m:b 3x2 24

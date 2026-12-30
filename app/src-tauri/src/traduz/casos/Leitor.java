@@ -18,6 +18,7 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.jar.Attributes.Name;
 import java.util.jar.Manifest;
 import java.util.zip.ZipEntry;
@@ -48,7 +49,7 @@ public final class Leitor {
          }
       }
 
-      return s;
+      return s + new TreeSet<>(c.valueMap().keySet()) + c.valueMap().size();
    }
 
    private static String texto(UnmodifiableConfig c, String k, String f) {

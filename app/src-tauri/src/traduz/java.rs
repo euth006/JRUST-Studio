@@ -118,6 +118,8 @@ pub struct Classe {
     pub nome: String,
     pub especie: Especie,
     pub generica: bool,
+    /// Os nomes entre `<` e `>`.
+    pub parametros: Vec<String>,
     pub mae: Option<TipoJ>,
     pub interfaces: Vec<TipoJ>,
     pub partes: Vec<(TipoJ, String)>,
@@ -497,10 +499,26 @@ impl P {
         self.i += 1;
         let nome = self.nome()?;
         let generica = self.eh_op(0, "<");
-        if generica {
-            self.pula("<", ">")?;
+        let mut parametros = vec![];
+        if self.op("<") {
+            loop {
+                while self.eh_op(0, "@") {
+                    self.mods()?;
+                }
+                parametros.push(self.nome()?);
+                if self.id("extends") {
+                    self.tipo()?;
+                    while self.op("&") {
+                        self.tipo()?;
+                    }
+                }
+                if !self.op(",") {
+                    break;
+                }
+            }
+            self.quer(">")?;
         }
-        let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
+        let mut c = Classe { nome, especie, generica, parametros, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
         if especie == Especie::Record {
             c.partes = self.params()?.0;
         }
@@ -763,7 +781,10 @@ impl P {
                 let mut rec = vec![];
                 if self.op("(") {
                     while !self.op(")") {
-                        if !self.local(&mut rec)? {
+                        // `try (x)`, com uma variável que já existe
+                        if matches!(self.ve(), T::Id(_)) && (self.eh_op(1, ")") || self.eh_op(1, ";")) {
+                            rec.push(S::Expr(E::Nome(self.nome()?)));
+                        } else if !self.local(&mut rec)? {
                             return self.erro("recurso do try sem declaração");
                         }
                         if !self.eh_op(0, ")") {
