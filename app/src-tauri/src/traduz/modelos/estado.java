@@ -1,9 +1,13 @@
 package net.minecraft.client.renderer.entity.state;
 
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.item.ItemStack;
 
 public class EntityRenderState {
    public float ageInTicks;
+   public boolean isInvisible;
+   public int outlineColor;
+   public int lightCoords = 15728880;
 }
 
 class LivingEntityRenderState extends EntityRenderState {
@@ -32,6 +36,10 @@ class ArmedEntityRenderState extends LivingEntityRenderState {
 class HumanoidRenderState extends ArmedEntityRenderState {
    public boolean isCrouching;
    public boolean isVisuallySwimming;
+   public ItemStack headEquipment = ItemStack.EMPTY;
+   public ItemStack chestEquipment = ItemStack.EMPTY;
+   public ItemStack legsEquipment = ItemStack.EMPTY;
+   public ItemStack feetEquipment = ItemStack.EMPTY;
 }
 
 class AvatarRenderState extends HumanoidRenderState {

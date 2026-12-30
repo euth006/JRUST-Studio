@@ -51,6 +51,8 @@ pub const DO_MUNDO: &[&str] = &["Item", "Props", "Pilha", "Esperas", "Raridade",
 /// Métodos de `Item` que o mod pode trocar e que ainda não são chamados.
 pub const ITEM_SEM_CHAMADA: &[&str] = &["getName", "isFoil", "finishUsingItem", "releaseUsing", "onUseTick", "getUseDuration", "getUseAnimation", "inventoryTick", "hurtEnemy", "postHurtEnemy", "mineBlock", "isBarVisible", "getBarWidth", "getBarColor", "onCraftedBy", "onCraftedPostProcess", "getDestroySpeed", "isCorrectToolForDrops", "canDestroyBlock", "getDefaultInstance", "onDestroyed", "overrideStackedOnOther", "overrideOtherStackedOnMe", "getTooltipImage", "getAttackDamageBonus", "useOnRelease", "canFitInsideContainerItems"];
 
+/// `EquipmentSlot` e o nome de cada lugar nos arquivos do jogo.
+const LUGARES: &[(&str, &str)] = &[("HEAD", "head"), ("CHEST", "chest"), ("LEGS", "legs"), ("FEET", "feet"), ("OFFHAND", "offhand"), ("MAINHAND", "mainhand")];
 const fn l(n: &'static str) -> Ty {
     L(n, vec![])
 }
@@ -126,6 +128,10 @@ impl Gera<'_> {
         let f = self.p.fqn_lib(self.i, t);
         let baixo = n.to_lowercase();
         let nome = || baixo.split('_').map(|x| x[..1].to_uppercase() + &x[1..]).collect::<String>();
+        if f == "net.minecraft.world.entity.EntityTypes" {
+            let i = self.p.cs.iter().position(|c| c.fqn == "net.minecraft.world.entity.EntityType")?;
+            return self.do_mod(i, None, "de", &[E::Txt(format!("minecraft:{baixo}"))]).ok();
+        }
         let r = match f.strip_prefix("net.minecraft.")? {
             "world.InteractionResult" => v(
                 format!("Resultado::{}", match n {
@@ -406,6 +412,10 @@ impl Gera<'_> {
             ("Props", "food", [a]) => v(format!("{{ let r = {}; {c}.clone().com(|d| d.comida = Some(r)) }}", self.como(a, &l("Comida"))?), l("Props")),
             ("Props", "fireResistant", []) => v(format!("{c}.clone().com(|d| d.sem_fogo = true)"), l("Props")),
             ("Props", "useCooldown", [a]) => v(format!("{{ let n = {}; {c}.clone().com(|d| d.espera = Some(n)) }}", self.como(a, &F32)?), l("Props")),
+            ("Props", "equippable" | "equippableUnswappable", [E::Campo(_, onde)]) if LUGARES.iter().any(|l| l.0 == onde) => {
+                let onde = LUGARES.iter().find(|l| l.0 == onde).unwrap().1;
+                v(format!("{c}.clone().com(|d| d.veste = Some(({onde:?}, {})))", n == "equippable"), l("Props"))
+            }
             ("Props", "setId", [a]) => v(format!("{{ let k = {}; {c}.clone().com(|d| d.id = Some(k)) }}", self.como(a, &l("ChaveDoItem"))?), l("Props")),
             ("Comida", "nutrition", [a]) => v(format!("Comida {{ fome: {}, ..{c} }}", self.como(a, &I32)?), l("Comida")),
             ("Comida", "saturationModifier", [a]) => v(format!("Comida {{ modificador: {}, ..{c} }}", self.como(a, &F32)?), l("Comida")),

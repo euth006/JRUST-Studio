@@ -1,6 +1,7 @@
 //! Converte o código Java de um mod em um projeto Rust. Regras fixas, sem IA e sem internet.
 //! Só conta como convertido o que o Rust compilou.
 
+mod camadas;
 mod java;
 mod mixins;
 mod rust;
@@ -26,7 +27,24 @@ const MODELOS: &[(&str, &str, &str)] = &[
     ("pecas", "net.minecraft.client.model.geom.ModelPart net.minecraft.client.model.geom.PartPose", include_str!("modelos/pecas.java")),
     ("boneco", "net.minecraft.client.model.HumanoidModel net.minecraft.client.model.Montagem", include_str!("modelos/boneco.java")),
     ("jogador", "net.minecraft.client.model.player.PlayerModel", include_str!("modelos/jogador.java")),
-    ("estado", "net.minecraft.client.renderer.entity.state.LivingEntityRenderState net.minecraft.client.renderer.entity.state.HumanoidRenderState net.minecraft.client.renderer.entity.state.AvatarRenderState", include_str!("modelos/estado.java")),
+    ("estado", "net.minecraft.client.renderer.entity.state.EntityRenderState net.minecraft.client.renderer.entity.state.LivingEntityRenderState net.minecraft.client.renderer.entity.state.HumanoidRenderState net.minecraft.client.renderer.entity.state.AvatarRenderState", include_str!("modelos/estado.java")),
+    ("moldes", "net.minecraft.client.model.geom.builders.CubeDeformation net.minecraft.client.model.geom.builders.CubeListBuilder net.minecraft.client.model.geom.builders.PartDefinition net.minecraft.client.model.geom.builders.MeshDefinition net.minecraft.client.model.geom.builders.LayerDefinition", include_str!("modelos/moldes.java")),
+    ("modelo", "net.minecraft.client.model.Model net.minecraft.client.model.EntityModel", include_str!("modelos/modelo.java")),
+    ("tipos", "net.minecraft.client.renderer.rendertype.RenderType net.minecraft.client.renderer.rendertype.RenderTypes", include_str!("modelos/tipos.java")),
+    ("vermelho", "net.minecraft.client.renderer.texture.OverlayTexture", include_str!("modelos/vermelho.java")),
+    ("uv", "net.minecraft.client.renderer.texture.UvMapping", include_str!("modelos/uv.java")),
+    ("pilha", "com.mojang.blaze3d.vertex.PoseStack", include_str!("modelos/pilha.java")),
+    ("eixo", "com.mojang.math.Axis", include_str!("modelos/eixo.java")),
+    ("coletor", "net.minecraft.client.renderer.SubmitNodeCollector net.minecraft.client.renderer.OrderedSubmitNodeCollector net.minecraft.client.renderer.Pedido", include_str!("modelos/coletor.java")),
+    ("camada", "net.minecraft.client.renderer.entity.layers.RenderLayer", include_str!("modelos/camada.java")),
+    ("donos", "net.minecraft.client.renderer.entity.RenderLayerParent net.minecraft.client.renderer.entity.EntityRenderer net.minecraft.client.renderer.entity.LivingEntityRenderer net.minecraft.client.renderer.entity.Donos", include_str!("modelos/donos.java")),
+    ("avatar", "net.minecraft.client.renderer.entity.player.AvatarRenderer", include_str!("modelos/avatar.java")),
+    ("conjunto", "net.minecraft.client.model.geom.ModelLayerLocation net.minecraft.client.model.geom.EntityModelSet", include_str!("modelos/conjunto.java")),
+    ("contexto", "net.minecraft.client.renderer.entity.EntityRendererProvider", include_str!("modelos/contexto.java")),
+    ("criatura", "net.minecraft.world.entity.EntityType net.minecraft.world.entity.EntityTypes", include_str!("modelos/criatura.java")),
+    ("corpo", "net.minecraft.world.entity.player.PlayerModelType", include_str!("modelos/corpo.java")),
+    ("neoforge", "net.neoforged.neoforge.client.event.EntityRenderersEvent", include_str!("modelos/neoforge.java")),
+    ("fabric", "net.fabricmc.fabric.api.client.rendering.v1.ModelLayerRegistry net.fabricmc.fabric.api.client.rendering.v1.LivingEntityRenderLayerRegistrationCallback", include_str!("modelos/fabric.java")),
     ("mao", "net.minecraft.world.InteractionHand", include_str!("modelos/mao.java")),
     ("gson", "com.google.gson.JsonElement com.google.gson.JsonObject com.google.gson.JsonArray com.google.gson.JsonPrimitive com.google.gson.JsonNull com.google.gson.JsonParser", include_str!("modelos/gson.java")),
     ("joml", "org.joml.Vector3f org.joml.Vector4f org.joml.Quaternionf org.joml.Matrix3f org.joml.Matrix4f org.joml.Vector3fc org.joml.Vector4fc org.joml.Quaternionfc org.joml.Matrix3fc org.joml.Matrix4fc", include_str!("modelos/joml.java")),
@@ -84,6 +102,41 @@ const GANCHOS_DE_ITENS: &str = r#"
     fn build_creative_mode_tab_contents(&self, host: &mut dyn mod_api::ClientHost, e: &mut mod_api::BuildCreativeModeTabContentsEvent<'_>) {
         horizon_itens::aba(host, e.tab, e.items);
     }"#;
+/// Os desenhos do mod nas criaturas; as linhas `//@` só entram em quem usa cada parte.
+fn desenhos(modelo: &str, tem: impl Fn(&str) -> bool, veste: bool) -> String {
+    let neoforge = r#"
+use crate::bibliotecas::neoforge::{EntityRenderersEventAddLayers, EntityRenderersEventRegisterLayerDefinitions};
+pub fn em_moldes(f: Rc<dyn Fn(Rc<EntityRenderersEventRegisterLayerDefinitions>) -> J<()>>) {
+    MOLDES.with(|v| v.borrow_mut().push(Rc::new(move || f(EntityRenderersEventRegisterLayerDefinitions::novo()))));
+}
+pub fn em_camadas(f: Rc<dyn Fn(Rc<EntityRenderersEventAddLayers>) -> J<()>>) {
+    CAMADAS.with(|v| v.borrow_mut().push(Rc::new(move || f(EntityRenderersEventAddLayers::novo()))));
+}"#;
+    let lugares = ["head", "chest", "legs", "feet"];
+    let campo = "/// Cabeça, peito, pernas e pés.\n    pub veste: [crate::mundo::Pilha; 4],";
+    let poe = lugares.iter().enumerate().map(|(i, n)| format!("*s.{n}_equipment.borrow_mut() = q.veste[{i}].clone();")).collect::<Vec<_>>().join("\n        ");
+    [
+        ("//@neoforge", neoforge, tem("neoforge")),
+        ("//@fabric", "roda(crate::bibliotecas::fabric::Evento::avisa());", tem("fabric")),
+        ("//@mundo", "crate::mundo::faz_itens();", tem("mundo")),
+        ("//@veste campo", campo, veste),
+        ("//@veste poe", &poe, veste),
+        ("//@veste vazio", "veste: std::array::from_fn(|_| crate::mundo::Pilha::vazia_()),", veste),
+        ("//@veste le", "veste: crate::horizon_itens::veste(h, e),", veste),
+        ("//@veste passa", "veste: visto.veste,", veste),
+    ]
+    .iter()
+    .fold(modelo.to_string(), |s, (a, b, usa)| if *usa { s.replace(a, b) } else { s.replace(a, "") })
+}
+const DESENHOS: &str = include_str!("desenhos.rs");
+const HORIZON_DESENHOS: &str = include_str!("horizon_desenhos.rs");
+const GANCHO_DE_DESENHOS: &str = r#"
+    fn register_entity_layers(&self, _: &mod_api::RegistrationContext, e: &mut mod_api::RegisterEntityLayersEvent<'_>) {
+        horizon_desenhos::registra(e);
+    }
+    fn render_worn_equipment(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::RenderWornEquipmentEvent<'_>) {
+        horizon_desenhos::olha(host, e.entity);
+    }"#;
 const HORIZON_BONECOS: &str = include_str!("horizon_bonecos.rs");
 /// Só em quem tem um mixin de pose: o Horizon monta as poses de cada modelo para quem ouve este gancho.
 const GANCHO_DE_BONECOS: &str = r#"
@@ -124,14 +177,20 @@ impl Traduzido {
             ganchos = format!("mod horizon_itens;\nconst SIMPLES: &[&str] = &{simples:?};\n{ganchos}");
             a.insert("src/horizon_itens.rs".into(), HORIZON_ITENS.into());
         }
-        let mut poe = |g: &str| ganchos = ganchos.replacen("DoJrust {\n    fn", &format!("DoJrust {{{g}\n    fn"), 1);
+        let poe = |g: &str, a: &mut String| *a = a.replacen("DoJrust {\n    fn", &format!("DoJrust {{{g}\n    fn"), 1);
         if self.com_hud {
-            poe(GANCHO_DO_HUD);
+            poe(GANCHO_DO_HUD, &mut ganchos);
         }
         if a.contains_key("src/bonecos.rs") {
-            poe(GANCHO_DE_BONECOS);
+            poe(GANCHO_DE_BONECOS, &mut ganchos);
             ganchos.insert_str(0, "mod horizon_bonecos;\n");
             a.insert("src/horizon_bonecos.rs".into(), HORIZON_BONECOS.into());
+        }
+        if let Some(d) = a.get("src/desenhos.rs") {
+            let veste = d.contains("pub veste:");
+            poe(GANCHO_DE_DESENHOS, &mut ganchos);
+            ganchos.insert_str(0, "mod horizon_desenhos;\n");
+            a.insert("src/horizon_desenhos.rs".into(), desenhos(HORIZON_DESENHOS, |n| itens && n == "mundo", veste));
         }
         let lib = a.get_mut("src/lib.rs")?;
         *lib += &format!("mod horizon;\n\nconst ID: &str = {id:?};\nconst NOME: &str = {nome:?};\n\nfn comeca(eventos: jogo::Eventos) -> apoio::J<()> {{\n    {e}\n}}\n{ganchos}");
@@ -203,6 +262,7 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, pacote
         }
     }
     let mix = mixins::prepara(&mut arqs, pacote.mixins.as_deref());
+    camadas::prepara(&mut arqs);
     let mut p = rust::Projeto::novo(arqs);
     p.atual = atual;
     p.jogo.set(!mix.ganchos.is_empty());
@@ -218,12 +278,26 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, pacote
             arquivos.insert("src/bonecos.rs".into(), BONECOS.into());
             *arquivos.get_mut("src/lib.rs").unwrap() += "pub mod bonecos;\n";
         }
+        if arquivos.contains_key("src/bibliotecas/donos.rs") {
+            let d = desenhos(DESENHOS, |n| arquivos.contains_key(&format!("src/bibliotecas/{n}.rs")), p.veste);
+            arquivos.insert("src/desenhos.rs".into(), d);
+            *arquivos.get_mut("src/lib.rs").unwrap() += "pub mod desenhos;\n";
+        }
         let erros = confere(&arquivos)?;
         if erros.is_empty() {
             let entrada = pacote.comecos.as_ref().map_or_else(|| p.entrada(&prontas), |c| p.entrada_do_fabric(&prontas, c.todos())).filter(|_| p.jogo.get());
             let liga = mix.liga(|c, m, a| p.chamada_fixa(&prontas, c, m, a));
             // um mod só de mixins começa por eles
             let entrada = if mix.ganchos.is_empty() { entrada } else { Some(entrada.unwrap_or("Ok(())".into())) }.map(|e| liga + &e);
+            let assinam: String = p
+                .assinantes()
+                .iter()
+                .map(|(c, m, f)| match p.chamada_fixa(&prontas, c, m, "e") {
+                    Ok(x) => format!("desenhos::{f}(std::rc::Rc::new(|e| {x}));\n    "),
+                    Err(x) => format!("jogo::roda(Err(apoio::nao_convertido({:?})));\n    ", format!("{c}.{m}: {x}")),
+                })
+                .collect();
+            let entrada = entrada.map(|e| assinam + &e);
             return Ok(Traduzido { arquivos, classes: relatorio(&p, &prontas, ruins, &mix), entrada, com_hud: mix.com_hud() });
         }
         let mut novo = false;
@@ -337,7 +411,7 @@ fn relatorio(p: &rust::Projeto, prontas: &[Option<rust::Pronta>], ruins: Vec<(St
             let mixin = mix.classes.contains(nome);
             let avisos: Vec<&String> = x.avisos.iter().chain(mix.avisos.get(nome).into_iter().flatten()).collect();
             // o que o JRUST escreveu em volta de um mixin não é do mod
-            let ms: Vec<Value> = x.metodos.iter().filter(|m| !(mixin && (m.nome.starts_with(mixins::PONTE) || m.nome == "construtor"))).map(|m| json!({ "nome": m.nome, "ok": m.motivo.is_none(), "motivo": m.motivo, "depende": dep.get(&m.chave) })).collect();
+            let ms: Vec<Value> = x.metodos.iter().filter(|m| !(m.nome.starts_with(mixins::PONTE) || mixin && m.nome == "construtor")).map(|m| json!({ "nome": m.nome, "ok": m.motivo.is_none(), "motivo": m.motivo, "depende": dep.get(&m.chave) })).collect();
             let bons = ms.iter().filter(|m| m["ok"] == true && m["depende"].is_null()).count();
             let algum = bons > 0 || x.metodos.iter().any(|m| m.motivo.as_ref().is_some_and(|m| m.starts_with("em parte")));
             let estado = if bons == ms.len() && avisos.is_empty() { "toda" } else if !algum && !ms.is_empty() { "nada" } else { "parte" };

@@ -73,6 +73,15 @@ fn pilha(h: &dyn Host, i: &Id, n: i32) -> J<ItemStack> {
     let chave = Identifier::parse_namespaced(&nome(i)).and_then(|x| h.item_key(&x)).ok_or_else(|| nao_convertido(&format!("não existe o item {}", nome(i))))?;
     ItemStack::new(chave, n.max(0) as u32).ok_or_else(|| nao_convertido("uma pilha vazia"))
 }
+/// O que a criatura veste, da cabeça aos pés.
+#[allow(dead_code)]
+pub fn veste(h: &dyn ClientHost, e: EntityRef) -> [Pilha; 4] {
+    let v = h.living(e);
+    [EquipmentSlot::Head, EquipmentSlot::Chest, EquipmentSlot::Legs, EquipmentSlot::Feet].map(|l| match v.and_then(|v| v.equipment(h, l)) {
+        Some(p) => Pilha::lida(nome_do_item(h, &p), p.count() as i32),
+        None => Pilha::vazia_(),
+    })
+}
 fn nome_do_item(h: &dyn Host, p: &ItemStack) -> Id {
     match p.to_nbt(h).as_ref().and_then(|c| c.get(&"id".into())) {
         Some(Tag::String(n)) => id(&n.to_string_lossy()),
@@ -474,6 +483,9 @@ pub fn declara(v: &mut Vec<Item>, c: &RegistrationContext) {
         }
         if d.sem_fogo {
             poe("damage_resistant", grupo(vec![("types", Tag::String("#minecraft:is_fire".into()))]));
+        }
+        if let Some((onde, troca)) = d.veste {
+            poe("equippable", grupo(vec![("slot", Tag::String(onde.into())), ("swappable", Tag::Byte(troca as i8))]));
         }
         if let Some(s) = d.espera {
             poe("use_cooldown", grupo(vec![("seconds", Tag::Float(s.to_bits()))]));
