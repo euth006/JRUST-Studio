@@ -61,6 +61,8 @@ public class Conta {
 }`);
 writeFileSync(join(fora, 'fabric.mod.json'), JSON.stringify({ schemaVersion: 1, id: 'exemplo', version: '1.0.0', name: 'Exemplo', license: 'MIT', depends: { minecraft: '26.3' } }));
 writeFileSync(join(fora, 'assets/exemplo/lang/en_us.json'), '{"item.exemplo.pedra":"Stone"}');
+mkdirSync(join(fora, 'assets/exemplo/models/item'), { recursive: true });
+writeFileSync(join(fora, 'assets/exemplo/models/item/pedra.json'), '{"parent":"minecraft:item/generated","textures":{"layer0":"minecraft:item/stick"}}');
 execFileSync('javac', ['-d', fora, join(mod, 'exemplo/Conta.java')], { stdio: 'inherit' });
 const jar = join(base, 'exemplo-1.0.0.jar');
 execFileSync('jar', ['cf', jar, '-C', fora, '.'], { stdio: 'inherit' });
