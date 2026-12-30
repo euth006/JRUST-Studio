@@ -570,12 +570,13 @@ fn nomes_que_o_projeto_rust_ja_usa() {
         classe("m.a", "Config", "public int v() { return 5; } public static Config cria() { return new Config(); }"),
         classe("m.a", "Faz", "public static Config faz() { return Config.cria(); }"),
         classe("m.b", "Config", "static int v() { return 6; } static int texto() { return 7; } static int fooBar() { return 8; } static int foo_bar() { return 9; }"),
-        ("m.b.Usa".into(), "package m.b; import m.Apoio; import m.a.Faz; import m.a.Mod; public class Usa { static int v() { return Config.v() * 100000 + Faz.faz().v() * 10000 + Mod.v() * 1000 + Apoio.v(); } static int w() { return Config.texto() * 100 + Config.fooBar() * 10 + Config.foo_bar(); } }".into()),
+        classe("m", "Option", "public static String de(String s) { return s; } public static int v(String s) { String t = de(s); return t == null ? 1 : t.length(); }"),
+        ("m.b.Usa".into(), "package m.b; import m.Apoio; import m.Option; import m.a.Faz; import m.a.Mod; public class Usa { static int v() { return Config.v() * 100000 + Faz.faz().v() * 10000 + Mod.v() * 1000 + Apoio.v(); } static int w() { return Option.v(null) * 10000 + Option.v(\"abc\") * 1000 + Config.texto() * 100 + Config.fooBar() * 10 + Config.foo_bar(); } }".into()),
     ];
     let v: Vec<(&str, &str)> = v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let (s, c) = roda("nomes", &v, "println!(\"{} {}\", teste::b::usa::Usa::v(), teste::b::usa::Usa::w());");
+    let (s, c) = roda("nomes", &v, "println!(\"{} {}\", teste::b::usa::Usa::v(), teste::b::usa::Usa::w().unwrap());");
     assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
-    assert_eq!(s, "654123 789\n");
+    assert_eq!(s, "654123 13789\n");
 }
 
 #[test]
@@ -787,4 +788,92 @@ fn lista_que_rola_e_campo_de_texto() {
     // busca.txt veio do mesmo código em Java, com uma imitação das telas do Minecraft também em Java
     assert_eq!(s, include_str!("casos/busca.txt").replace('\r', ""));
     assert_eq!([estado(&c, "m.Rolo"), estado(&c, "m.Busca")], ["toda"; 2], "{c:#?}");
+}
+#[test]
+fn contas_mapas_filas_e_funcoes_da_biblioteca() {
+    let (s, c) = roda("biblioteca", &[("m.Contas", include_str!("casos/Contas.java"))], "teste::contas::Contas::main(Vetor::de(vec![])).unwrap();");
+    // contas.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/contas.txt").replace('\r', ""));
+    assert_eq!(estado(&c, "m.Contas"), "toda", "{c:#?}");
+}
+#[test]
+fn interfaces_heranca_e_object() {
+    let (s, c) = roda("formas", &[("m.Formas", include_str!("casos/Formas.java"))], "teste::formas::Formas::main(Vetor::de(vec![])).unwrap();");
+    // formas.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/formas.txt").replace('\r', ""));
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn ordem_dos_construtores_e_qual_metodo_vale() {
+    let (s, c) = roda("ordem", &[("m.Ordem", include_str!("casos/Ordem.java"))], "teste::ordem::Ordem::main(Vetor::de(vec![])).unwrap();");
+    assert_eq!(s, include_str!("casos/ordem.txt").replace('\r', ""));
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn heranca_e_object_com_duvida_ficam_por_fazer() {
+    let java = r#"package m;
+public class H {
+   static int fora = 8;
+   static class Mae { int v; Mae() { int fora = 3; this.v = fora; this.liga(); } void liga() { } int le() { return this.v; } }
+   static class Sombra extends Mae { int w; Sombra() { this.w = H.fora + fora; } }
+   static class Troca extends Mae { int w = 5; void liga() { this.v = this.w; } }
+   static class Certa extends Mae { int w; Certa() { this.w = 2; } }
+   static boolean mesmo(Object a, Object b) { return a == b; }
+   static boolean igual(Object a, Object b) { return a.equals(b); }
+   static int certa() { return new Certa().le(); }
+   static int troca() { return new Troca().le(); }
+}"#;
+    let t = so_traduz(&[("m.H", java)], true);
+    let bons: Vec<&str> = t.classes.iter().find(|c| c["nome"] == "m.H").unwrap()["metodos"].as_array().unwrap().iter().filter(|m| m["ok"] == true).map(|m| m["nome"].as_str().unwrap()).collect();
+    assert_eq!(bons, ["igual", "certa", "construtor"]);
+    assert_eq!(["m.H$Mae", "m.H$Certa", "m.H$Sombra", "m.H$Troca"].map(|n| estado(&t.classes, n)), ["toda", "toda", "nada", "nada"], "{:#?}", t.classes);
+}
+#[test]
+fn equals_proprio_parametros_soltos_e_molde_de_texto() {
+    let (s, c) = roda("igualdade", &[("m.Igual", include_str!("casos/Igual.java"))], "teste::igual::Igual::main(Vetor::de(vec![])).unwrap();");
+    assert_eq!(s, include_str!("casos/igual.txt").replace('\r', ""));
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn json_do_gson_como_no_java() {
+    let (s, c) = roda("json", &[("m.Dados", include_str!("casos/Dados.java"))], "teste::dados::Dados::main(Vetor::de(vec![])).unwrap();");
+    // dados.txt é o que o Java 21 escreve com o Gson 2.15
+    assert_eq!(s, include_str!("casos/dados.txt").replace('\r', ""));
+    // as classes do Gson são do JRUST, e não entram na conta do mod
+    assert_eq!(c.len(), 2);
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn vetores_e_matrizes_do_joml_como_no_java() {
+    let (s, c) = roda("vetores", &[("m.Vetores", include_str!("casos/Vetores.java"))], "teste::vetores::Vetores::main(Vetor::de(vec![])).unwrap();");
+    // vetores.txt é o que o Java 21 escreve com o JOML 1.10.9
+    let (s, certo) = (s.replace('\r', ""), include_str!("casos/vetores.txt").replace('\r', ""));
+    let erros: Vec<_> = s.lines().zip(certo.lines()).filter(|(a, b)| a != b).take(20).collect();
+    assert!(erros.is_empty(), "{erros:#?}");
+    assert_eq!(s.lines().count(), certo.lines().count());
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
+}
+#[test]
+fn numero_real_como_chave_compara_pelos_bits() {
+    let (s, c) = roda("reais", &[("m.Reais", include_str!("casos/Reais.java"))], "teste::reais::Reais::main(Vetor::de(vec![])).unwrap();");
+    // reais.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/reais.txt").replace('\r', ""));
+    assert_eq!(estado(&c, "m.Reais"), "toda", "{c:#?}");
+}
+#[test]
+fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
+    for (n, nomes, fonte) in MODELOS {
+        let java = format!("package m; import {}; class U {{ }}", nomes.split(' ').next().unwrap());
+        let a = java::le(&java).unwrap();
+        let p = rust::Projeto::novo(vec![a]);
+        let sem: Vec<_> = p.sem.iter().map(|(i, m)| format!("{}: {m}", p.cs[*i].fqn)).collect();
+        assert!(sem.is_empty(), "{sem:#?}");
+        let t = so_traduz(&[("m.U", &java)], true);
+        let a = &t.arquivos[&format!("src/bibliotecas/{n}.rs")];
+        let falta: Vec<&str> = a.lines().filter(|l| l.contains("NÃO CONVERTIDO") || l.contains("não convertido,")).collect();
+        assert!(falta.is_empty(), "{n}: {falta:#?}");
+        // a licença de quem escreveu vai junto com o código
+        assert_eq!(fonte.contains("Copyright"), a.contains("Copyright"), "{n}");
+        assert_eq!(t.classes.len(), 1);
+    }
 }

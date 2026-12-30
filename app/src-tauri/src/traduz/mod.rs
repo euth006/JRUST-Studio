@@ -12,6 +12,14 @@ pub type R<T> = Result<T, String>;
 
 const APOIO: &str = include_str!("apoio.rs");
 const JOGO: &str = include_str!("jogo.rs");
+/// Classes do Minecraft e de bibliotecas que o JRUST escreveu de novo em Java, para traduzir junto com o
+/// mod: nome do arquivo, classes que trazem o arquivo e o Java.
+const MODELOS: &[(&str, &str, &str)] = &[
+    ("braco", "net.minecraft.world.entity.HumanoidArm", include_str!("modelos/braco.java")),
+    ("mao", "net.minecraft.world.InteractionHand", include_str!("modelos/mao.java")),
+    ("gson", "com.google.gson.JsonElement com.google.gson.JsonObject com.google.gson.JsonArray com.google.gson.JsonPrimitive com.google.gson.JsonNull com.google.gson.JsonParser", include_str!("modelos/gson.java")),
+    ("joml", "org.joml.Vector3f org.joml.Vector4f org.joml.Quaternionf org.joml.Matrix3f org.joml.Matrix4f org.joml.Vector3fc org.joml.Vector4fc org.joml.Quaternionfc org.joml.Matrix3fc org.joml.Matrix4fc", include_str!("modelos/joml.java")),
+];
 const PACOTES: &str = include_str!("pacotes.rs");
 const HORIZON: &str = include_str!("horizon.rs");
 /// O começo do mod no Horizon: cada método é um momento do jogo.
@@ -144,10 +152,12 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
         let c = &p.cs[i];
         let a = arquivo(&c.modulo);
         if !arqs.contains_key(&a) {
-            let mut us: Vec<String> = prontas.iter().enumerate().filter(|(j, _)| p.cs[*j].modulo == c.modulo).filter_map(|(_, x)| x.as_ref()).flat_map(|x| x.usa.iter()).filter(|j| p.cs[**j].modulo != c.modulo && !p.sem.contains_key(j)).map(|j| format!("use crate::{}::{};\n", p.cs[*j].modulo, p.cs[*j].rust)).collect();
+            let mut us: Vec<String> = prontas.iter().enumerate().filter(|(j, _)| p.cs[*j].modulo == c.modulo).filter_map(|(_, x)| x.as_ref()).flat_map(|x| x.usa.iter()).filter(|j| p.cs[**j].modulo != c.modulo && !p.sem.contains_key(j)).flat_map(|j| p.nomes(*j).into_iter().map(|n| format!("use crate::{}::{n};\n", p.cs[*j].modulo))).collect();
             us.sort();
             us.dedup();
-            arqs.insert(a.clone(), format!("use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));
+            // código de outra pessoa leva junto o aviso de licença dela
+            let aviso = MODELOS.iter().filter(|m| c.modelo && c.modulo == format!("bibliotecas::{}", m.0)).find_map(|m| m.2.split_inclusive("*/").next().filter(|x| x.starts_with("/*"))).map(|x| format!("{x}\n")).unwrap_or_default();
+            arqs.insert(a.clone(), format!("{aviso}use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));
             let mut m = c.modulo.as_str();
             loop {
                 let (pai, f) = m.rsplit_once("::").unwrap_or(("", m));
@@ -203,6 +213,7 @@ fn relatorio(p: &rust::Projeto, prontas: &[Option<rust::Pronta>], ruins: Vec<(St
     let mut v: Vec<Value> = prontas
         .iter()
         .enumerate()
+        .filter(|(i, _)| !p.cs[*i].modelo)
         .map(|(i, x)| {
             let nome = &p.cs[i].fqn;
             let Some(x) = x else {

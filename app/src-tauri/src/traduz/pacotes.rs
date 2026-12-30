@@ -1026,19 +1026,73 @@ impl Gson {
     }
     /// Os campos do objeto, ou `None` para um texto vazio ou `null`.
     pub fn le(&self, t: &str) -> J<Option<Vec<(String, Json)>>> {
-        let mut p = LeJson { c: t.chars().collect(), i: 0, nivel: 0 };
-        if p.ve(true).is_none() {
-            return Ok(None);
-        }
-        let j = p.valor()?;
-        if p.c[p.i..].iter().any(|c| !" \t\r\n".contains(*c)) {
-            return sintaxe("Use JsonReader.setStrictness(Strictness.LENIENT) to accept malformed JSON");
-        }
-        match j {
+        match le_json(t)? {
             Json::Obj(v) => Ok(Some(v)),
             Json::Nulo => Ok(None),
             _ => sintaxe("Expected BEGIN_OBJECT"),
         }
+    }
+}
+/// Um texto vazio vale `null`.
+fn le_json(t: &str) -> J<Json> {
+    let mut p = LeJson { c: t.chars().collect(), i: 0, nivel: 0 };
+    if p.ve(true).is_none() {
+        return Ok(Json::Nulo);
+    }
+    let j = p.valor()?;
+    if p.c[p.i..].iter().any(|c| !" \t\r\n".contains(*c)) {
+        return sintaxe("Use JsonReader.setStrictness(Strictness.LENIENT) to accept malformed JSON");
+    }
+    Ok(j)
+}
+/// Se é um número pela regra do JSON; `01` e `1.` o Gson lê como texto.
+fn numero_json(t: &str) -> bool {
+    let so = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
+    let t = t.strip_prefix('-').unwrap_or(t);
+    let (n, e) = t.split_once(['e', 'E']).map_or((t, None), |(a, b)| (a, Some(b)));
+    let (a, b) = n.split_once('.').map_or((n, None), |(a, b)| (a, Some(b)));
+    so(a) && (a == "0" || !a.starts_with('0')) && b.is_none_or(so) && e.is_none_or(|e| so(e.strip_prefix(['+', '-']).unwrap_or(e)))
+}
+/// Um JSON já lido, para o `JsonParser` de `bibliotecas/gson.rs` montar os objetos dele.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsonLido(Json);
+impl JsonLido {
+    pub fn le(t: &str) -> J<JsonLido> {
+        le_json(t).map(JsonLido)
+    }
+    pub fn tipo(&self) -> i32 {
+        match self.0 {
+            Json::Nulo => 0,
+            Json::Bool(_) => 1,
+            Json::Num(_) => 2,
+            Json::Texto(_) => 3,
+            Json::Lista(_) => 4,
+            Json::Obj(_) => 5,
+        }
+    }
+    pub fn escrito(&self) -> String {
+        match &self.0 {
+            Json::Bool(b) => b.to_string(),
+            Json::Num(t) | Json::Texto(t) => t.clone(),
+            _ => String::new(),
+        }
+    }
+    pub fn tamanho(&self) -> i32 {
+        match &self.0 {
+            Json::Lista(v) => v.len() as i32,
+            Json::Obj(v) => v.len() as i32,
+            _ => 0,
+        }
+    }
+    pub fn nome(&self, i: i32) -> String {
+        if let Json::Obj(v) = &self.0 { v[i as usize].0.clone() } else { String::new() }
+    }
+    pub fn item(&self, i: i32) -> JsonLido {
+        JsonLido(match &self.0 {
+            Json::Lista(v) => v[i as usize].clone(),
+            Json::Obj(v) => v[i as usize].1.clone(),
+            x => x.clone(),
+        })
     }
 }
 /// O campo `k` de um objeto lido; o último, se vier repetido.
@@ -1116,7 +1170,7 @@ impl LeJson {
                     "null" => Json::Nulo,
                     "true" => Json::Bool(true),
                     "false" => Json::Bool(false),
-                    _ if t.starts_with(['-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']) && t.parse::<f64>().is_ok() => Json::Num(t),
+                    _ if numero_json(&t) => Json::Num(t),
                     _ => Json::Texto(t),
                 })
             }
