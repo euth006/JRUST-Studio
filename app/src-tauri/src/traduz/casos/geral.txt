@@ -1,0 +1,27 @@
+vetorSoma 2235
+vetor2 14
+numeroNulo 13
+mapaNulo nada
+anonima 4
+comparador 3
+formas 6.0 9.0
+usaDesmonta p3.0nao
+cores 3
+blocoEstatico 7
+fluxo 4,6
+mapaMescla 15
+sorteio 30000
+sorteios -1156638823 5 -1 0.00962895673974895 0.490605 true -4748404165971339003 0.08956475003688573 0.586294402690159
+usaGuardas grandec1.0p6.0t?
+usaSemValor cq2.0
+registro [a, b, c] 224
+enumMapa 3
+construtorTexto dcb
+usaAngulo -0.43111184
+bits -117901057
+opcional s!n
+fila 022
+rotulo 9
+formato 07:03.14 a ff b   |  -42|7  |-0042|ztrue
+fechamento 9
+bifuncao 80
