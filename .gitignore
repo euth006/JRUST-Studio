@@ -8,9 +8,11 @@ app/src-tauri/gen/
 instalador/
 divulgacao/
 
-# rascunhos antigos
+# planejamento, artes de origem e rascunhos ficam fora do repositório
+/arte/
+/diagrama.svg
+/docs/*roteiro*.md
 previa-v*.html
-docs/roteiro-v*.md
 
 # nunca publicar
 .env*
@@ -18,5 +20,6 @@ docs/roteiro-v*.md
 *.key
 *.pfx
 *.log
-.claude/
+.claude/*
+!.claude/skills/
 .vscode/

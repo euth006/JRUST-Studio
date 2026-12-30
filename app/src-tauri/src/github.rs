@@ -1,9 +1,12 @@
 //! Login do GitHub por código (device flow de um GitHub App) e leitura dos repositórios.
 //! O acesso nunca vai para a interface: fica na memória e no Gerenciador de Credenciais do Windows.
 
+use crate::salvar::{prepara, salva, Fala, Plano};
+use crate::projeto::Raiz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -68,6 +71,8 @@ struct Dentro {
     pedido: Option<Pedido>,
     acesso: Option<Acesso>,
     vez: u64,
+    /// O que a pessoa está conferindo antes de salvar. Vale para uma confirmação só.
+    plano: Option<Plano>,
 }
 
 pub struct Conta {
@@ -75,11 +80,13 @@ pub struct Conta {
     /// Uma conversa por vez: a renovação só pode ser usada uma vez.
     rede: Arc<Mutex<()>>,
     dentro: Arc<Mutex<Dentro>>,
+    /// Imagens e outros binários que o GitHub já recebeu: se salvar parar no meio, não vão de novo.
+    enviados: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Clone for Conta {
     fn clone(&self) -> Self {
-        Self { pasta: self.pasta.clone(), rede: self.rede.clone(), dentro: self.dentro.clone() }
+        Self { pasta: self.pasta.clone(), rede: self.rede.clone(), dentro: self.dentro.clone(), enviados: self.enviados.clone() }
     }
 }
 
@@ -119,6 +126,7 @@ pub(crate) fn agente(segundos: u64) -> ureq::Agent {
         .into()
 }
 
+pub(crate) const ESPERE: &str = "O GitHub recusou por enquanto. Espere alguns minutos e tente de novo";
 const SEM_REDE: &str = "Não consegui falar com o GitHub. Confira a internet";
 
 fn posta(caminho: &str, campos: &[(&str, &str)]) -> R<Value> {
@@ -138,24 +146,45 @@ fn posta(caminho: &str, campos: &[(&str, &str)]) -> R<Value> {
     }
 }
 
-enum Falha {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Falha {
     Venceu,
     Outra(String),
 }
 
-fn pega(token: &str, caminho: &str) -> Result<Value, Falha> {
-    let mut r = agente(20)
-        .get(format!("{API}{caminho}"))
+/// Uma conversa com a API. Devolve o código HTTP e a resposta; quem chama decide o que cada código quer dizer.
+fn fala(token: &str, metodo: &str, caminho: &str, corpo: Option<&Value>) -> Result<(u16, Value), Falha> {
+    let rede = |_| Falha::Outra(SEM_REDE.into());
+    let mut p = ureq::http::Request::builder()
+        .method(metodo)
+        .uri(format!("{API}{caminho}"))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .header("Authorization", format!("Bearer {token}"))
-        .call()
-        .map_err(|_| Falha::Outra(SEM_REDE.into()))?;
+        .header("Authorization", format!("Bearer {token}"));
+    let mut r = match corpo {
+        Some(v) => {
+            p = p.header("Content-Type", "application/json");
+            // conta com pelo menos 32 KB por segundo de envio
+            let b = v.to_string();
+            agente(120 + b.len() as u64 / 32768).run(p.body(b).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?
+        }
+        None => agente(20).run(p.body(()).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?,
+    };
     match r.status().as_u16() {
-        200 => r.body_mut().read_json().map_err(|_| Falha::Outra("Não entendi a resposta do GitHub".into())),
         401 => Err(Falha::Venceu),
-        403 | 429 => Err(Falha::Outra("O GitHub recusou por enquanto. Espere alguns minutos e tente de novo".into())),
-        n => Err(Falha::Outra(format!("O GitHub respondeu com erro ({n})"))),
+        n => match r.body_mut().read_json() {
+            Ok(v) => Ok((n, v)),
+            Err(_) if (200..300).contains(&n) => Err(Falha::Outra("Não entendi a resposta do GitHub".into())),
+            Err(_) => Ok((n, Value::Null)),
+        },
+    }
+}
+
+fn pega(token: &str, caminho: &str) -> Result<Value, Falha> {
+    match fala(token, "GET", caminho, None)? {
+        (200, v) => Ok(v),
+        (403 | 429, _) => Err(Falha::Outra(ESPERE.into())),
+        (n, _) => Err(Falha::Outra(format!("O GitHub respondeu com erro ({n})"))),
     }
 }
 
@@ -185,7 +214,7 @@ fn acesso_de(v: &Value, client_id: &str, fica: bool) -> Option<Acesso> {
 
 impl Conta {
     pub fn nova(pasta: PathBuf) -> Self {
-        Self { pasta, rede: Default::default(), dentro: Default::default() }
+        Self { pasta, rede: Default::default(), dentro: Default::default(), enviados: Default::default() }
     }
 
     /// O arquivo do computador vale mais que o identificador que vem no programa.
@@ -288,6 +317,7 @@ impl Conta {
         let mut d = tranca(&self.dentro);
         d.acesso = None;
         d.pedido = None;
+        d.plano = None;
         drop(d);
         limpa_cofre()
     }
@@ -320,9 +350,10 @@ impl Conta {
     fn lista(&self) -> Result<Value, Falha> {
         let mut repos = vec![];
         let (inst, mut cortou) = self.paginas("/user/installations", "installations")?;
-        for id in inst.iter().filter_map(|i| i["id"].as_u64()) {
+        for i in &inst {
+            let Some(id) = i["id"].as_u64() else { continue };
             let (l, c) = self.paginas(&format!("/user/installations/{id}/repositories"), "repositories")?;
-            repos.extend(l.iter().map(resumo));
+            repos.extend(l.iter().map(|r| resumo(r, i["permissions"]["contents"] == "write")));
             cortou |= c;
         }
         repos.sort_by(|a, b| b["quando"].as_str().cmp(&a["quando"].as_str()));
@@ -334,9 +365,20 @@ fn pessoa(u: &Value) -> Value {
     json!({ "login": u["login"].as_str().unwrap_or(""), "nome": u["name"].as_str().unwrap_or("") })
 }
 
-fn resumo(r: &Value) -> Value {
+/// `grava`: a pessoa já deu ao JRUST a permissão de escrita nos arquivos desta conta.
+fn resumo(r: &Value, grava: bool) -> Value {
     let t = |k: &str| r[k].as_str().unwrap_or("").to_string();
-    json!({ "nome": t("full_name"), "sobre": t("description"), "lingua": t("language"), "quando": t("pushed_at"), "privado": r["private"].as_bool().unwrap_or(true) })
+    // o que falta para salvar aqui; vazio quando dá
+    let falta = if r["archived"] == true {
+        "arquivado"
+    } else if r["permissions"]["push"] != true {
+        "acesso"
+    } else if !grava {
+        "permissao"
+    } else {
+        ""
+    };
+    json!({ "nome": t("full_name"), "sobre": t("description"), "lingua": t("language"), "quando": t("pushed_at"), "privado": r["private"].as_bool().unwrap_or(true), "falta": falta })
 }
 
 /// Endereços que o programa pode abrir. A interface escolhe pelo nome, nunca manda um endereço.
@@ -346,9 +388,12 @@ fn endereco(qual: &str, app: Option<&App>, repo: &str) -> R<String> {
         "cadastro" => format!("{SITE}/signup"),
         "autorizados" => format!("{SITE}/settings/apps/authorizations"),
         "registro" => format!(
-            "{SITE}/settings/apps/new?name=JRUST%20Studio&description=Est%C3%BAdio%20visual%20para%20criar%20mods%20de%20Minecraft&url=https%3A%2F%2Fgithub.com&public=true&webhook_active=false&metadata=read"
+            "{SITE}/settings/apps/new?name=JRUST%20Studio&description=Est%C3%BAdio%20visual%20para%20criar%20mods%20de%20Minecraft&url=https%3A%2F%2Fgithub.com&public=true&webhook_active=false&metadata=read&contents=write"
         ),
         "seguranca" => format!("{SITE}/settings/security"),
+        "novo" => format!("{SITE}/new"),
+        "aprovar" => format!("{SITE}/settings/installations"),
+        "permissoes" => format!("{SITE}/settings/apps/{}/permissions", app.ok_or("Falta registrar o JRUST no GitHub")?.slug),
         "registrados" => format!("{SITE}/settings/apps"),
         "projetos" => format!("{SITE}/apps/{}/installations/new", app.ok_or("Falta registrar o JRUST no GitHub")?.slug),
         "repo" => {
@@ -487,6 +532,7 @@ pub async fn gh_espera(vez: u64, conta: State<'_, Conta>) -> R<Value> {
             limpa_cofre()?;
         }
         a.vez = vez;
+        d.plano = None;
         let insistir = a.falta_gravar;
         d.acesso = Some(a);
         drop(d);
@@ -522,6 +568,69 @@ pub async fn gh_repos(conta: State<'_, Conta>) -> R<Value> {
             v["aviso"] = json!(c.aviso());
             v
         });
+        saida(&c, r)
+    })
+    .await
+}
+
+impl Fala for Conta {
+    /// Chamar só com `rede` trancada.
+    fn pede(&self, metodo: &str, caminho: &str, corpo: Option<&Value>) -> Result<(u16, Value), Falha> {
+        match fala(&self.token(false)?, metodo, caminho, corpo) {
+            Err(Falha::Venceu) => fala(&self.token(true)?, metodo, caminho, corpo),
+            r => r,
+        }
+    }
+}
+
+/// Repositório em que este projeto foi salvo da última vez.
+#[tauri::command]
+pub async fn gh_ligado(id: String, raiz: State<'_, Raiz>) -> R<Value> {
+    let r = raiz.inner().clone();
+    fora(move || Ok(crate::salvar::ligado(&r.projeto(&id)?))).await
+}
+
+/// Compara o projeto com o GitHub e devolve o resumo para a pessoa conferir. Só lê, não envia nada.
+#[tauri::command]
+pub async fn gh_prepara(id: String, repo: String, conta: State<'_, Conta>, raiz: State<'_, Raiz>) -> R<Value> {
+    let (c, z) = (conta.inner().clone(), raiz.inner().clone());
+    fora(move || {
+        let pasta = z.projeto(&id)?;
+        let _r = tranca(&c.rede);
+        tranca(&c.dentro).plano = None;
+        let r = c.lista().and_then(|l| {
+            let Some(r) = l["repos"].as_array().and_then(|l| l.iter().find(|r| r["nome"] == repo.as_str())) else {
+                return Err(Falha::Outra("O JRUST não pode ver este repositório. Escolha-o no GitHub e tente de novo".into()));
+            };
+            if r["falta"] != "" {
+                return Ok(json!({ "falta": r["falta"] }));
+            }
+            let mut p = prepara(&c, &pasta, &repo)?;
+            if p.nada() {
+                return Ok(p.liga());
+            }
+            let mut d = tranca(&c.dentro);
+            d.vez += 1;
+            p.vez = d.vez;
+            let v = p.resumo();
+            d.plano = Some(p);
+            Ok(v)
+        });
+        saida(&c, r)
+    })
+    .await
+}
+
+/// Envia exatamente o que foi conferido. O número só vale uma vez, e só depois de `gh_prepara`.
+#[tauri::command]
+pub async fn gh_salva(vez: u64, mensagem: String, conta: State<'_, Conta>) -> R<Value> {
+    let c = conta.inner().clone();
+    fora(move || {
+        let _r = tranca(&c.rede);
+        let Some(p) = tranca(&c.dentro).plano.take_if(|p| p.vez == vez) else {
+            return Err("Esta confirmação não vale mais. Confira as mudanças de novo".into());
+        };
+        let r = salva(&c, &p, &mensagem, &mut tranca(&c.enviados));
         saida(&c, r)
     })
     .await
@@ -569,6 +678,16 @@ mod testes {
         }
         assert!(endereco("https://mau.com", None, "").is_err());
         assert!(endereco("projetos", None, "").is_err());
+    }
+
+    #[test]
+    fn repositorio_diz_o_que_falta_para_salvar() {
+        let r = |push: bool, arq: bool| json!({ "full_name": "eu/mod", "archived": arq, "permissions": { "push": push } });
+        assert_eq!(resumo(&r(true, false), true)["falta"], "");
+        assert_eq!(resumo(&r(true, false), false)["falta"], "permissao");
+        assert_eq!(resumo(&r(false, false), true)["falta"], "acesso");
+        assert_eq!(resumo(&r(true, true), true)["falta"], "arquivado");
+        assert_eq!(resumo(&json!({}), true)["falta"], "acesso");
     }
 
     #[test]

@@ -7,22 +7,28 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 
 **[Baixar o instalador / Download the installer](https://github.com/euth006/JRUST-Studio/releases/latest)**
 
+A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases](https://github.com/euth006/JRUST-Studio/releases), marcada como *Pre-release*.
+
 ## O que já funciona
 
 - Abrir `.jar`, `.hmod`, pastas de código-fonte e scripts soltos, também arrastando do Explorer. O arquivo original nunca é alterado.
 - Ler classes Java compiladas como Java, estrutura ou bytecode.
 - Editar código com cores, pintar texturas e gerar um pacote novo.
 - Ver modelos 3D e animações sem abrir o jogo.
+- Compilar o código-fonte de um mod com o Gradle ou o Cargo do próprio projeto, sem terminal. O progresso aparece na tela, e cada erro abre o arquivo na linha certa.
+- Converter para Rust a parte do código Java que não depende do jogo, com regras fixas e sem IA. Só conta como convertido o que compila, e um relatório mostra o que ficou por fazer. Precisa do Java 17 e do Rust 1.89, ou mais novos.
+- Gerar um `.hmod` com texturas, modelos, idiomas e blocos e itens simples de um mod Java, sem o código.
 - Mapa do que depende do quê dentro do mod.
 - Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
 - Plugins locais que mudam a leitura de arquivos e a interface.
-- Entrar com o GitHub, com o status da conta no menu de perfil. O JRUST nunca pede a sua senha e só tem permissão de leitura básica.
+- Entrar com o GitHub, com o status da conta no menu de perfil. O JRUST nunca pede a sua senha.
+- Salvar o mod aberto em um repositório seu do GitHub. Antes de enviar, o JRUST mostra o que vai mudar e espera a sua confirmação. Saídas de compilação e as senhas e chaves que ele reconhece ficam no PC. As classes de um `.jar` também não vão.
 
 ## O que ainda não funciona
 
-- As IAs, a compilação de código-fonte e a publicação de mods são exemplos na tela.
-- Com o GitHub conectado, o app lê os repositórios que você escolher. Salvar e publicar por ele ainda são exemplos.
-- A conversão de Java para Rust gera um rascunho da estrutura. A lógica é escrita por você.
+- As IAs e a publicação de mods são exemplos na tela.
+- Publicar versões, importar e modificar repositórios pelo app ainda são exemplos. Salvar sozinho a cada mudança também: hoje todo salvamento no GitHub pede confirmação.
+- O Rust convertido ainda não é um mod que roda no Horizon: falta ligar o código ao jogo. Telas e classes que usam o Minecraft ou o NeoForge não são convertidas.
 
 ## Instalar
 
@@ -39,7 +45,13 @@ npm run abrir        # abre em desenvolvimento
 npm run instalador   # gera o instalador
 ```
 
-`previa.html` é a interface inteira; `app/monta-interface.mjs` a copia para dentro do programa. O lado Rust fica em `app/src-tauri/src`. O plano do projeto está em [docs](docs/2026-12-29-jrust-studio-roteiro.md).
+`previa.html` é a interface inteira; `app/monta-interface.mjs` a copia para dentro do programa. O lado Rust fica em `app/src-tauri/src`. O que falta fazer está nas [issues](https://github.com/euth006/JRUST-Studio/issues).
+
+## Licença
+
+O código do JRUST Studio usa a [licença MIT](LICENSE): você pode usar, mudar e distribuir, desde que mantenha o aviso de autoria.
+
+Ela não cobre o que é de outras pessoas: o Vineflower, com licença própria, e as três cenas de fundo citadas abaixo. Os componentes usados na compilação também seguem as próprias licenças.
 
 ## Créditos
 

@@ -1,0 +1,117 @@
+# Monta o instalador do Windows, instala por cima da versão publicada e testa o app instalado.
+# Só publica quando alguém roda à mão na main com "publicar" marcado, e ainda assim como rascunho.
+name: Instalador
+
+on:
+  pull_request:
+    paths:
+      - 'app/src-tauri/tauri.conf.json'
+      - '.github/workflows/instalador.yml'
+      - '.github/testes/**'
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: 'Criar o rascunho da versão com este instalador'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: instalador-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  montar:
+    name: Montar e testar o instalador
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      versao: ${{ steps.montar.outputs.versao }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Guardar a compilação das dependências
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+          cache-on-failure: true
+
+      - name: Montar o instalador
+        id: montar
+        shell: pwsh
+        working-directory: app
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          if ($LASTEXITCODE) { exit 1 }
+          npm run instalador
+          if ($LASTEXITCODE) { exit 1 }
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory pronto | Out-Null
+          Copy-Item "src-tauri/target/release/bundle/nsis/JRUST Studio_${v}_x64-setup.exe" "pronto/JRUST.Studio_${v}_x64-setup.exe"
+          Get-FileHash pronto/*.exe | Format-List
+          "versao=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instalador
+          path: app/pronto/*.exe
+          if-no-files-found: error
+
+      # A tela só pode ser testada de fora com a porta de depuração, que o app publicado não abre.
+      # Este programa é igual, só com a porta, e nunca vai para o instalador.
+      - name: Montar a cópia de teste
+        shell: pwsh
+        working-directory: app
+        run: |
+          $c = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $c.app.windows[0] | Add-Member additionalBrowserArgs '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 --remote-allow-origins=*'
+          @{ app = @{ windows = $c.app.windows } } | ConvertTo-Json -Depth 9 | Set-Content $env:RUNNER_TEMP/teste.json
+          npx tauri build --no-bundle --config $env:RUNNER_TEMP/teste.json
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory teste | Out-Null
+          Copy-Item src-tauri/target/release/jrust-studio.exe teste/
+
+      - name: Atualizar a versão publicada e testar o app instalado
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSAO: ${{ steps.montar.outputs.versao }}
+        run: ./.github/testes/instalado.ps1
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: telas
+          path: telas/
+          if-no-files-found: ignore
+
+  rascunho:
+    name: Criar o rascunho da versão
+    needs: montar
+    if: github.event_name == 'workflow_dispatch' && inputs.publicar && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSAO: ${{ needs.montar.outputs.versao }}
+        run: |
+          PREVIA=; case "$VERSAO" in *-*) PREVIA=--prerelease;; esac
+          gh run download "$GITHUB_RUN_ID" -n instalador -D pronto
+          gh release create "v$VERSAO" pronto/*.exe --draft $PREVIA --target "$GITHUB_SHA" --title "JRUST Studio $VERSAO" --notes-file "docs/versoes/$VERSAO.md"

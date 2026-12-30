@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod atualiza;
+mod compila;
+mod converte;
 mod github;
 mod jogo;
 mod plugin;
 mod projeto;
+mod salvar;
+mod traduz;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
@@ -45,6 +49,7 @@ fn main() {
             app.manage(raiz);
             app.manage(SemSalvar::default());
             app.manage(jogo::Jogos::default());
+            app.manage(compila::Obras::default());
             app.manage(github::Conta::nova(pasta));
             app.manage(atualiza::Atualizador::default());
             Ok(())
@@ -80,6 +85,9 @@ fn main() {
             github::gh_espera,
             github::gh_cancela,
             github::gh_repos,
+            github::gh_ligado,
+            github::gh_prepara,
+            github::gh_salva,
             github::gh_sair,
             github::gh_abre,
             atualiza::up_ve,
@@ -95,10 +103,15 @@ fn main() {
             projeto::pr_grava,
             projeto::pr_exemplo,
             projeto::pr_gera,
+            projeto::pr_hmod,
+            projeto::pr_rust,
             projeto::pr_classe,
             projeto::pr_java,
             projeto::pr_mapa,
             projeto::pr_modelos,
+            compila::cp_abre,
+            compila::cp_ve,
+            compila::cp_para,
             jogo::jg_versoes,
             jogo::jg_abre,
             jogo::jg_ve,
@@ -136,6 +149,7 @@ fn main() {
         .run(|app, evento| {
             if let tauri::RunEvent::Exit = evento {
                 app.state::<plugin::Plugins>().para_todos();
+                app.state::<compila::Obras>().para_todas();
             }
         });
 }
