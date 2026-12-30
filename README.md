@@ -21,6 +21,7 @@ A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases
 - Mapa do que depende do quê dentro do mod.
 - Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
 - Plugins locais que mudam a leitura de arquivos e a interface.
+- Dois plugins prontos, instalados pela tela Plugins: jar-to-rust, que analisa o mod antes da conversão, e [REA](https://github.com/morluto/rea), que lê as bibliotecas nativas. Os dois precisam do Node.js.
 - Entrar com o GitHub, com o status da conta no menu de perfil. O JRUST nunca pede a sua senha.
 - Salvar o mod aberto em um repositório seu do GitHub. Antes de enviar, o JRUST mostra o que vai mudar e espera a sua confirmação. Saídas de compilação e as senhas e chaves que ele reconhece ficam no PC. As classes de um `.jar` também não vão.
 

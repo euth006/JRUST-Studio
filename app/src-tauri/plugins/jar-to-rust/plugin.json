@@ -1,0 +1,6 @@
+{
+  "nome": "jar-to-rust",
+  "linguagem": "JavaScript",
+  "descricao": "Analisa o .jar aberto e mostra o que atrapalha a conversão para Rust, o que usar no lugar e por qual classe começar.",
+  "partes": ["tela"]
+}

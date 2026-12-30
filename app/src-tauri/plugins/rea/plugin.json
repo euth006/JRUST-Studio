@@ -1,0 +1,6 @@
+{
+  "nome": "REA",
+  "linguagem": "JavaScript",
+  "descricao": "Lê as .dll e .so de dentro do mod com a REA e liga cada método native do Java à função que ele chama.",
+  "partes": ["tela"]
+}
