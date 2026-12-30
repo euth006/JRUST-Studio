@@ -62,6 +62,7 @@ jobs:
 
       - name: Atualizar a versão publicada e testar o app instalado
         shell: pwsh
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ steps.montar.outputs.versao }}

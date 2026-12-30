@@ -17,7 +17,9 @@ $antes = (Get-ItemProperty $chave).DisplayVersion
 "Instalada antes: $antes"
 
 # os mesmos argumentos de up_instala, em atualiza.rs
-Start-Process $novo -ArgumentList '/UPDATE', '/P', '/R' -Wait
+# sem -Wait: ele esperaria também o app, que o instalador abre no fim
+$p = Start-Process $novo -ArgumentList '/UPDATE', '/P', '/R' -PassThru
+if (-not $p.WaitForExit(180000)) { throw 'O instalador não terminou em 3 minutos' }
 Espera 'a versão nova ficar registrada' 60 { (Get-ItemProperty $chave).DisplayVersion -eq $env:VERSAO } | Out-Null
 "Atualizada para: $((Get-ItemProperty $chave).DisplayVersion)"
 Espera 'o instalador abrir o app' 60 { Get-Process jrust-studio -ErrorAction SilentlyContinue } | Out-Null
