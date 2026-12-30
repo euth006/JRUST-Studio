@@ -788,3 +788,10 @@ fn lista_que_rola_e_campo_de_texto() {
     assert_eq!(s, include_str!("casos/busca.txt").replace('\r', ""));
     assert_eq!([estado(&c, "m.Rolo"), estado(&c, "m.Busca")], ["toda"; 2], "{c:#?}");
 }
+#[test]
+fn contas_mapas_filas_e_funcoes_da_biblioteca() {
+    let (s, c) = roda("biblioteca", &[("m.Contas", include_str!("casos/Contas.java"))], "teste::contas::Contas::main(Vetor::de(vec![])).unwrap();");
+    // contas.txt é o que o Java 21 escreve
+    assert_eq!(s, include_str!("casos/contas.txt").replace('\r', ""));
+    assert_eq!(estado(&c, "m.Contas"), "toda", "{c:#?}");
+}

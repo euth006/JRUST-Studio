@@ -297,6 +297,64 @@ pub fn arredonda(x: f64) -> i64 {
     let f = x.floor();
     (if x - f >= 0.5 { f + 1.0 } else { f }) as i64
 }
+/// `Math.min` e `Math.max`: o NaN ganha, e o -0.0 é menor que o 0.0.
+pub fn menor(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else if ordem_real(a, b).is_le() { a } else { b }
+}
+pub fn maior(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else if ordem_real(a, b).is_ge() { a } else { b }
+}
+pub fn limita_real<T: Into<f64> + Texto + Copy>(x: f64, a: T, b: T) -> J<f64> {
+    let (p, q) = (a.into(), b.into());
+    let e = if p.is_nan() {
+        "min is NaN".into()
+    } else if q.is_nan() {
+        "max is NaN".into()
+    } else if ordem_real(p, q).is_gt() {
+        format!("{} > {}", a.texto(), b.texto())
+    } else {
+        return Ok(menor(q, maior(x, p)));
+    };
+    Err(Ex::nova("java.lang.IllegalArgumentException", Some(e)))
+}
+/// `Math.pow`: só difere do Rust quando a base é 1 ou -1 e o expoente não é um número comum.
+pub fn eleva(a: f64, b: f64) -> f64 {
+    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) { f64::NAN } else { a.powf(b) }
+}
+/// `Math.signum`: zero e NaN voltam como vieram.
+pub fn sinal(x: f64) -> f64 {
+    if x == 0.0 || x.is_nan() { x } else { x.signum() }
+}
+/// `Math.floorDiv` e `Math.floorMod`.
+pub fn divide_piso(a: i64, b: i64) -> J<i64> {
+    let q = divide_i64(a, b)?;
+    Ok(if a.wrapping_rem(b) != 0 && (a < 0) != (b < 0) { q - 1 } else { q })
+}
+pub fn resto_piso(a: i64, b: i64) -> J<i64> {
+    Ok(a.wrapping_sub(divide_piso(a, b)?.wrapping_mul(b)))
+}
+/// Os bits de um número real, com um NaN só: é assim que o Java compara dentro de um `record`.
+pub fn bits32(x: f32) -> u32 {
+    if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() }
+}
+pub fn bits64(x: f64) -> u64 {
+    if x.is_nan() { 0x7ff8_0000_0000_0000 } else { x.to_bits() }
+}
+/// `Float.parseFloat` e `Double.parseDouble`.
+pub fn le_real<T: std::str::FromStr>(s: &str) -> J<T> {
+    let s = s.trim_matches(|c| c <= ' ');
+    let erro = |m: String| Ex::nova("java.lang.NumberFormatException", Some(m));
+    if s.is_empty() {
+        return Err(erro("empty String".into()));
+    }
+    let n = s.strip_prefix(['+', '-']).unwrap_or(s);
+    // o Rust aceita "inf" e "nan", e o Java aceita um "f" ou "d" no fim
+    let c = if n == "NaN" || n == "Infinity" { s } else if n.starts_with(|c: char| c.is_ascii_digit() || c == '.') { s.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(s) } else { "" };
+    if c.contains(['x', 'X']) {
+        return Err(nao_convertido("número real escrito em hexadecimal"));
+    }
+    c.parse().map_err(|_| erro(format!("For input string: \"{s}\"")))
+}
 pub fn le_numero<T: std::str::FromStr>(s: &str) -> J<T> {
     // o Java aceita "+5", e o Rust também; os dois recusam espaços
     s.parse().map_err(|_| Ex::nova("java.lang.NumberFormatException", Some(format!("For input string: \"{s}\""))))
@@ -369,6 +427,61 @@ pub fn letras<'a>(s: &str) -> Fluxo<'a, i32> {
 }
 pub fn compara(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
+}
+/// `Character.isWhitespace`.
+pub fn eh_espaco(c: i32) -> bool {
+    char::from_u32(c as u32).is_some_and(espaco)
+}
+/// `Character.isDigit`, para tudo o que cabe num `char`: o começo de cada grupo de dez.
+pub fn eh_algarismo(c: i32) -> bool {
+    const ZEROS: &[i32] = &[0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10];
+    ZEROS.iter().any(|z| (*z..z + 10).contains(&c))
+}
+/// `System.nanoTime`: só a diferença entre duas leituras quer dizer algo.
+pub fn nanos() -> i64 {
+    thread_local!(static INICIO: std::time::Instant = std::time::Instant::now());
+    INICIO.with(|i| i.elapsed().as_nanos() as i64)
+}
+/// `AtomicInteger`, `AtomicReference` e os outros. O mod inteiro roda numa linha só.
+#[derive(Clone, Debug)]
+pub struct Atomo<T>(Rc<RefCell<T>>);
+impl<T: Clone> Atomo<T> {
+    pub fn novo(x: T) -> Self {
+        Atomo(Rc::new(RefCell::new(x)))
+    }
+    pub fn le(&self) -> T {
+        self.0.borrow().clone()
+    }
+    /// Troca o valor e devolve o antigo.
+    pub fn troca(&self, x: T) -> T {
+        self.0.replace(x)
+    }
+}
+/// `ThreadLocal`: aqui só existe uma linha.
+pub struct DaLinha<T>(Rc<(RefCell<Option<T>>, Box<dyn Fn() -> J<T>>)>);
+impl<T> Clone for DaLinha<T> {
+    fn clone(&self) -> Self {
+        DaLinha(self.0.clone())
+    }
+}
+impl<T: Clone> DaLinha<T> {
+    pub fn novo(f: impl Fn() -> J<T> + 'static) -> Self {
+        DaLinha(Rc::new((RefCell::new(None), Box::new(f))))
+    }
+    pub fn le(&self) -> J<T> {
+        if let Some(x) = self.0.0.borrow().clone() {
+            return Ok(x);
+        }
+        let x = self.0.1()?;
+        self.poe(x.clone());
+        Ok(x)
+    }
+    pub fn poe(&self, x: T) {
+        *self.0.0.borrow_mut() = Some(x);
+    }
+    pub fn limpa(&self) {
+        *self.0.0.borrow_mut() = None;
+    }
 }
 /// `StringBuilder`. Guarda em UTF-16: um emoji pode chegar em duas metades.
 #[derive(Clone, Debug, Default)]
@@ -444,6 +557,10 @@ impl<T: Clone> Vetor<T> {
     pub fn itens(&self) -> Vec<T> {
         self.0.borrow().clone()
     }
+    /// `Arrays.fill`.
+    pub fn enche(&self, x: T) {
+        self.0.borrow_mut().fill(x)
+    }
 }
 pub fn bytes(s: &str) -> Vetor<i8> {
     Vetor::de(s.bytes().map(|b| b as i8).collect())
@@ -485,7 +602,7 @@ impl<T: Texto> Texto for Lista<T> {
         format!("[{}]", self.v.borrow().iter().map(Texto::texto).collect::<Vec<_>>().join(", "))
     }
 }
-impl<T: Clone + PartialEq> Lista<T> {
+impl<T: Clone> Lista<T> {
     pub fn nova(v: Vec<T>) -> Self {
         Lista { v: Rc::new(RefCell::new(v)), fixa: false }
     }
@@ -543,14 +660,6 @@ impl<T: Clone + PartialEq> Lista<T> {
         let i = self.lugar(i)?;
         Ok(self.v.borrow_mut().remove(i))
     }
-    pub fn tira(&self, x: &T) -> J<bool> {
-        self.solta()?;
-        let i = self.v.borrow().iter().position(|y| y == x);
-        if let Some(i) = i {
-            self.v.borrow_mut().remove(i);
-        }
-        Ok(i.is_some())
-    }
     pub fn primeiro(&self) -> J<T> {
         self.v.borrow().first().cloned().ok_or_else(sem_item)
     }
@@ -566,12 +675,6 @@ impl<T: Clone + PartialEq> Lista<T> {
         self.solta()?;
         self.v.borrow_mut().pop().ok_or_else(sem_item)
     }
-    pub fn tem(&self, x: &T) -> bool {
-        self.v.borrow().contains(x)
-    }
-    pub fn onde(&self, x: &T) -> i32 {
-        self.v.borrow().iter().position(|y| y == x).map_or(-1, |i| i as i32)
-    }
     pub fn limpa(&self) -> J<()> {
         self.solta()?;
         self.v.borrow_mut().clear();
@@ -586,6 +689,69 @@ impl<T: Clone + PartialEq> Lista<T> {
             return Err(Ex::nova("java.lang.IndexOutOfBoundsException", Some(format!("fromIndex: {a}, toIndex: {b}, size: {}", self.tam()))));
         }
         Ok(Self::fixa(self.v.borrow()[a as usize..b as usize].to_vec()))
+    }
+    /// `Collections.unmodifiableList`: a mesma lista, que por aqui não muda.
+    pub fn so_leitura(&self) -> Self {
+        Lista { v: self.v.clone(), fixa: true }
+    }
+    pub fn ordena(&self, f: impl FnMut(&T, &T) -> J<Ordering>) -> J<()> {
+        self.solta()?;
+        let v = Fluxo::de(self.itens()).ordena_por(f)?.itens()?;
+        *self.v.borrow_mut() = v;
+        Ok(())
+    }
+    pub fn vira(&self) -> J<()> {
+        self.solta()?;
+        self.v.borrow_mut().reverse();
+        Ok(())
+    }
+    pub fn tira_se(&self, mut f: impl FnMut(T) -> J<bool>) -> J<bool> {
+        self.solta()?;
+        let (antes, mut ficam) = (self.itens(), vec![]);
+        let n = antes.len();
+        for x in antes {
+            if !f(x.clone())? {
+                ficam.push(x);
+            }
+        }
+        let m = ficam.len() < n;
+        *self.v.borrow_mut() = ficam;
+        Ok(m)
+    }
+    /// As duas pontas de uma fila; `None` é o `null` do Java.
+    pub fn ponta(&self, fim: bool) -> Option<T> {
+        let v = self.v.borrow();
+        if fim { v.last().cloned() } else { v.first().cloned() }
+    }
+    pub fn tira_ponta(&self, fim: bool) -> Option<T> {
+        let mut v = self.v.borrow_mut();
+        if v.is_empty() {
+            None
+        } else if fim {
+            v.pop()
+        } else {
+            Some(v.remove(0))
+        }
+    }
+    pub fn poe_na_frente(&self, x: T) {
+        self.v.borrow_mut().insert(0, x);
+    }
+}
+
+impl<T: Clone + PartialEq> Lista<T> {
+    pub fn tira(&self, x: &T) -> J<bool> {
+        self.solta()?;
+        let i = self.v.borrow().iter().position(|y| y == x);
+        if let Some(i) = i {
+            self.v.borrow_mut().remove(i);
+        }
+        Ok(i.is_some())
+    }
+    pub fn tem(&self, x: &T) -> bool {
+        self.v.borrow().contains(x)
+    }
+    pub fn onde(&self, x: &T) -> i32 {
+        self.v.borrow().iter().position(|y| y == x).map_or(-1, |i| i as i32)
     }
 }
 
@@ -618,6 +784,20 @@ impl<T: Hash> Hash for Conjunto<T> {
 impl<T: Texto> Texto for Conjunto<T> {
     fn texto(&self) -> String {
         format!("[{}]", self.v.borrow().0.iter().map(Texto::texto).collect::<Vec<_>>().join(", "))
+    }
+}
+impl<T: Clone> Conjunto<T> {
+    pub fn itens(&self) -> Vec<T> {
+        self.v.borrow().0.clone()
+    }
+    pub fn tam(&self) -> i32 {
+        self.v.borrow().0.len() as i32
+    }
+    pub fn vazio(&self) -> bool {
+        self.v.borrow().0.is_empty()
+    }
+    pub fn so_leitura(&self) -> Self {
+        Conjunto { fixo: true, ..self.clone() }
     }
 }
 impl<T: Clone + Eq + Hash> Conjunto<T> {
@@ -660,15 +840,6 @@ impl<T: Clone + Eq + Hash> Conjunto<T> {
     fn solto(&self) -> J<()> {
         if self.fixo { sem_mudar() } else { Ok(()) }
     }
-    pub fn itens(&self) -> Vec<T> {
-        self.v.borrow().0.clone()
-    }
-    pub fn tam(&self) -> i32 {
-        self.v.borrow().0.len() as i32
-    }
-    pub fn vazio(&self) -> bool {
-        self.v.borrow().0.is_empty()
-    }
     pub fn tem(&self, x: &T) -> bool {
         self.v.borrow().1.contains(x)
     }
@@ -697,6 +868,14 @@ impl<T: Clone + Eq + Hash> Conjunto<T> {
         }
         Ok(m)
     }
+    pub fn tira_se(&self, mut f: impl FnMut(T) -> J<bool>) -> J<bool> {
+        self.solto()?;
+        let mut m = false;
+        for x in self.itens() {
+            m |= f(x.clone())? && self.tira(&x)?;
+        }
+        Ok(m)
+    }
     pub fn limpa(&self) -> J<()> {
         self.solto()?;
         *self.v.borrow_mut() = (vec![], HashSet::new());
@@ -717,6 +896,20 @@ macro_rules! ordem_igual {
     ($($t:ty),*) => { $(impl Ordenavel for $t { fn ordem(a: &Self, b: &Self) -> Ordering { a.cmp(b) } })* };
 }
 ordem_igual!(i8, i16, u16, i32, i64, bool);
+/// `Double.compare`: o -0.0 vem antes do 0.0, e o NaN depois de tudo.
+pub fn ordem_real(a: f64, b: f64) -> Ordering {
+    a.partial_cmp(&b).filter(|o| o.is_ne() || a != 0.0).unwrap_or_else(|| if a.is_nan() || b.is_nan() { a.is_nan().cmp(&b.is_nan()) } else { b.is_sign_negative().cmp(&a.is_sign_negative()) })
+}
+impl Ordenavel for f32 {
+    fn ordem(a: &Self, b: &Self) -> Ordering {
+        ordem_real(*a as f64, *b as f64)
+    }
+}
+impl Ordenavel for f64 {
+    fn ordem(a: &Self, b: &Self) -> Ordering {
+        ordem_real(*a, *b)
+    }
+}
 
 /// `Collection`: uma lista ou um conjunto.
 #[derive(Clone, Debug)]
@@ -724,7 +917,7 @@ pub enum Colecao<T> {
     L(Lista<T>),
     C(Conjunto<T>),
 }
-impl<T: Clone + Eq + Hash> Colecao<T> {
+impl<T: Clone> Colecao<T> {
     pub fn itens(&self) -> Vec<T> {
         match self {
             Colecao::L(x) => x.itens(),
@@ -737,6 +930,8 @@ impl<T: Clone + Eq + Hash> Colecao<T> {
     pub fn vazia(&self) -> bool {
         self.tam() == 0
     }
+}
+impl<T: Clone + Eq + Hash> Colecao<T> {
     pub fn tem(&self, x: &T) -> bool {
         match self {
             Colecao::L(y) => y.tem(x),
@@ -745,20 +940,38 @@ impl<T: Clone + Eq + Hash> Colecao<T> {
     }
 }
 
-/// `Map`: `HashMap` e `LinkedHashMap`, na ordem de entrada.
+/// `Map`: `HashMap` e `LinkedHashMap`, na ordem de entrada; `TreeMap` e `EnumMap`, na ordem das chaves.
 #[derive(Debug)]
 pub struct Mapa<K, V> {
     v: Rc<RefCell<(Vec<K>, HashMap<K, V>)>>,
+    ordem: Ordem<K>,
     fixo: bool,
+}
+impl<K: Eq + Hash, V: PartialEq> PartialEq for Mapa<K, V> {
+    fn eq(&self, o: &Self) -> bool {
+        Rc::ptr_eq(&self.v, &o.v) || self.v.borrow().1 == o.v.borrow().1
+    }
+}
+impl<K: Eq + Hash, V: Eq> Eq for Mapa<K, V> {}
+impl<K, V> Hash for Mapa<K, V> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.v.borrow().0.len().hash(h)
+    }
+}
+impl<K: Texto + Eq + Hash, V: Texto> Texto for Mapa<K, V> {
+    fn texto(&self) -> String {
+        let s = self.v.borrow();
+        format!("{{{}}}", s.0.iter().map(|k| format!("{}={}", k.texto(), s.1[k].texto())).collect::<Vec<_>>().join(", "))
+    }
 }
 impl<K, V> Clone for Mapa<K, V> {
     fn clone(&self) -> Self {
-        Mapa { v: self.v.clone(), fixo: self.fixo }
+        Mapa { v: self.v.clone(), ordem: self.ordem, fixo: self.fixo }
     }
 }
 impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
     pub fn novo(v: Vec<(K, V)>) -> Self {
-        let m = Mapa { v: Rc::new(RefCell::new((vec![], HashMap::new()))), fixo: false };
+        let m = Mapa { v: Rc::new(RefCell::new((vec![], HashMap::new()))), ordem: None, fixo: false };
         for (a, b) in v {
             m.junta(a, b);
         }
@@ -766,6 +979,61 @@ impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
     }
     pub fn fixo(v: Vec<(K, V)>) -> Self {
         Mapa { fixo: true, ..Self::novo(v) }
+    }
+    pub fn ordenado(v: Vec<(K, V)>) -> Self
+    where
+        K: Ordenavel,
+    {
+        let m = Mapa { ordem: Some(K::ordem), ..Self::novo(vec![]) };
+        for (a, b) in v {
+            m.junta(a, b);
+        }
+        m
+    }
+    pub fn so_leitura(&self) -> Self {
+        Mapa { fixo: true, ..self.clone() }
+    }
+    pub fn valores(&self) -> Vec<V> {
+        self.pares().into_iter().map(|x| x.1).collect()
+    }
+    pub fn poe_todos(&self, v: Vec<(K, V)>) -> J<()> {
+        self.solto()?;
+        for (a, b) in v {
+            self.junta(a, b);
+        }
+        Ok(())
+    }
+    pub fn poe_se_falta(&self, k: K, v: V) -> J<Option<V>> {
+        self.solto()?;
+        let o = self.em(&k);
+        if o.is_none() {
+            self.junta(k, v);
+        }
+        Ok(o)
+    }
+    /// `computeIfAbsent`.
+    pub fn cria(&self, k: K, f: impl FnOnce(K) -> J<V>) -> J<V> {
+        self.solto()?;
+        if let Some(v) = self.em(&k) {
+            return Ok(v);
+        }
+        let v = f(k.clone())?;
+        self.junta(k, v.clone());
+        Ok(v)
+    }
+    pub fn mistura(&self, k: K, v: V, f: impl FnOnce(V, V) -> J<V>) -> J<V> {
+        self.solto()?;
+        let v = match self.em(&k) {
+            Some(o) => f(o, v)?,
+            None => v,
+        };
+        self.junta(k, v.clone());
+        Ok(v)
+    }
+    /// A primeira ou a última chave de um `TreeMap`.
+    pub fn chave_da_ponta(&self, fim: bool) -> J<K> {
+        let s = self.v.borrow();
+        if fim { s.0.last() } else { s.0.first() }.cloned().ok_or_else(sem_item)
     }
     /// `Map.of`, que não aceita chaves repetidas.
     pub fn unico(v: Vec<(K, V)>, nome: fn(&K) -> String) -> J<Self> {
@@ -779,7 +1047,8 @@ impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
         let mut s = self.v.borrow_mut();
         let o = s.1.insert(a.clone(), b);
         if o.is_none() {
-            s.0.push(a);
+            let i = self.ordem.map_or(s.0.len(), |f| s.0.partition_point(|y| f(y, &a) == Ordering::Less));
+            s.0.insert(i, a);
         }
         o
     }

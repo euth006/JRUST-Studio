@@ -100,6 +100,8 @@ pub struct Projeto {
     pub atual: bool,
     /// Campos `final` que só recebem valor depois de o objeto existir.
     tardios: HashSet<String>,
+    /// Campos estáticos que ficaram de fora, por `classe.campo`.
+    sem_const: HashSet<String>,
     mudou: bool,
 }
 
@@ -440,6 +442,9 @@ impl Projeto {
 
     /// Classe do mod com esse nome, vista de dentro da classe `de`.
     fn acha(&self, de: usize, nome: &str) -> Option<usize> {
+        if nome.contains('.') && nome.starts_with(|c: char| c.is_lowercase()) {
+            return self.cs.iter().position(|x| x.fqn.replace('$', ".") == nome);
+        }
         let (a, resto) = nome.split_once('.').map_or((nome, None), |(a, b)| (a, Some(b)));
         let filha = |m: usize, n: &str| self.cs.iter().position(|x| x.fora == Some(m) && x.c.nome == n);
         let mut k = Some(de);
@@ -512,9 +517,15 @@ impl Projeto {
             "lang.double" | "lang.Double" => F64,
             "lang.String" | "lang.CharSequence" => Str,
             "util.List" | "util.ArrayList" => L("Lista", args(1)?),
-            "util.Set" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet" => L("Conjunto", args(1)?),
+            "util.Set" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet" | "util.EnumSet" => L("Conjunto", args(1)?),
             "util.Collection" => L("Colecao", args(1)?),
-            "util.Map" | "util.HashMap" | "util.LinkedHashMap" => L("Mapa", args(2)?),
+            "util.Queue" | "util.Deque" | "util.ArrayDeque" | "util.concurrent.ConcurrentLinkedQueue" | "util.concurrent.ConcurrentLinkedDeque" => L("Fila_", args(1)?),
+            "util.concurrent.CopyOnWriteArrayList" => L("Lista", args(1)?),
+            "util.concurrent.atomic.AtomicInteger" => L("Atomo", vec![I32]),
+            "util.concurrent.atomic.AtomicLong" => L("Atomo", vec![I64]),
+            "util.concurrent.atomic.AtomicBoolean" => L("Atomo", vec![Bool]),
+            "lang.ThreadLocal" => L("DaLinha", args(1)?),
+            "util.Map" | "util.HashMap" | "util.LinkedHashMap" | "util.TreeMap" | "util.EnumMap" | "util.concurrent.ConcurrentMap" | "util.concurrent.ConcurrentHashMap" => L("Mapa", args(2)?),
             "util.Map.Entry" => L("Par", args(2)?),
             "util.Optional" => L("Option", args(1)?),
             "util.stream.Stream" => L("Fluxo", args(1)?),
@@ -534,6 +545,36 @@ impl Projeto {
                 let r = a.remove(1);
                 Func(a, Box::new(r), "apply")
             }
+            "util.function.UnaryOperator" => {
+                let a = args(1)?;
+                Func(a.clone(), Box::new(a[0].clone()), "apply")
+            }
+            "util.function.BinaryOperator" => {
+                let a = args(1)?;
+                Func(vec![a[0].clone(), a[0].clone()], Box::new(a[0].clone()), "apply")
+            }
+            "util.function.BiConsumer" => Func(args(2)?, Box::new(Nada), "accept"),
+            "util.function.BiPredicate" => Func(args(2)?, Box::new(Bool), "test"),
+            "util.function.BiFunction" => {
+                let mut a = args(3)?;
+                let r = a.remove(2);
+                Func(a, Box::new(r), "apply")
+            }
+            "util.function.ToIntFunction" => Func(args(1)?, Box::new(I32), "applyAsInt"),
+            "util.function.ToLongFunction" => Func(args(1)?, Box::new(I64), "applyAsLong"),
+            "util.function.ToDoubleFunction" => Func(args(1)?, Box::new(F64), "applyAsDouble"),
+            "util.function.IntFunction" => Func(vec![I32], Box::new(args(1)?.remove(0)), "apply"),
+            "util.function.BooleanSupplier" => Func(vec![], Box::new(Bool), "getAsBoolean"),
+            "util.function.IntSupplier" => Func(vec![], Box::new(I32), "getAsInt"),
+            "util.function.LongSupplier" => Func(vec![], Box::new(I64), "getAsLong"),
+            "util.function.DoubleSupplier" => Func(vec![], Box::new(F64), "getAsDouble"),
+            "util.function.IntConsumer" => Func(vec![I32], Box::new(Nada), "accept"),
+            "util.function.LongConsumer" => Func(vec![I64], Box::new(Nada), "accept"),
+            "util.function.DoubleConsumer" => Func(vec![F64], Box::new(Nada), "accept"),
+            "util.function.IntPredicate" => Func(vec![I32], Box::new(Bool), "test"),
+            "util.function.IntUnaryOperator" => Func(vec![I32], Box::new(I32), "applyAsInt"),
+            "util.function.IntBinaryOperator" => Func(vec![I32, I32], Box::new(I32), "applyAsInt"),
+            "util.function.DoubleUnaryOperator" => Func(vec![F64], Box::new(F64), "applyAsDouble"),
             "util.concurrent.CompletableFuture" => {
                 self.jogo.set(true);
                 L("Futuro", args(1)?)
@@ -581,6 +622,7 @@ impl Projeto {
             L("Pose", _) => "Pincel".into(),
             L("Campo", _) => "Rc<Campo>".into(),
             L("Fluxo", a) => format!("Fluxo<'static, {}>", self.rs(&a[0])),
+            L("Fila_", a) => format!("Lista<{}>", self.rs(&a[0])),
             L("Par", a) => format!("({}, {})", self.rs(&a[0]), self.rs(&a[1])),
             L(n, a) if a.is_empty() => n.to_string(),
             L(n, a) => format!("{n}<{}>", a.iter().map(|x| self.rs(x)).collect::<Vec<_>>().join(", ")),
@@ -639,10 +681,14 @@ impl Projeto {
     }
     /// Se dá para comparar e guardar em conjunto pelo valor.
     fn tem_hash(&self, t: &Ty) -> bool {
+        self.tem_hash_(t, &mut HashSet::new())
+    }
+    fn tem_hash_(&self, t: &Ty, vistos: &mut HashSet<usize>) -> bool {
         match t {
             F32 | F64 | Fun(_) | Func(..) | Ex(_) => false,
-            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Caminho" | "Option" | "Componente" | "Frase" | "Id") && a.iter().all(|x| self.tem_hash(x)),
-            Opt(x) => self.tem_hash(x),
+            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Mapa" | "Caminho" | "Option" | "Componente" | "Frase" | "Id") && a.iter().all(|x| self.tem_hash_(x, vistos)),
+            Opt(x) => self.tem_hash_(x, vistos),
+            Cls(i) if self.cs[*i].c.especie == Especie::Record && vistos.insert(*i) => self.campos(*i).iter().all(|c| self.campo_ty(*i, c).is_ok_and(|t| matches!(t, F32 | F64) || self.tem_hash_(&t, vistos))),
             _ => true,
         }
     }
@@ -658,7 +704,7 @@ impl Projeto {
                 self.campos(*i).iter().all(|c| self.campo_ty(*i, c).is_ok_and(|t| self.tem_texto_(&t, vistos)))
             }),
             Fun(_) | Func(..) | Nada | Vet(_) => false,
-            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Caminho" | "Montador" | "Valor" | "Versao") && a.iter().all(|x| self.tem_texto_(x, vistos)),
+            L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Mapa" | "Fila_" | "Caminho" | "Montador" | "Valor" | "Versao") && a.iter().all(|x| self.tem_texto_(x, vistos)),
             Opt(x) => self.tem_texto_(x, vistos),
             _ => true,
         }
@@ -724,7 +770,9 @@ impl Projeto {
             o += &format!("pub struct {nome};\n");
         } else {
             let rec = c.especie == Especie::Record;
-            if rec && campos.iter().all(|(_, t)| self.tem_hash(t)) {
+            let igual = rec && self.tem_hash(&Cls(i));
+            let real = campos.iter().any(|(_, t)| matches!(t, F32 | F64));
+            if igual && !real {
                 o += "#[derive(PartialEq, Eq, Hash)]\n";
             }
             o += &format!("pub struct {nome} {{\n");
@@ -736,6 +784,17 @@ impl Projeto {
                 o += &format!("    pub {}: {},\n", cobra(&f.nome), if f.fim { self.rs(t) } else { format!("RefCell<{}>", self.rs(t)) });
             }
             o += "}\n";
+            if igual && real {
+                // no Java, um record compara os números reais pelos bits
+                let um = |f: &Campo, t: &Ty, eu: &str| match t {
+                    F32 => format!("bits32({eu}.{})", cobra(&f.nome)),
+                    F64 => format!("bits64({eu}.{})", cobra(&f.nome)),
+                    _ => format!("{eu}.{}", cobra(&f.nome)),
+                };
+                let eq = campos.iter().map(|(f, t)| format!("{} == {}", um(f, t, "self"), um(f, t, "o"))).collect::<Vec<_>>().join(" && ");
+                let h = campos.iter().map(|(f, t)| format!("        std::hash::Hash::hash(&{}, h);\n", um(f, t, "self"))).collect::<String>();
+                o += &format!("impl PartialEq for {nome} {{\n    fn eq(&self, o: &Self) -> bool {{\n        {eq}\n    }}\n}}\nimpl Eq for {nome} {{}}\nimpl std::hash::Hash for {nome} {{\n    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {{\n{h}    }}\n}}\n");
+            }
             if !rec {
                 o += &format!("impl PartialEq for {nome} {{\n    fn eq(&self, o: &Self) -> bool {{\n        std::ptr::eq(self, o)\n    }}\n}}\nimpl Eq for {nome} {{}}\nimpl std::hash::Hash for {nome} {{\n    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {{\n        (self as *const Self as usize).hash(h)\n    }}\n}}\n");
             } else if self.tem_texto(&Cls(i)) {
@@ -751,7 +810,10 @@ impl Projeto {
         for f in c.campos.iter().filter(|x| x.estatico) {
             match self.constante(i, f, &mut p.usa) {
                 Ok(x) => o += &x,
-                Err(e) => p.avisos.push(format!("campo {}: {e}", f.nome)),
+                Err(e) => {
+                    self.mudou |= self.sem_const.insert(format!("{i}.{}", f.nome));
+                    p.avisos.push(format!("campo {}: {e}", f.nome))
+                }
             }
         }
         let mut c = c;
@@ -864,10 +926,11 @@ impl Projeto {
     }
 
     fn constante(&mut self, i: usize, f: &Campo, us: &mut BTreeSet<usize>) -> R<String> {
-        let n = &f.nome;
-        let vaga = format!("{i}.{n}");
+        let n = &f.nome.replace('$', "_");
+        let vaga = format!("{i}.{}", f.nome);
         let t = self.tipo(i, &f.tipo)?;
         let t = if f.fim { t } else { self.com_vaga(t, &vaga) };
+        usa(&t, us);
         let e = match &f.valor {
             Some(e) => e.clone(),
             None if f.fim => return Err("campo estático sem valor inicial".into()),
@@ -1125,7 +1188,7 @@ struct Local {
 /// Quantas expressões um método pode ter, contando as que são lidas mais de uma vez.
 const EXPRESSOES: usize = 300_000;
 /// Métodos do Java que devolvem uma vista: ela acompanha a coleção de onde saiu.
-const VISTAS: &[&str] = &["subList", "keySet", "reversed", "entrySet"];
+const VISTAS: &[&str] = &["subList", "keySet", "reversed", "entrySet", "values"];
 /// Métodos que só leem a coleção, na hora.
 const LEITURAS: &[&str] = &["size", "isEmpty", "contains", "stream", "forEach", "get", "getFirst", "getLast", "indexOf", "toString", "equals"];
 
@@ -1427,6 +1490,10 @@ impl<'a> Gera<'a> {
         }
         let Some(f) = info.c.campos.iter().find(|f| f.estatico && f.nome == n).cloned() else { return Ok(None) };
         self.tem(i)?;
+        if self.p.sem_const.contains(&format!("{i}.{n}")) {
+            return Err(format!("usa {}.{n}, que não foi convertido", self.p.cs[i].c.nome));
+        }
+        let n = &n.replace('$', "_");
         let t = self.p.tipo(i, &f.tipo)?;
         if !f.fim {
             // valor fixo do Java é calculado quando a classe carrega; aqui, na primeira vez que alguém usa
@@ -1434,7 +1501,7 @@ impl<'a> Gera<'a> {
                 return Err(format!("valor inicial que depende de {n}, que muda"));
             }
             self.usa.insert(i);
-            let vaga = format!("{i}.{n}");
+            let vaga = format!("{i}.{}", f.nome);
             return Ok(Some(V { vaga: Some(vaga.clone()), ..v(format!("{r}::{n}(valor_de)"), self.p.com_vaga(t, &vaga)) }));
         }
         if f.valor.is_none() {
@@ -1473,11 +1540,22 @@ impl<'a> Gera<'a> {
         match e {
             E::Nome(n) => (self.local(n).is_none() && n.starts_with(|c: char| c.is_uppercase()) && !self.dono_do_campo(n)).then(|| n.clone()),
             E::Campo(a, n) if n.starts_with(|c: char| c.is_uppercase()) => {
+                if let Some(p) = self.pacote(a) {
+                    return Some(format!("{p}.{n}"));
+                }
                 let a = self.nome_tipo(a)?;
                 let t = format!("{a}.{n}");
                 let i = self.p.acha(self.i, &a);
                 (self.p.acha(self.i, &t).is_some() || (i.is_none() && !n.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()))).then_some(t)
             }
+            _ => None,
+        }
+    }
+    /// `java.util` numa classe escrita com o nome completo.
+    fn pacote(&self, e: &E) -> Option<String> {
+        match e {
+            E::Nome(n) => (self.local(n).is_none() && n.chars().all(|c| c.is_ascii_lowercase()) && !self.dono_do_campo(n)).then(|| n.clone()),
+            E::Campo(a, n) => if n.starts_with(|c: char| c.is_uppercase()) { None } else { Some(format!("{}.{n}", self.pacote(a)?)) },
             _ => None,
         }
     }
@@ -1576,11 +1654,24 @@ impl<'a> Gera<'a> {
                     if let Some(i) = self.p.acha(self.i, &t) {
                         return self.estatico(i, n)?.ok_or_else(|| format!("não achei {t}.{n}"));
                     }
-                    return Ok(match (t.as_str(), n.as_str()) {
+                    return Ok(match (t.strip_prefix("java.lang.").unwrap_or(&t), n.as_str()) {
                         ("Integer", "MAX_VALUE") => v("i32::MAX", I32),
                         ("Integer", "MIN_VALUE") => v("i32::MIN", I32),
                         ("Long", "MAX_VALUE") => v("i64::MAX", I64),
                         ("Long", "MIN_VALUE") => v("i64::MIN", I64),
+                        ("Float", "NaN" | "POSITIVE_INFINITY" | "NEGATIVE_INFINITY" | "MAX_VALUE" | "MIN_NORMAL" | "MIN_VALUE") | ("Double", "NaN" | "POSITIVE_INFINITY" | "NEGATIVE_INFINITY" | "MAX_VALUE" | "MIN_NORMAL" | "MIN_VALUE") => {
+                            let (r, t) = if t.ends_with("Float") { ("f32", F32) } else { ("f64", F64) };
+                            v(match n.as_str() {
+                                "NaN" => format!("{r}::NAN"),
+                                "POSITIVE_INFINITY" => format!("{r}::INFINITY"),
+                                "NEGATIVE_INFINITY" => format!("{r}::NEG_INFINITY"),
+                                "MAX_VALUE" => format!("{r}::MAX"),
+                                "MIN_NORMAL" => format!("{r}::MIN_POSITIVE"),
+                                _ => format!("{r}::from_bits(1)"),
+                            }, t)
+                        }
+                        ("Boolean", "TRUE" | "FALSE") => v(n.to_lowercase(), Bool),
+                        ("Math", "PI" | "E") => v(format!("std::f64::consts::{n}"), F64),
                         ("NeoForge", "EVENT_BUS") => v("Eventos", L("Eventos", vec![])),
                         ("FormattedCharSequence", "EMPTY") => v("Frase::default()", L("Frase", vec![])),
                         ("CommonComponents", _) => {
@@ -1677,7 +1768,14 @@ impl<'a> Gera<'a> {
                     (x, y) if x.num() && y.num() => maior(x, y),
                     (x, y) => return Err(format!("escolha entre {} e {}", self.p.nome(x), self.p.nome(y))),
                 };
-                let (a, b) = (self.conv(a, &t, None)?, self.conv(b, &t, None)?);
+                let (mut a, mut b) = (self.conv(a, &t, None)?, self.conv(b, &t, None)?);
+                if t.num() {
+                    // `(if x { 0 } else { 1 }).metodo()` não diz ao Rust que número é
+                    let r = self.p.rs(&t);
+                    for x in [&mut a, &mut b].into_iter().filter(|x| x.trim_start_matches('-').bytes().all(|b| b.is_ascii_digit())) {
+                        *x += &format!("_{r}");
+                    }
+                }
                 v(format!("(if {c} {{ {a} }} else {{ {b} }})"), t)
             }
             E::Cast(t, a) => {
@@ -1976,13 +2074,19 @@ impl<'a> Gera<'a> {
             return Err("função com outro número de parâmetros".into());
         }
         self.escopos.push(HashMap::new());
-        let ps: Vec<String> = ps.iter().zip(ts).map(|(n, t)| {
-            let (n, t, _) = self.declara(n, t.clone());
-            format!("{n}: {}", self.p.rs(&t))
+        let mut talvez = vec![];
+        let ps: Vec<String> = ps.iter().zip(ts).map(|(n, de)| {
+            let (n, t, _) = self.declara(n, de.clone());
+            if t != *de {
+                // o código compara com null algo que quem chama nunca manda null
+                talvez.push(format!("let {n}: {} = Some({n});", self.p.rs(&t)));
+            }
+            format!("{n}: {}", self.p.rs(de))
         }).collect();
         self.tenta.push(None);
         self.fecho += 1;
         let ant = (std::mem::replace(&mut self.volta, volta), std::mem::replace(&mut self.vaga_volta, vaga), std::mem::take(&mut self.o), std::mem::take(&mut self.lacos));
+        talvez.iter().for_each(|x| self.l(x));
         let c_e_expr = matches!(c, S::Rende(_));
         let r = match c {
             S::Rende(x) => (|| {
@@ -2471,10 +2575,27 @@ impl<'a> Gera<'a> {
         let x = self.expr(e, esp)?;
         let x = self.cheio(x);
         match &x.t {
-            L("Lista" | "Conjunto" | "Colecao", a) => Ok((format!("{}.itens()", x.c), a[0].clone())),
+            L("Lista" | "Conjunto" | "Colecao" | "Fila_", a) => Ok((format!("{}.itens()", x.c), a[0].clone())),
             Vet(a) => Ok((format!("{}.itens()", x.c), (**a).clone())),
             t => Err(format!("esperava uma coleção, veio {}", self.p.nome(t))),
         }
+    }
+    /// Os pares de um mapa: o `Vec`, o tipo da chave e o do valor.
+    fn pares_de(&mut self, e: &E, esp: Option<&Ty>) -> R<(String, Ty, Ty)> {
+        let x = self.expr(e, esp)?;
+        let x = self.cheio(x);
+        match &x.t {
+            L("Mapa", a) => Ok((format!("{}.pares()", x.c), a[0].clone(), a[1].clone())),
+            t => Err(format!("esperava um mapa, veio {}", self.p.nome(t))),
+        }
+    }
+    /// Qual construtor de `Mapa` dá a ordem da classe `f` do Java.
+    fn ordem_do_mapa(&self, f: &str, k: &Ty) -> R<&'static str> {
+        Ok(match f.rsplit('.').next() {
+            Some("TreeMap" | "EnumMap") if matches!(k, Str | Bool | F32 | F64) || k.num() || (matches!(k, Cls(_)) && self.eh_enum(k)) => "ordenado",
+            Some("TreeMap" | "EnumMap") => return Err(format!("mapa em ordem com chaves {}", self.p.nome(k))),
+            _ => "novo",
+        })
     }
     fn opcoes(&self, args: Args) -> R<Vec<String>> {
         args.iter().map(|a| match a {
@@ -2545,7 +2666,7 @@ impl<'a> Gera<'a> {
             Some(L(_, a)) => a.get(k).cloned(),
             _ => None,
         };
-        let f = self.p.fqn_lib(self.i, t);
+        let f = if t.starts_with("java.") { t.to_string() } else { self.p.fqn_lib(self.i, t) };
         if f.starts_with("net.minecraft.") {
             self.p.jogo.set(true);
         }
@@ -2719,6 +2840,13 @@ impl<'a> Gera<'a> {
             }
             ("lang.Math", "clamp", [a, b, c]) => {
                 let x = self.expr(a, None)?;
+                let (tb, tc) = (self.expr(b, None)?.t, self.expr(c, None)?.t);
+                let t = maior(&maior(&x.t, &tb), &tc);
+                if matches!(t, F32 | F64) && x.t.num() && tb.num() && tc.num() {
+                    let (x, b, c) = (self.conv(x, &F64, None)?, self.como(b, &t)?, self.como(c, &t)?);
+                    let c = self.falha(format!("limita_real({x}, {b}, {c})"));
+                    return Ok(v(if t == F32 { format!("({c} as f32)") } else { c }, t));
+                }
                 if !matches!(x.t, I8 | I16 | U16 | I32 | I64) {
                     return Err("Math.clamp de número real".into());
                 }
@@ -2793,11 +2921,162 @@ impl<'a> Gera<'a> {
                 let (a, b) = (self.expr(a, None)?, self.expr(b, None)?);
                 let (a, b) = (self.cheio(a), self.cheio(b));
                 let t = maior(&a.t, &b.t);
-                if !a.t.num() || !b.t.num() || matches!(t, F32 | F64) {
-                    return Err(format!("Math.{n} de número real"));
+                if !a.t.num() || !b.t.num() {
+                    return Err(format!("Math.{n} de outra coisa"));
                 }
                 let r = self.p.rs(&t);
+                if matches!(t, F32 | F64) {
+                    let (a, b) = (self.conv(a, &F64, None)?, self.conv(b, &F64, None)?);
+                    let c = format!("{}({a}, {b})", if n == "max" { "maior" } else { "menor" });
+                    return Ok(v(if t == F32 { format!("({c} as f32)") } else { c }, t));
+                }
                 v(format!("({} as {r}).{n}({})", self.conv(a, &t, None)?, self.conv(b, &t, None)?), t)
+            }
+            ("lang.Math" | "lang.StrictMath", "abs" | "signum", [a]) => {
+                let x = self.expr(a, None)?;
+                let x = self.cheio(x);
+                let t = if matches!(x.t, I8 | I16 | U16) { I32 } else { x.t.clone() };
+                let r = self.p.rs(&t);
+                let c = self.conv(x, &t, None)?;
+                match (&t, n) {
+                    (F32 | F64, "abs") => v(format!("{r}::abs({c})"), t),
+                    (F32 | F64, _) => v(if t == F32 { format!("(sinal({c} as f64) as f32)") } else { format!("sinal({c})") }, t),
+                    (I32 | I64, "abs") => v(format!("({c} as {r}).wrapping_abs()"), t),
+                    _ => return Err(format!("Math.{n} com esse tipo")),
+                }
+            }
+            ("lang.Math" | "lang.StrictMath", "sqrt" | "cbrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "expm1" | "log" | "log10" | "log1p" | "floor" | "ceil" | "rint", [a]) => {
+                let a = self.como(a, &F64)?;
+                let m = match n {
+                    "expm1" => "exp_m1",
+                    "log" => "ln",
+                    "log1p" => "ln_1p",
+                    "rint" => "round_ties_even",
+                    _ => n,
+                };
+                v(format!("f64::{m}({a})"), F64)
+            }
+            ("lang.Math" | "lang.StrictMath", "pow" | "atan2" | "hypot", [a, b]) => {
+                let (a, b) = (self.como(a, &F64)?, self.como(b, &F64)?);
+                // no Java, 1 elevado a NaN dá NaN
+                v(if n == "pow" { format!("eleva({a}, {b})") } else { format!("f64::{n}({a}, {b})") }, F64)
+            }
+            ("lang.Math", "toRadians" | "toDegrees", [a]) => {
+                let a = self.como(a, &F64)?;
+                v(format!("({a} * {})", if n == "toRadians" { "0.017453292519943295" } else { "57.29577951308232" }), F64)
+            }
+            ("lang.Math", "floorMod" | "floorDiv", [a, b]) => {
+                let (x, y) = (self.expr(a, None)?, self.expr(b, None)?);
+                let (x, y) = (self.cheio(x), self.cheio(y));
+                let cabe = |t: &Ty| matches!(t, I8 | I16 | U16 | I32 | I64);
+                if !cabe(&x.t) || !cabe(&y.t) {
+                    return Err(format!("Math.{n} de número real"));
+                }
+                let t = if n == "floorMod" && y.t != I64 { I32 } else { maior(&x.t, &y.t) };
+                let (x, y) = (self.conv(x, &I64, None)?, self.conv(y, &I64, None)?);
+                let c = self.falha(format!("{}({x}, {y})", if n == "floorMod" { "resto_piso" } else { "divide_piso" }));
+                v(if t == I32 { format!("({c} as i32)") } else { c }, t)
+            }
+            ("lang.Float" | "lang.Double", "isNaN" | "isInfinite" | "isFinite", [a]) => {
+                let t = if f.ends_with("Float") { F32 } else { F64 };
+                let a = self.como(a, &t)?;
+                v(format!("{}::{}({a})", self.p.rs(&t), match n { "isNaN" => "is_nan", "isFinite" => "is_finite", _ => "is_infinite" }), Bool)
+            }
+            ("lang.Float" | "lang.Double", "parseFloat" | "parseDouble", [a]) => {
+                let (a, t) = (self.txt(a)?, if f.ends_with("Float") { F32 } else { F64 });
+                v(self.falha(format!("le_real::<{}>({a})", self.p.rs(&t))), t)
+            }
+            ("lang.Float" | "lang.Double" | "lang.Integer" | "lang.Long" | "lang.Boolean", "compare", [a, b]) => {
+                let t = self.p.tipo(self.i, &TipoJ { nome: f.clone(), args: vec![], dims: 0 })?;
+                let (a, b) = (self.como(a, &t)?, self.como(b, &t)?);
+                v(format!("(<{} as Ordenavel>::ordem(&{a}, &{b}) as i32)", self.p.rs(&t)), I32)
+            }
+            ("lang.Integer" | "lang.Long" | "lang.Float" | "lang.Double", "sum" | "max" | "min", [a, b]) => {
+                let t = self.p.tipo(self.i, &TipoJ { nome: f.clone(), args: vec![], dims: 0 })?;
+                let volta = |e: &E| E::Cast(TipoJ { nome: f.clone(), args: vec![], dims: 0 }, Box::new(e.clone()));
+                if n == "sum" {
+                    let (a, b) = (self.como(a, &t)?, self.como(b, &t)?);
+                    return Ok(v(if matches!(t, F32 | F64) { format!("({a} + {b})") } else { format!("({a} as {}).wrapping_add({b})", self.p.rs(&t)) }, t));
+                }
+                return self.fixa("java.lang.Math", n, &[volta(a), volta(b)], esp);
+            }
+            ("lang.Character", "isDigit" | "isWhitespace", [a]) => {
+                let a = self.como(a, &I32)?;
+                v(format!("{}({a})", if n == "isDigit" { "eh_algarismo" } else { "eh_espaco" }), Bool)
+            }
+            ("lang.ThreadLocal", "withInitial", [g]) => {
+                let t = match item(0) {
+                    Some(t) => t,
+                    None => self.anonima(g, &[], None, None)?.2,
+                };
+                let g = self.como(g, &Func(vec![], Box::new(t.clone()), "get"))?;
+                v(format!("{{ let f = {g}; DaLinha::novo(move || f()) }}"), L("DaLinha", vec![t]))
+            }
+            ("util.Collections", "emptyList" | "emptySet", []) => return self.fixa(if n == "emptyList" { "java.util.List" } else { "java.util.Set" }, "of", &[], esp),
+            ("util.Collections", "emptyMap", []) => return self.fixa("java.util.Map", "of", &[], esp),
+            ("util.Collections", "unmodifiableList" | "unmodifiableSet" | "unmodifiableMap", [a]) => {
+                let x = self.expr(a, esp)?;
+                let x = self.cheio(x);
+                if x.t.copia() || !matches!((&x.t, n), (L("Lista", _), "unmodifiableList") | (L("Conjunto", _), "unmodifiableSet") | (L("Mapa", _), "unmodifiableMap")) {
+                    return Err(format!("Collections.{n} de {}", self.p.nome(&x.t)));
+                }
+                v(format!("{}.so_leitura()", x.c), x.t)
+            }
+            ("util.Collections", "reverse", [a]) => {
+                let x = self.expr(a, None)?;
+                let x = self.cheio(x);
+                if !matches!(x.t, L("Lista", _)) {
+                    return Err("Collections.reverse de outra coisa".into());
+                }
+                v(self.falha(format!("{}.vira()", x.c)), Nada)
+            }
+            ("util.Collections", "sort", [a, r @ ..]) if r.len() < 2 => return self.chamada(Some(a), "sort", &[r.first().cloned().unwrap_or(E::Nulo)], None),
+            ("util.Arrays", "fill", [a, b]) => {
+                let x = self.expr(a, None)?;
+                let x = self.cheio(x);
+                let Vet(t) = x.t.clone() else { return Err("Arrays.fill de outra coisa".into()) };
+                v(format!("{}.enche({})", x.c, self.como(b, &t)?), Nada)
+            }
+            ("util.Map", "copyOf", [a]) => {
+                let (c, k, w) = self.pares_de(a, esp)?;
+                v(format!("Mapa::fixo({c})"), L("Mapa", vec![k, w]))
+            }
+            ("util.Objects", "equals", [a, b]) => {
+                let (x, y) = (self.expr(a, None)?, self.expr(b, None)?);
+                let t = if x.t == Nulo { y.t.sem_opt().clone() } else { x.t.sem_opt().clone() };
+                if !self.p.tem_hash(&t) || t == L("Frase", vec![]) || (y.t != Nulo && y.t.sem_opt() != &t) {
+                    return Err(format!("Objects.equals entre {} e {}", self.p.nome(&x.t), self.p.nome(&y.t)));
+                }
+                let t = t.com_opt();
+                v(format!("({} == {})", self.conv(x, &t, None)?, self.conv(y, &t, None)?), Bool)
+            }
+            ("util.Objects", "requireNonNullElse", [a, b]) => {
+                let x = self.expr(a, esp)?;
+                let Opt(t) = x.t.clone() else {
+                    // se nunca é null, o segundo valor só é calculado
+                    if !pura(b) {
+                        return Err("Objects.requireNonNullElse com um valor calculado".into());
+                    }
+                    return Ok(x);
+                };
+                let b = self.como(b, &t)?;
+                v(format!("ou({}, {b})", self.dono(x)), *t)
+            }
+            ("util.Objects", "nonNull" | "isNull", [a]) => return self.bin(if n == "nonNull" { "!=" } else { "==" }, a, &E::Nulo),
+            ("util.Objects", "requireNonNull", [a, m]) => {
+                let x = self.expr(a, esp)?;
+                match x.t.clone() {
+                    Opt(t) => {
+                        let m = self.expr(m, Some(&Str))?;
+                        if m.t.sem_opt() != &Str {
+                            return Err("Objects.requireNonNull com uma função".into());
+                        }
+                        let m = self.conv(m, &Str.com_opt(), None)?;
+                        let c = self.dono(x);
+                        v(self.falha(format!("{{ let aviso = {m}; {c}.ok_or_else(|| Ex::nova(\"java.lang.NullPointerException\", aviso)) }}")), *t)
+                    }
+                    _ => x,
+                }
             }
             ("util.Objects", "requireNonNull", [a]) => {
                 let x = self.expr(a, esp)?;
@@ -2814,6 +3093,7 @@ impl<'a> Gera<'a> {
                 v(self.falha(format!("dorme({a})")), Nada)
             }
             ("lang.Thread", "currentThread", []) => v("()", L("Linha_", vec![])),
+            ("lang.System", "nanoTime", []) => v("nanos()", I64),
             ("lang.System", "currentTimeMillis", []) => v("(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))", I64),
             _ => return Err(format!("usa {t}.{n}{}", self.p.origem(self.i, t))),
         })
@@ -2986,6 +3266,8 @@ impl<'a> Gera<'a> {
                 self.utf8(a)?;
                 v(format!("bytes({s})"), Vet(Box::new(I8)))
             }
+            (Str, "toCharArray", []) => v(format!("Vetor::de({c}.encode_utf16().collect::<Vec<u16>>())"), Vet(Box::new(U16))),
+            (Vet(_), "clone", []) => v(format!("Vetor::de({c}.itens())"), t.clone()),
             (Str, "chars", []) => v(format!("letras({s})"), L("Fluxo", vec![I32])),
             (Ex(_), "getMessage", []) => v(format!("{c}.msg.clone()"), Str.com_opt()),
             (Ex(_), "printStackTrace", []) => v(format!("eprintln!(\"{{}}\", {c}.texto())"), Nada),
@@ -3069,7 +3351,88 @@ impl<'a> Gera<'a> {
                     ("isEmpty", []) => v(format!("({c}.tam() == 0)"), Bool),
                     ("entrySet", []) => v(format!("Lista::fixa({c}.pares())"), L("Lista", vec![L("Par", vec![k, w])])),
                     ("clear", []) => v(self.falha(format!("{c}.limpa()")), Nada),
+                    ("putIfAbsent", [a, b]) => {
+                        let (a, b) = (self.como(a, &k)?, self.como(b, &w)?);
+                        v(self.falha(format!("{c}.poe_se_falta({a}, {b})")), w.com_opt())
+                    }
+                    ("computeIfAbsent", [a, f]) => {
+                        let a = self.como(a, &k)?;
+                        let f = self.fecho(f, &[k], Some(w.clone()))?.0;
+                        v(self.falha(format!("{c}.cria({a}, {f})")), w)
+                    }
+                    ("merge", [a, b, f]) => {
+                        let (a, b) = (self.como(a, &k)?, self.como(b, &w)?);
+                        let f = self.fecho(f, &[w.clone(), w.clone()], Some(w.clone()))?.0;
+                        v(self.falha(format!("{c}.mistura({a}, {b}, {f})")), w)
+                    }
+                    ("putAll", [a]) => {
+                        let (p, x, y) = self.pares_de(a, None)?;
+                        if (&x, &y) != (&k, &w) {
+                            return Err("putAll com itens de outro tipo".into());
+                        }
+                        v(self.falha(format!("{c}.poe_todos({p})")), Nada)
+                    }
+                    ("forEach", [f]) => {
+                        let f = self.fecho(f, &[k, w], Some(Nada))?.0;
+                        v(self.falha(format!("Fluxo::de({c}.pares()).cada(|(a, b)| ({f})(a, b))")), Nada)
+                    }
+                    ("values", []) => v(format!("Lista::fixa({c}.valores())"), L("Lista", vec![w])),
+                    ("containsValue", [a]) if self.p.tem_hash(&w) => v(format!("{c}.valores().contains(&{})", self.como(a, &w)?), Bool),
+                    ("firstKey" | "lastKey", []) => v(self.falha(format!("{c}.chave_da_ponta({})", n == "lastKey")), k),
                     ("keySet", []) => v(format!("{c}.chaves()"), L("Conjunto", vec![k])),
+                    _ => return Err(nao(self)),
+                }
+            }
+            (L("Atomo", a), _, _) => {
+                let i = a[0].clone();
+                let r = self.p.rs(&i);
+                match (n, args) {
+                    ("get" | "getPlain" | "getAcquire" | "intValue" | "longValue", []) => v(format!("{c}.le()"), i),
+                    ("set" | "lazySet" | "setPlain" | "setRelease", [a]) => v(format!("{{ {c}.troca({}); }}", self.como(a, &i)?), Nada),
+                    ("getAndSet", [a]) => v(format!("{c}.troca({})", self.como(a, &i)?), i),
+                    ("incrementAndGet" | "decrementAndGet" | "getAndIncrement" | "getAndDecrement", []) if i.num() => {
+                        let m = if n.contains("ncrement") && !n.contains("ecrement") { "wrapping_add" } else { "wrapping_sub" };
+                        v(format!("{{ let antes = {c}.le(); let depois = {r}::{m}(antes, 1); {c}.troca(depois); {} }}", if n.starts_with("get") { "antes" } else { "depois" }), i)
+                    }
+                    ("addAndGet" | "getAndAdd", [a]) if i.num() => {
+                        let a = self.como(a, &i)?;
+                        v(format!("{{ let mais = {a}; let antes = {c}.le(); let depois = {r}::wrapping_add(antes, mais); {c}.troca(depois); {} }}", if n.starts_with("get") { "antes" } else { "depois" }), i)
+                    }
+                    ("compareAndSet", [a, b]) => {
+                        let (a, b) = (self.como(a, &i)?, self.como(b, &i)?);
+                        v(format!("{{ let (de, para) = ({a}, {b}); let deu = {c}.le() == de; if deu {{ {c}.troca(para); }} deu }}"), Bool)
+                    }
+                    _ => return Err(nao(self)),
+                }
+            }
+            (L("DaLinha", _), "get", []) => v(self.falha(format!("{c}.le()")), { let L(_, a) = t else { unreachable!() }; a[0].clone() }),
+            (L("DaLinha", a), "set", [x]) => v(format!("{c}.poe({})", self.como(x, &a[0])?), Nada),
+            (L("DaLinha", _), "remove", []) => v(format!("{c}.limpa()"), Nada),
+            (L("Fila_", a), _, _) => {
+                let i = a[0].clone();
+                let fim = matches!(n, "peekLast" | "pollLast");
+                match (n, args) {
+                    ("offer" | "offerLast" | "add", [a]) => {
+                        let a = self.como(a, &i)?;
+                        v(self.falha(format!("{c}.poe({a})")), Bool)
+                    }
+                    ("addLast", [a]) => {
+                        let a = self.como(a, &i)?;
+                        v(format!("{{ {}; }}", self.falha(format!("{c}.poe({a})"))), Nada)
+                    }
+                    ("push" | "addFirst", [a]) => v(format!("{c}.poe_na_frente({})", self.como(a, &i)?), Nada),
+                    ("peek" | "peekFirst" | "peekLast", []) => v(format!("{c}.ponta({fim})"), i.com_opt()),
+                    ("poll" | "pollFirst" | "pollLast", []) => v(format!("{c}.tira_ponta({fim})"), i.com_opt()),
+                    ("pop" | "remove" | "removeFirst", []) => v(self.falha(format!("{c}.tira_primeiro()")), i),
+                    ("removeLast" | "getFirst" | "element" | "getLast", []) => {
+                        let m = match n {
+                            "removeLast" => "tira_ultimo",
+                            "getLast" => "ultimo",
+                            _ => "primeiro",
+                        };
+                        v(self.falha(format!("{c}.{m}()")), i)
+                    }
+                    ("size" | "isEmpty" | "clear" | "contains" | "forEach" | "stream" | "addAll" | "removeIf", _) => return self.colecao(&c, &L("Lista", vec![i.clone()]), &i, n, args),
                     _ => return Err(nao(self)),
                 }
             }
@@ -3208,10 +3571,14 @@ impl<'a> Gera<'a> {
     /// Um `Comparator`, como a conta que compara `a` e `b`.
     fn compara(&mut self, f: &E, t: &Ty) -> R<String> {
         let nao = || Err("Comparator que o tradutor não conhece".to_string());
+        if let E::Lambda(..) | E::Ref(..) = f {
+            let f = self.fecho(f, &[t.clone(), t.clone()], Some(I32))?.0;
+            return Ok(format!("{{ let f = {f}; f(a.clone(), b.clone())?.cmp(&0) }}"));
+        }
         let E::Chama(Some(a), n, args) = f else { return nao() };
         let base = self.nome_tipo(a).as_deref() == Some("Comparator");
         let ordem = |g: &Self, t: &Ty, p: &str, q: &str| match t {
-            Str | Bool | I8 | I16 | U16 | I32 | I64 => Ok(format!("<{} as Ordenavel>::ordem({p}, {q})", g.p.rs(t))),
+            Str | Bool | I8 | I16 | U16 | I32 | I64 | F32 | F64 => Ok(format!("<{} as Ordenavel>::ordem({p}, {q})", g.p.rs(t))),
             t if matches!(t, Cls(_)) && g.eh_enum(t) => Ok(format!("Ordenavel::ordem({p}, {q})")),
             _ => Err(format!("ordena por {}", g.p.nome(t))),
         };
@@ -3224,8 +3591,14 @@ impl<'a> Gera<'a> {
         let Some(k) = n.strip_prefix(if base { "comparing" } else { "thenComparing" }) else { return nao() };
         let c = match args.as_slice() {
             [f @ E::Chama(..)] if !base => self.compara(f, t)?,
-            [f @ (E::Lambda(..) | E::Ref(..)), r @ ..] if matches!(k, "" | "Int" | "Long") => {
-                let (f, k) = self.fecho(f, std::slice::from_ref(t), None)?;
+            [f @ (E::Lambda(..) | E::Ref(..)), r @ ..] if matches!(k, "" | "Int" | "Long" | "Double") => {
+                let volta = match k {
+                    "Int" => Some(I32),
+                    "Long" => Some(I64),
+                    "Double" => Some(F64),
+                    _ => None,
+                };
+                let (f, k) = self.fecho(f, std::slice::from_ref(t), volta)?;
                 let o = match r {
                     [] => ordem(self, &k, "&p", "&q")?,
                     [E::Campo(a, x)] if k == Str && x == "CASE_INSENSITIVE_ORDER" && **a == E::Nome("String".into()) => "sem_caixa(&p, &q)".into(),
@@ -3268,6 +3641,15 @@ impl<'a> Gera<'a> {
                 v(self.falha(format!("{c}.{}({a})", if n == "addAll" { "poe_todos" } else { "tira_todos" })), Bool)
             }
             ("clear", []) => v(self.falha(format!("{c}.limpa()")), Nada),
+            ("removeIf", [f]) => {
+                let f = self.fecho(f, &[i.clone()], Some(Bool))?.0;
+                v(self.falha(format!("{c}.tira_se({f})")), Bool)
+            }
+            ("sort", [f]) if lista => {
+                let natural = E::Chama(Some(Box::new(E::Nome("Comparator".into()))), "naturalOrder".into(), vec![]);
+                let (f, r) = (self.compara(if *f == E::Nulo { &natural } else { f }, i)?, self.p.rs(i));
+                v(self.falha(format!("{c}.ordena(|a: &{r}, b: &{r}| -> J<std::cmp::Ordering> {{ Ok({f}) }})")), Nada)
+            }
             // solto é a posição; na caixa, ou long, é o item
             ("remove", [a]) if lista && matches!(self.expr(a, None)?.t.sem_opt(), I8 | I16 | U16 | I32) && self.em_caixa(a) != Some(true) => {
                 if i.num() && self.em_caixa(a).is_none() {
@@ -3390,10 +3772,31 @@ impl<'a> Gera<'a> {
                     _ => v(format!("Conjunto::<{r}>::novo({c})"), L("Conjunto", vec![x])),
                 }
             }
-            ("util.HashMap" | "util.LinkedHashMap", []) => {
+            ("util.HashMap" | "util.LinkedHashMap" | "util.concurrent.ConcurrentHashMap" | "util.TreeMap" | "util.EnumMap", [a]) if !matches!(a, E::Int(0..) | E::ClasseDe(_)) => {
+                let alvo = item(self, 0).zip(item(self, 1)).map(|(a, b)| L("Mapa", vec![a, b]));
+                let (c, k, w) = self.pares_de(a, alvo.as_ref())?;
+                v(format!("Mapa::{}({c})", self.ordem_do_mapa(&f, &k)?), L("Mapa", vec![k, w]))
+            }
+            ("util.HashMap" | "util.LinkedHashMap" | "util.concurrent.ConcurrentHashMap" | "util.TreeMap" | "util.EnumMap", a) if a.is_empty() || !f.ends_with("TreeMap") => {
+                if a.len() > 1 {
+                    return Err(format!("new {} com esses argumentos", t.nome));
+                }
                 let (a, b) = (item(self, 0), item(self, 1));
                 let (a, b) = a.zip(b).ok_or_else(|| format!("new {} sem dizer o tipo", t.nome))?;
-                v(format!("Mapa::<{}, {}>::novo(vec![])", self.p.rs(&a), self.p.rs(&b)), L("Mapa", vec![a, b]))
+                v(format!("Mapa::<{}, {}>::{}(vec![])", self.p.rs(&a), self.p.rs(&b), self.ordem_do_mapa(&f, &a)?), L("Mapa", vec![a, b]))
+            }
+            ("util.ArrayDeque" | "util.concurrent.ConcurrentLinkedQueue" | "util.concurrent.ConcurrentLinkedDeque" | "util.concurrent.CopyOnWriteArrayList", [] | [E::Int(0..)]) => {
+                let x = item(self, 0).ok_or_else(|| format!("new {} sem dizer o tipo", t.nome))?;
+                v(format!("Lista::<{}>::nova(vec![])", self.p.rs(&x)), L(if f.ends_with("CopyOnWriteArrayList") { "Lista" } else { "Fila_" }, vec![x]))
+            }
+            ("util.concurrent.atomic.AtomicInteger" | "util.concurrent.atomic.AtomicLong" | "util.concurrent.atomic.AtomicBoolean", a) if a.len() < 2 => {
+                let x = if f.ends_with("Integer") { I32 } else if f.ends_with("Long") { I64 } else { Bool };
+                let a = match a {
+                    [a] => self.como(a, &x)?,
+                    _ if x == Bool => "false".into(),
+                    _ => "0".into(),
+                };
+                v(format!("Atomo::<{}>::novo({a})", self.p.rs(&x)), L("Atomo", vec![x]))
             }
             ("util.zip.ZipFile", [a]) => {
                 self.p.pacotes.set(true);
@@ -3714,7 +4117,8 @@ impl<'a> Gera<'a> {
                     E::Un(o, a) | E::Pos(o, a) if o == "++" || o == "--" => self.atrib(if o == "++" { "+=" } else { "-=" }, a, &E::Int(1))?.0,
                     E::Chama(..) | E::Novo(..) => {
                         let x = self.expr(e, None)?;
-                        self.fecha(x).c
+                        // o valor de uma variável, sozinho, sairia dela
+                        if x.lugar { format!("let _ = &{}", x.c) } else { self.fecha(x).c }
                     }
                     _ => return Err("comando que não conheço".into()),
                 };

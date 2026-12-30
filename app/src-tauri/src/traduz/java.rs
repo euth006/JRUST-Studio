@@ -787,9 +787,14 @@ impl P {
                 S::Escolhe(e, self.casos()?)
             }
             "synchronized" if self.eh_op(0, "(") => {
-                self.entre()?;
-                self.bloco()?;
-                S::Fora("synchronized".into())
+                // o mod convertido roda numa linha só: a tranca nunca está ocupada
+                match self.entre()? {
+                    E::Nome(_) | E::Este | E::ClasseDe(_) | E::Campo(..) => S::Bloco(self.bloco()?),
+                    _ => {
+                        self.bloco()?;
+                        S::Fora("synchronized num objeto que acabou de ser calculado".into())
+                    }
+                }
             }
             "assert" => {
                 // o jogo roda com as conferências desligadas: a condição nem é calculada
