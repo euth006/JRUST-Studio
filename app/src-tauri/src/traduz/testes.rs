@@ -1072,6 +1072,13 @@ fn vetor_com_dimensoes_demais_e_recusado_logo() {
 }
 #[test]
 fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
+    let falta = |a: &str| a.lines().filter(|l| l.contains("NÃO CONVERTIDO") || l.contains("não convertido,")).map(String::from).collect::<Vec<_>>();
+    // com todas juntas, nada fica de fora
+    let todas: String = MODELOS.iter().map(|m| format!("import {}; ", m.1.split(' ').next().unwrap())).collect();
+    let t = so_traduz(&[("m.U", &format!("package m; {todas} class U {{ }}"))], true);
+    for (n, ..) in MODELOS {
+        assert_eq!(falta(&t.arquivos[&format!("src/bibliotecas/{n}.rs")]), [""; 0], "{n}");
+    }
     for (n, nomes, fonte) in MODELOS {
         let java = format!("package m; import {}; class U {{ }}", nomes.split(' ').next().unwrap());
         let a = java::le(&java).unwrap();
@@ -1080,8 +1087,9 @@ fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
         assert!(sem.is_empty(), "{sem:#?}");
         let t = so_traduz(&[("m.U", &java)], true);
         let a = &t.arquivos[&format!("src/bibliotecas/{n}.rs")];
-        let falta: Vec<&str> = a.lines().filter(|l| l.contains("NÃO CONVERTIDO") || l.contains("não convertido,")).collect();
-        assert!(falta.is_empty(), "{n}: {falta:#?}");
+        // sozinha, só pode faltar o método que usa outra delas, e que o mod não teria como chamar sem a outra
+        let falta: Vec<_> = falta(a).into_iter().filter(|l| !["PoseStack", "Vector3f", "Axis", "Quaternionfc"].iter().any(|t| l.contains(t))).collect();
+        assert_eq!(falta, [""; 0], "{n}");
         // a licença de quem escreveu vai junto com o código
         assert_eq!(fonte.contains("Copyright"), a.contains("Copyright"), "{n}");
         assert_eq!(t.classes.len(), 1);
@@ -1267,9 +1275,9 @@ fn itens_do_neoforge_entram_no_jogo() {
     assert_eq!(motivos(&c), Vec::<String>::new());
     assert_eq!(
         s,
-        r#"Id("n", "varinha") DadosDoItem { id: Some(Id("n", "varinha")), pilha: Some(1), uso: Some(64), raridade: Some(Rare), comida: None, sem_fogo: true, espera: None }
-Id("n", "rubi") DadosDoItem { id: Some(Id("n", "rubi")), pilha: Some(16), uso: None, raridade: None, comida: None, sem_fogo: false, espera: None }
-Id("n", "bolo") DadosDoItem { id: Some(Id("n", "bolo")), pilha: None, uso: None, raridade: None, comida: Some(Comida { fome: 4, modificador: 0.3, sempre: true }), sem_fogo: false, espera: None }
+        r#"Id("n", "varinha") DadosDoItem { id: Some(Id("n", "varinha")), pilha: Some(1), uso: Some(64), raridade: Some(Rare), comida: None, sem_fogo: true, espera: None, veste: None }
+Id("n", "rubi") DadosDoItem { id: Some(Id("n", "rubi")), pilha: Some(16), uso: None, raridade: None, comida: None, sem_fogo: false, espera: None, veste: None }
+Id("n", "bolo") DadosDoItem { id: Some(Id("n", "bolo")), pilha: None, uso: None, raridade: None, comida: Some(Comida { fome: 4, modificador: 0.3, sempre: true }), sem_fogo: false, espera: None, veste: None }
 ingredients [Id("n", "rubi"), Id("n", "bolo")]
 combat []
 entrou com Some(("stick", 5))
@@ -1307,8 +1315,8 @@ fn itens_do_fabric_entram_no_jogo() {
     assert_eq!(motivos(&c), Vec::<String>::new());
     assert_eq!(
         s,
-        r#"Id("n", "varinha") DadosDoItem { id: Some(Id("n", "varinha")), pilha: Some(1), uso: Some(64), raridade: Some(Rare), comida: None, sem_fogo: true, espera: None }
-Id("n", "rubi") DadosDoItem { id: Some(Id("n", "rubi")), pilha: Some(16), uso: None, raridade: None, comida: None, sem_fogo: false, espera: None }
+        r#"Id("n", "varinha") DadosDoItem { id: Some(Id("n", "varinha")), pilha: Some(1), uso: Some(64), raridade: Some(Rare), comida: None, sem_fogo: true, espera: None, veste: None }
+Id("n", "rubi") DadosDoItem { id: Some(Id("n", "rubi")), pilha: Some(16), uso: None, raridade: None, comida: None, sem_fogo: false, espera: None, veste: None }
 ingredients []
 combat [Id("n", "varinha")]
   conta false 1
@@ -1448,4 +1456,99 @@ fn mixins_no_horizon_usam_os_ganchos_dele() {
     // quem só mexe no HUD não pede as poses, que custam a cada quadro
     let a = so_traduz(&MIXINS[4..5], true).para_horizon("n", "Meu", &[]).unwrap();
     assert!(a["src/lib.rs"].contains("fn render_gui_post(") && !a["src/lib.rs"].contains("living_model_posed") && !a.contains_key("src/horizon_bonecos.rs"));
+}
+
+const CAMADAS: &[(&str, &str)] = &[
+    ("n.Itens", include_str!("casos/camadas/Itens.java")),
+    ("n.cliente.ArmaduraLayer", include_str!("casos/camadas/ArmaduraLayer.java")),
+    ("n.cliente.ArmaduraModel", include_str!("casos/camadas/ArmaduraModel.java")),
+    ("n.cliente.ChapeuLayer", include_str!("casos/camadas/ChapeuLayer.java")),
+    ("n.cliente.ChapeuModel", include_str!("casos/camadas/ChapeuModel.java")),
+    ("n.Meu", include_str!("casos/camadas/Meu.java")),
+];
+/// Mostra o que cada camada desenha: a imagem, os passos, e a pose e as caixas de cada peça.
+const DESENHA: &str = r#"
+    use teste::{desenhos::*, jogo, mundo::Pilha, bibliotecas::{pecas::ModelPart, pose::Pose}};
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    // no Horizon quem chama é `horizon_desenhos`
+    fn itens() { teste::mundo::faz_itens(); }
+    fn n(v: &[f32]) -> String { v.iter().map(|x| format!("{:.3}", x + 0.0)).collect::<Vec<_>>().join(" ") }
+    fn mostra(nome: &str, p: &ModelPart, f: usize) {
+        let x = |c: &std::cell::RefCell<f32>| *c.borrow();
+        println!("{}{nome}{} [{}]", " ".repeat(f), if *p.visible.borrow() { "" } else { " escondida" }, n(&[x(&p.x), x(&p.y), x(&p.z), x(&p.x_rot), x(&p.y_rot), x(&p.z_rot)]));
+        for c in p.caixas.itens() { println!("{} caixa {}", " ".repeat(f), n(&c.0.borrow())); }
+        let mut v = p.filhas.pares();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        for (n, p) in v { mostra(&n, &p, f + 1); }
+    }
+    jogo::liga(comeca);
+    itens();
+    println!("{:?}", monta(&["minecraft:cow".into(), "minecraft:zombie".into()]));
+    println!("{:?}", monta(&["minecraft:cow".into(), "minecraft:zombie".into()]));
+    let braco = |x: f32| Some([x, 2.0, 0.0, 0.5, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let q = |invisivel, veste: bool| Quadro {
+        id: 3, pose: Pose::STANDING, numeros: [33.25, 0.0, 12.5, -20.0, 0.0, 1.7, 0.9, 1.0, 1.0], respostas: [false, false, false, veste], invisivel, luz: 0xF0_0050,
+        partes: Some([Some([0.0, 1.0, 0.0, -0.5, 0.25, 0.0, 1.0, 1.0, 1.0]), None, None, None, braco(-5.0), None, braco(5.0), None, None, None, None, None]),
+        veste: std::array::from_fn(|i| if veste && i == 1 { Pilha::lida(jogo::Id("n".into(), "peitoral".into()), 1) } else { Pilha::vazia_() }),
+    };
+    for (dono, q) in [("wide", q(false, false)), ("slim", q(true, false)), ("minecraft:zombie", q(false, true)), ("minecraft:cow", q(false, true))] {
+        println!("== {dono}");
+        desenha(dono, &q, &mut |d| {
+            println!("{}:{} aceso={} luz={:x} cor={:06x}", d.imagem.0, d.imagem.1, d.aceso, d.luz, d.cor);
+            for p in &d.passos { println!("  passo {}", n(p)); }
+            mostra("raiz", &d.raiz, 1);
+            Ok(())
+        });
+    }
+    for e in jogo::erros() { println!("{}", e.texto()); }
+"#;
+
+/// As caixas, as poses e os passos foram conferidos com os vértices que o Java da 26.4.1 desenha.
+#[test]
+fn modelos_do_mod_desenham_como_no_java() {
+    let (s, c) = roda_de("camadas", CAMADAS, &Pacote::default(), &|e| DESENHA.replace("ENTRADA", &format!("use teste::*;\n    {e}")));
+    // no Windows, o git traz o arquivo com `\r\n`
+    assert_eq!(s, include_str!("casos/camadas/desenhos.txt").replace("\r\n", "\n"));
+    assert_eq!(motivos(&c), [""; 0]);
+    assert!(!format!("{c:?}").contains("gancho$"));
+}
+
+/// Quem ganha camada em um mod que só tem o chapéu e `outras`.
+fn enfeitados(pasta: &str, outras: &[(&'static str, &'static str)], pacote: &Pacote) -> String {
+    let java: Vec<_> = CAMADAS.iter().filter(|c| c.0.contains("Chapeu")).chain(outras).copied().collect();
+    let uso = r#"
+    use teste::{desenhos::monta, jogo};
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    jogo::liga(comeca);
+    println!("{:?}", monta(&["minecraft:zombie".into()]));
+    for e in jogo::erros() { println!("{}", e.texto()); }
+"#;
+    let (s, c) = roda_de(pasta, &java, pacote, &|e| uso.replace("ENTRADA", &format!("use teste::*;\n    {e}")));
+    assert_eq!(motivos(&c), [""; 0]);
+    s
+}
+#[test]
+fn modelos_do_mod_entram_pelo_fabric() {
+    let pacote = Pacote { comecos: Comecos::do_fabric(r#"{"entrypoints":{"client":["n.Fab"]}}"#), ..Default::default() };
+    assert_eq!(enfeitados("camadas_fabric", &[("n.Fab", include_str!("casos/camadas/Fab.java"))], &pacote), "[\"wide\", \"slim\"]\n");
+}
+const SO_ENTRADA: (&str, &str) = ("n.Meu", "package n; import net.neoforged.fml.common.Mod; @Mod(\"n\") public class Meu { public Meu() { } }");
+/// Quase todo mod do NeoForge pede estes eventos pela anotação, sem passar pelo `IEventBus`.
+#[test]
+fn modelos_do_mod_entram_pela_anotacao_do_neoforge() {
+    assert_eq!(enfeitados("camadas_anotacao", &[SO_ENTRADA, ("n.cliente.Assina", include_str!("casos/camadas/Assina.java"))], &Pacote::default()), "[\"slim\"]\n");
+}
+
+#[test]
+fn modelos_do_mod_no_horizon_usam_as_camadas_dele() {
+    let a = so_traduz(CAMADAS, true).para_horizon("n", "Meu", &[]).unwrap();
+    for quer in ["mod horizon_desenhos;", "pub mod desenhos;", "horizon_desenhos::registra(e);", "horizon_desenhos::olha(host, e.entity);"] {
+        assert!(a["src/lib.rs"].contains(quer), "falta {quer}");
+    }
+    let d = &a["src/horizon_desenhos.rs"];
+    assert!(d.contains("mundo::faz_itens();") && d.contains("horizon_itens::veste(h, e)") && !d.contains("//@") && !a["src/desenhos.rs"].contains("//@"));
+    // quem não olha o que a criatura veste não pergunta ao jogo a cada quadro
+    let chapeu: Vec<_> = CAMADAS.iter().filter(|c| c.0.contains("Chapeu")).copied().chain([SO_ENTRADA]).collect();
+    let a = so_traduz(&chapeu, true).para_horizon("n", "Meu", &[]).unwrap();
+    assert!(a.contains_key("src/horizon_desenhos.rs") && !a["src/horizon_desenhos.rs"].contains("veste"));
 }

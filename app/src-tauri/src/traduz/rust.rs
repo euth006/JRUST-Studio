@@ -120,6 +120,8 @@ pub struct Projeto {
     pub pacotes: std::cell::Cell<bool>,
     /// O código usa itens, jogadores ou o mundo, e precisa de `mundo.rs`.
     pub mundo: std::cell::Cell<bool>,
+    /// O mod olha o que as criaturas vestem.
+    pub veste: bool,
     /// Os arquivos do mod que o código abre, e se cada um existe.
     pub recursos: HashMap<String, bool>,
     pub usa_recursos: std::cell::Cell<bool>,
@@ -210,7 +212,7 @@ fn cobra_so(n: &str) -> String {
 /// Nome de módulo. Alguns o projeto gerado já usa.
 fn modulo(n: &str) -> String {
     let s = cobra_so(n);
-    if ["lib", "main", "apoio", "jogo", "pacotes", "horizon", "bonecos", "horizon_bonecos", "r#mod"].contains(&s.as_str()) { format!("{}_", s.trim_start_matches("r#")) } else { s }
+    if ["lib", "main", "apoio", "jogo", "pacotes", "horizon", "bonecos", "horizon_bonecos", "desenhos", "horizon_desenhos", "r#mod"].contains(&s.as_str()) { format!("{}_", s.trim_start_matches("r#")) } else { s }
 }
 /// Nome em Rust de uma variável: `fooBar` e `foo_bar` dariam o mesmo, e uma taparia a outra.
 fn funcoes_do_apoio() -> &'static HashSet<&'static str> {
@@ -394,6 +396,12 @@ impl Projeto {
             }
         }
         p.poe_modelos();
+        // sem isto, todo mod com um mixin de pose levaria os itens junto
+        let veste = |m: &str| p.cs.iter().any(|x| !x.modelo && format!("{:?}", x.c).contains(&format!(", {m:?})")));
+        p.veste = VESTES.iter().any(|m| veste(m));
+        if !p.veste {
+            p.cs.iter_mut().filter(|x| x.modelo).for_each(|x| x.c.campos.retain(|f| !VESTES.contains(&f.nome.as_str())));
+        }
         for i in 0..p.cs.len() {
             p.cs[i].excecao = p.cs[i].c.mae.clone().is_some_and(|m| matches!(p.tipo(i, &m), Ok(Ex(_))));
         }
@@ -1727,6 +1735,16 @@ impl Projeto {
         }
         algum.then_some(o + "Ok(())")
     }
+    /// Os métodos que o NeoForge chama pela anotação para montar os modelos do mod: a classe, o método e a
+    /// função de `desenhos.rs` que os recebe.
+    pub fn assinantes(&self) -> Vec<(String, String, &'static str)> {
+        let evento = |i: usize, t: &TipoJ| match self.tipo(i, t) {
+            Ok(Cls(k)) => EVENTOS_DE_CAMADAS.iter().find(|e| self.cs[k].fqn == format!("{EV_CAMADAS}${}", e.0)).map(|e| e.1),
+            _ => None,
+        };
+        let da_classe = |(i, x): (usize, &Info)| x.c.metodos.iter().filter(|m| x.c.ouvem.contains(&m.nome) && m.params.len() == 1).filter_map(|m| Some((x.fqn.clone(), m.nome.clone(), evento(i, &m.params[0].0)?))).collect::<Vec<_>>();
+        self.cs.iter().enumerate().flat_map(da_classe).collect()
+    }
     /// O método estático `n` da classe `fqn`, como um `J<()>`, se ele e quem ele chama foram convertidos.
     pub fn chamada_fixa(&self, prontas: &[Option<Pronta>], fqn: &str, n: &str, args: &str) -> R<String> {
         let i = self.cs.iter().position(|x| x.fqn == fqn).ok_or("a classe sumiu")?;
@@ -2123,6 +2141,10 @@ fn tela_nativa(fqn: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// O que a criatura veste, em `HumanoidRenderState`.
+const VESTES: &[&str] = &["headEquipment", "chestEquipment", "legsEquipment", "feetEquipment"];
+const EV_CAMADAS: &str = "net.neoforged.neoforge.client.event.EntityRenderersEvent";
+const EVENTOS_DE_CAMADAS: &[(&str, &str)] = &[("RegisterLayerDefinitions", "em_moldes"), ("AddLayers", "em_camadas")];
 /// Os métodos que o jogo chama: nome no Java, nome em `jogo.rs`, parâmetros e volta.
 type Troca = (&'static str, &'static str, &'static [Ty], Ty);
 const PINCEL: Ty = L("Pincel", vec![]);
@@ -2493,6 +2515,7 @@ impl<'a> Gera<'a> {
         self.tenta.pop();
         self.escopos.pop();
         let p: Vec<String> = ps.iter().enumerate().map(|(k, t)| format!("a{k}: {}", self.p.rs(t))).collect();
+        ps.iter().chain([&r, t]).for_each(|t| usa(t, &mut self.usa));
         Ok(format!("{{ let eu = {c}; Rc::new(move |{}| -> J<{}> {{ {} }}) as {} }}", p.join(", "), self.p.rs(&r), y?, self.p.rs(t)))
     }
     /// `instanceof` e cast: o objeto com o tipo `t`, ou `None`. `x` é o objeto, sem ser `null`.
@@ -3100,6 +3123,8 @@ impl<'a> Gera<'a> {
                         return self.achou(c, u, n);
                     }
                     (Cls(_) | Dyn(_) | L("Objeto", _), _) if !self.eh_enum(x.t.sem_opt()) => {
+                        // `Classe<?>` só pergunta pela classe
+                        let t = &TipoJ { args: t.args.iter().filter(|a| a.nome != "Object").cloned().collect(), ..t.clone() };
                         let u = self.p.tipo(self.i, t)?;
                         if !t.args.is_empty() {
                             return Err(format!("instanceof {}", t.nome));
@@ -3606,7 +3631,7 @@ impl<'a> Gera<'a> {
         leva.sort();
         leva.dedup();
         let mut o: String = leva.iter().map(|n| format!("let {n} = {n}.clone(); ")).collect();
-        if c.contains("este") {
+        if c.split(|x: char| !x.is_alphanumeric() && x != '_').any(|x| x == "este") {
             o += &format!("let este = {}.clone(); ", self.este()?);
         }
         let r = self.p.rs(&r);
@@ -3921,6 +3946,23 @@ impl<'a> Gera<'a> {
                 if let Some((d, m)) = self.p.implementa(self.i, n, &ts, true) {
                     return self.direto(d, m, x, args);
                 }
+                // o parâmetro da mãe pode ser de um tipo mais geral; só vale se houver um método só com esse nome
+                let mut ms: Vec<(usize, usize)> = vec![];
+                for k in self.p.todas_acima[self.i].iter().copied().filter(|k| self.p.cs[*k].c.especie != Especie::Interface) {
+                    for (m, x) in self.p.cs[k].c.metodos.iter().enumerate().filter(|(_, x)| x.nome == n && !x.estatico && x.params.len() == args.len()) {
+                        if x.corpo.is_none() {
+                            return Err(format!("super.{n} sem código na mãe"));
+                        }
+                        ms.push((k, m));
+                    }
+                }
+                let tipos = |s: &Self, (k, m): (usize, usize)| s.p.cs[k].c.metodos[m].params.iter().map(|p| s.p.tipo(k, &p.0)).collect::<R<Vec<_>>>();
+                if let Some(um) = ms.first().copied() {
+                    let ps = tipos(self, um)?;
+                    if ms.iter().all(|x| tipos(self, *x).as_ref() == Ok(&ps)) {
+                        return self.direto(um.0, um.1, x, args);
+                    }
+                }
                 return Err(format!("super.{n} com parâmetros de outro tipo"));
             }
             let s = format!("super${n}");
@@ -4038,7 +4080,12 @@ impl<'a> Gera<'a> {
             return Some(x);
         }
         let (Some(E::Campo(t, e)), "register") = (alvo, n) else { return None };
-        let f = self.p.fqn_lib(self.i, &self.nome_tipo(t)?);
+        let t = self.nome_tipo(t)?;
+        // o JRUST escreveu este evento em Java
+        if self.p.acha(self.i, &t).is_some() {
+            return None;
+        }
+        let f = self.p.fqn_lib(self.i, &t);
         let (tipos, metodo, liga): (Vec<Ty>, _, _) = match (f.strip_prefix("net.fabricmc.fabric.api.client.")?, e.as_str()) {
             ("event.lifecycle.v1.ClientTickEvents", "END_CLIENT_TICK") => (vec![l("Jogo")], "onEndTick", "Eventos.em_tique(Rc::new(move |_| f(Jogo)))"),
             ("event.lifecycle.v1.ClientLifecycleEvents", "CLIENT_STARTED") => (vec![l("Jogo")], "onClientStarted", "em_segundo_plano(Rc::new(move || f(Jogo)))"),
@@ -4288,6 +4335,8 @@ impl<'a> Gera<'a> {
                 v(format!("Componente::Cor({c}, Rc::new({}))", self.dono(x.clone())), l("Componente"))
             }
             ("Componente", "getString", []) => v(format!("{c}.puro()"), Str),
+            ("Id", "getNamespace", []) => v(format!("{c}.0.clone()"), Str),
+            ("Id", "getPath", []) => v(format!("{c}.1.clone()"), Str),
             ("Id", "toString", []) => v(format!("{{ let id = &{c}; format!(\"{{}}:{{}}\", id.0, id.1) }}"), Str),
             ("Atalho", "consumeClick", []) => v(format!("{c}.clicou()"), Bool),
             ("EvTela", "getScreen", []) => V { lugar: true, ..v(format!("{c}.0"), l("Tela")) },
@@ -4300,6 +4349,13 @@ impl<'a> Gera<'a> {
                 // o Java descobre o evento pelo tipo do parâmetro
                 let f_ = |e| Func(vec![L(e, vec![])], Box::new(Nada), "accept");
                 let mut erro = None;
+                for (e, m) in EVENTOS_DE_CAMADAS {
+                    let Some(k) = self.p.cs.iter().position(|x| x.fqn == format!("{EV_CAMADAS}${e}")) else { continue };
+                    if let Ok(x) = self.funcao_crua(f, &Func(vec![Cls(k)], Box::new(Nada), "accept")) {
+                        self.usa.insert(k);
+                        return Ok(v(format!("crate::desenhos::{m}({})", x.c), Nada));
+                    }
+                }
                 let certo = match f {
                     E::Ref(a, m) if **a == E::Este => self.p.cs[self.i].c.metodos.iter().find(|x| x.nome == *m && x.params.len() == 1).map(|x| x.params[0].0.clone()).map(|t| self.p.tipo(self.i, &t)).transpose()?,
                     _ => None,

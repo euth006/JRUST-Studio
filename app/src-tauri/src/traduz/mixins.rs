@@ -75,10 +75,10 @@ pub fn da_lista(jsons: &[String]) -> Option<Vec<String>> {
     Some(o)
 }
 
-fn tipo(n: &str) -> TipoJ {
+pub fn tipo(n: &str) -> TipoJ {
     TipoJ { nome: n.into(), args: vec![], dims: 0 }
 }
-fn curto(n: &str) -> &str {
+pub fn curto(n: &str) -> &str {
     n.rsplit('.').next().unwrap_or(n)
 }
 fn inteiro(imports: &[String], n: &str) -> String {
@@ -302,7 +302,7 @@ fn so_este(e: &E) -> bool {
 }
 
 /// Passa por todas as expressões de um comando, de fora para dentro.
-fn anda(s: &mut S, f: &mut dyn FnMut(&mut E)) {
+pub fn anda(s: &mut S, f: &mut dyn FnMut(&mut E)) {
     match s {
         S::Bloco(v) => v.iter_mut().for_each(|s| anda(s, f)),
         S::Local(_, _, e) | S::Volta(e) => e.iter_mut().for_each(|e| anda_e(e, f)),

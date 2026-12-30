@@ -122,6 +122,8 @@ pub struct Classe {
     pub generica: bool,
     /// Os nomes entre `<` e `>`.
     pub parametros: Vec<String>,
+    /// O `X` de `T extends X`, na ordem de `parametros`.
+    pub limites: Vec<Option<TipoJ>>,
     pub mae: Option<TipoJ>,
     pub interfaces: Vec<TipoJ>,
     pub partes: Vec<(TipoJ, String)>,
@@ -137,10 +139,16 @@ pub struct Classe {
     pub interna: bool,
     /// Tem a anotação `@Mod`: é por ela que o jogo começa o mod.
     pub entrada: bool,
+    /// Os métodos com `@SubscribeEvent` de uma classe `@EventBusSubscriber`: o NeoForge os chama sozinho.
+    pub ouvem: Vec<String>,
     /// O que as anotações do Mixin dizem, quando a classe é um `@Mixin`.
     pub mixin: Option<Box<Mixin>>,
 }
 
+/// `Mod.EventBusSubscriber` e `EventBusSubscriber` são a mesma anotação.
+fn curta(n: &str) -> &str {
+    n.rsplit('.').next().unwrap_or(n)
+}
 /// Anotação do Java, com os valores que o tradutor usa.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nota {
@@ -611,7 +619,12 @@ impl P {
     }
 
     fn classe(&mut self, m: &[String]) -> R<Option<Classe>> {
-        self.desce(|p| p.classe_(m))
+        let assina = self.notas.iter().any(|n| curta(&n.nome) == "EventBusSubscriber");
+        let mut c = self.desce(|p| p.classe_(m))?;
+        if let Some(c) = c.as_mut().filter(|_| !assina) {
+            c.ouvem.clear();
+        }
+        Ok(c)
     }
     fn classe_(&mut self, m: &[String]) -> R<Option<Classe>> {
         let mixin = self.notas.iter().find(|n| n.nome == "Mixin").map(|n| Box::new(Mixin { alvos: [n.valores("value"), n.valores("targets")].concat(), ..Default::default() }));
@@ -631,15 +644,16 @@ impl P {
         self.i += 1;
         let nome = self.nome()?;
         let generica = self.eh_op(0, "<");
-        let mut parametros = vec![];
+        let (mut parametros, mut limites) = (vec![], vec![]);
         if self.op("<") {
             loop {
                 while self.eh_op(0, "@") {
                     self.mods()?;
                 }
                 parametros.push(self.nome()?);
+                limites.push(None);
                 if self.id("extends") {
-                    self.tipo()?;
+                    *limites.last_mut().unwrap() = Some(self.tipo()?);
                     while self.op("&") {
                         self.tipo()?;
                     }
@@ -650,7 +664,7 @@ impl P {
             }
             self.quer(">")?;
         }
-        let mut c = Classe { nome, especie, generica, parametros, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod"), mixin };
+        let mut c = Classe { nome, especie, generica, parametros, limites, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod"), ouvem: vec![], mixin };
         if especie == Especie::Record {
             c.partes = self.params()?.0;
         }
@@ -739,8 +753,12 @@ impl P {
     fn membro(&mut self, c: &mut Classe) -> R<()> {
         let m = self.mods()?;
         let notas = if c.mixin.is_some() { self.notas.clone() } else { vec![] };
+        let ouve = m.iter().any(|x| x == "static") && self.notas.iter().any(|n| curta(&n.nome) == "SubscribeEvent");
         let antes = (c.metodos.len(), c.campos.len());
         self.membro_(c, m)?;
+        if ouve {
+            c.ouvem.extend(c.metodos[antes.0..].iter().map(|m| m.nome.clone()));
+        }
         if let Some(x) = &mut c.mixin {
             x.metodos.resize(c.metodos.len(), vec![]);
             if c.metodos.len() > antes.0 {
@@ -1058,7 +1076,7 @@ impl P {
     /// Os métodos que uma constante de enum tem só para ela: `AZUL { int v() { return 2; } }`.
     fn metodos_da_constante(&mut self) -> Option<Vec<Metodo>> {
         self.i += 1;
-        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false, mixin: None };
+        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], limites: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false, ouvem: vec![], mixin: None };
         while !self.op("}") {
             if !self.op(";") {
                 self.membro(&mut c).ok()?;
@@ -1070,7 +1088,7 @@ impl P {
     /// `new X() { ... }` com um método só, sem campos e sem falar dele mesmo, é o mesmo que uma função. Quem
     /// recebe a função é que confere se `X` é uma interface de um método só.
     fn vira_lambda(&mut self) -> Option<E> {
-        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false, mixin: None };
+        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], limites: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false, ouvem: vec![], mixin: None };
         while !self.eh_op(0, "}") {
             if !self.op(";") {
                 self.membro(&mut c).ok()?;

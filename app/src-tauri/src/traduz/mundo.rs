@@ -366,6 +366,8 @@ pub struct DadosDoItem {
     pub comida: Option<Comida>,
     pub sem_fogo: bool,
     pub espera: Option<f32>,
+    /// `equippable`: onde se veste, e se o clique troca com o que já está lá.
+    pub veste: Option<(&'static str, bool)>,
 }
 impl Props {
     pub fn com(self, f: impl FnOnce(&mut DadosDoItem)) -> Props {

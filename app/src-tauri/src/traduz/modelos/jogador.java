@@ -10,12 +10,12 @@ public class PlayerModel extends HumanoidModel {
    public final ModelPart rightPants;
    public final ModelPart leftPants;
 
-   public PlayerModel(ModelPart head, ModelPart hat, ModelPart body, ModelPart jacket, ModelPart rightArm, ModelPart rightSleeve, ModelPart leftArm, ModelPart leftSleeve, ModelPart rightLeg, ModelPart rightPants, ModelPart leftLeg, ModelPart leftPants) {
-      super(head, hat, body, rightArm, leftArm, rightLeg, leftLeg);
-      this.jacket = jacket;
-      this.rightSleeve = rightSleeve;
-      this.leftSleeve = leftSleeve;
-      this.rightPants = rightPants;
-      this.leftPants = leftPants;
+   public PlayerModel(ModelPart root, boolean slim) {
+      super(root);
+      this.leftSleeve = this.leftArm.getChild("left_sleeve");
+      this.rightSleeve = this.rightArm.getChild("right_sleeve");
+      this.leftPants = this.leftLeg.getChild("left_pants");
+      this.rightPants = this.rightLeg.getChild("right_pants");
+      this.jacket = this.body.getChild("jacket");
    }
 }
