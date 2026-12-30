@@ -126,7 +126,8 @@ pub struct Classe {
 pub struct Arquivo {
     pub pacote: String,
     pub imports: Vec<String>,
-    pub classe: Classe,
+    /// As classes de fora, na ordem do arquivo.
+    pub classes: Vec<Classe>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,7 +209,8 @@ fn fichas(t: &str) -> R<Vec<(T, usize)>> {
                     }
                     '0'..='7' => {
                         let mut n = y as u16 - 48;
-                        while c.get(i).is_some_and(|d| ('0'..='7').contains(d)) && n < 32 {
+                        let fim = i + 2;
+                        while i < fim && n < 32 && c.get(i).is_some_and(|d| ('0'..='7').contains(d)) {
                             n = n * 8 + c[i] as u16 - 48;
                             i += 1;
                         }
@@ -269,8 +271,18 @@ fn arquivo(p: &mut P) -> R<Arquivo> {
         p.quer(";")?;
         a.1.push(if fixo { format!("static {n}") } else { n });
     }
-    let m = p.mods()?;
-    Ok(Arquivo { pacote: a.0, imports: a.1, classe: p.classe(&m)?.ok_or("arquivo sem classe")? })
+    let mut classes = vec![];
+    while classes.is_empty() || *p.ve() != T::Fim {
+        if p.op(";") {
+            continue;
+        }
+        let m = p.mods()?;
+        match p.classe(&m)? {
+            Some(c) => classes.push(c),
+            None => return p.erro("esperava uma classe"),
+        }
+    }
+    Ok(Arquivo { pacote: a.0, imports: a.1, classes })
 }
 
 impl P {
@@ -594,8 +606,9 @@ impl P {
         if !self.eh_op(0, "{") {
             return self.expr();
         }
+        let Some(dims) = t.dims.checked_sub(1) else { return self.erro("valores entre chaves fora de um vetor") };
         let v = self.chaves()?;
-        Ok(E::NovoVetor(TipoJ { dims: t.dims - 1, ..t.clone() }, vec![], Some(v)))
+        Ok(E::NovoVetor(TipoJ { dims, ..t.clone() }, vec![], Some(v)))
     }
     fn chaves(&mut self) -> R<Vec<E>> {
         self.quer("{")?;
@@ -760,10 +773,12 @@ impl P {
                 S::Fora("synchronized".into())
             }
             "assert" => {
-                while !self.op(";") {
-                    self.i += 1;
+                // o jogo roda com as conferências desligadas: a condição nem é calculada
+                self.expr()?;
+                if self.op(":") {
+                    self.expr()?;
                 }
-                return Ok(());
+                return self.quer(";");
             }
             _ => {
                 self.i = ini;
