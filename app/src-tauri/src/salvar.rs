@@ -165,9 +165,12 @@ fn existe(pasta: &Path, c: &str) -> bool {
 /// Chaves conhecidas dentro de um texto, e senhas preenchidas em arquivos de configuração.
 fn guarda_segredo(c: &str, b: &[u8]) -> bool {
     // o Bloco de Notas e o PowerShell também gravam em UTF-16 e Windows-1252
-    let Some(t) = crate::projeto::le_texto(b).map(|x| x.0).or_else(|| String::from_utf8(b.to_vec()).ok()) else { return false };
+    let lido = crate::projeto::le_texto(b).map(|x| x.0).or_else(|| String::from_utf8(b.to_vec()).ok());
+    // em um binário, só as chaves: bibliotecas de criptografia citam "PRIVATE KEY" no próprio código
+    let texto = lido.is_some();
+    let t = lido.unwrap_or_else(|| String::from_utf8_lossy(b).into_owned());
     let chave = |p: &str, traco: bool| t.match_indices(p).any(|(i, _)| t[i + p.len()..].bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || (traco && *b == b'-')).count() >= 20);
-    if (t.contains("-----BEGIN ") && t.contains("PRIVATE KEY-----")) || ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "mrp_"].iter().any(|p| chave(p, false)) || ["sk-ant-", "sk-proj-", "sk-or-", "nvapi-", "glpat-"].iter().any(|p| chave(p, true)) {
+    if (texto && t.contains("-----BEGIN ") && t.contains("PRIVATE KEY-----")) || ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "mrp_"].iter().any(|p| chave(p, false)) || ["sk-ant-", "sk-proj-", "sk-or-", "nvapi-", "glpat-"].iter().any(|p| chave(p, true)) {
         return true;
     }
     let ext = c.rsplit_once('.').map_or("", |x| x.1).to_ascii_lowercase();
@@ -176,8 +179,9 @@ fn guarda_segredo(c: &str, b: &[u8]) -> bool {
             let v = v.trim().trim_matches(['"', '\'']);
             nome_de_senha(k.trim()).is_some() && preenchida(v)
         }),
-        // em lang ficam as traduções da tela, como "password": "Senha"
-        "json" | "json5" | "gradle" | "kts" => !c.split('/').any(|p| p == "lang") && senha_entre_aspas(&t),
+        // em lang ficam as traduções da tela, como "password": "Senha"; fora dele, a chave de tradução tem ponto
+        "json" | "json5" => !c.split('/').any(|p| p == "lang") && senha_entre_aspas(&t, false),
+        "gradle" | "kts" => senha_entre_aspas(&t, true),
         _ => false,
     }
 }
@@ -194,7 +198,7 @@ fn preenchida(v: &str) -> bool {
 }
 
 /// `"password": "x"`, `apiKey = 'x'` ou `storePassword "x"`, em qualquer ponto da linha.
-fn senha_entre_aspas(t: &str) -> bool {
+fn senha_entre_aspas(t: &str, ponto: bool) -> bool {
     let nome = |c: char| c.is_ascii_alphanumeric() || ['_', '-', '.'].contains(&c);
     t.char_indices().filter(|(_, a)| ['"', '\''].contains(a)).any(|(i, a)| {
         // `i` abre o valor; o nome vem antes dele
@@ -203,11 +207,15 @@ fn senha_entre_aspas(t: &str) -> bool {
         let antes = t[..i].trim_end_matches([' ', '\t']);
         let antes = antes.strip_suffix(['=', ':']).unwrap_or(antes).trim_end_matches([' ', '\t']);
         let antes = antes.strip_suffix(['"', '\'']).unwrap_or(antes);
-        let k = &antes[antes.rfind(|c| !nome(c)).map_or(0, |f| f + antes[f..].chars().next().map_or(1, char::len_utf8))..];
+        let ini = antes.rfind(|c| !nome(c)).map_or(0, |f| f + antes[f..].chars().next().map_or(1, char::len_utf8));
+        // colada em um nome que abre com a mesma aspa, `i` fecha esse nome
+        if antes.len() == i && antes[..ini].ends_with(a) {
+            return false;
+        }
+        let k = &antes[ini..];
         // token e secret também são nomes de itens: "mod:moeda" ou uma palavra curta não é senha
         let item = v.len() < 16 || v.contains(':');
-        // nome com ponto é chave de tradução
-        !k.contains('.') && preenchida(v) && nome_de_senha(k).is_some_and(|s| !(item && ["token", "secret"].contains(&s)))
+        (ponto || !k.contains('.')) && preenchida(v) && nome_de_senha(k).is_some_and(|s| !(item && ["token", "secret"].contains(&s)))
     })
 }
 
@@ -384,7 +392,15 @@ pub(crate) fn salva(f: &dyn Fala, p: &Plano, msg: &str, ja: &mut HashSet<String>
     })
 }
 
-const SEM_CERTEZA: &str = "A conexão caiu durante o envio e o GitHub pode ter salvado. Confira de novo para saber";
+const SEM_CERTEZA: &str = "O envio falhou no meio e o GitHub pode ter salvado. Confira de novo para saber";
+
+/// Sem resposta, ou com erro do servidor, o pedido que publica pode ter sido atendido.
+fn talvez(r: Result<(u16, Value), Falha>) -> Result<(u16, Value), Falha> {
+    match r {
+        Err(Falha::Outra(_)) | Ok((500.., _)) => Err(outra(SEM_CERTEZA)),
+        r => r,
+    }
+}
 
 /// `foi`: o arquivo que abriu um repositório vazio. Fora esse, nada aparece antes do último pedido.
 fn envia(f: &dyn Fala, p: &Plano, msg: &str, bytes: &BTreeMap<&str, Vec<u8>>, ja: &mut HashSet<String>, foi: &mut Option<String>) -> Result<Value, Falha> {
@@ -396,7 +412,7 @@ fn envia(f: &dyn Fala, p: &Plano, msg: &str, bytes: &BTreeMap<&str, Vec<u8>>, ja
         let (c, _) = resta.remove(0);
         let corpo = json!({ "message": msg, "content": B64.encode(&bytes[c.as_str()]), "branch": p.ramo });
         let r = f.pede("PUT", &format!("/repos/{repo}/contents/{}", url(c)), Some(&corpo));
-        let v = certo(r.map_err(|e| if matches!(e, Falha::Outra(_)) { outra(SEM_CERTEZA) } else { e })?, &[200, 201])?;
+        let v = certo(talvez(r)?, &[200, 201])?;
         *foi = Some(c.clone());
         pai = Some(texto(&v["commit"]["sha"])?);
         base = Some(texto(&v["commit"]["tree"]["sha"])?);
@@ -452,7 +468,7 @@ fn envia(f: &dyn Fala, p: &Plano, msg: &str, bytes: &BTreeMap<&str, Vec<u8>>, ja
         let v = certo(f.pede("POST", &format!("/repos/{repo}/git/commits"), Some(&json!({ "message": msg, "tree": base, "parents": [pai] })))?, &[201])?;
         fim = texto(&v["sha"])?;
         let r = f.pede("PATCH", &format!("/repos/{repo}/git/refs/heads/{}", url(&p.ramo)), Some(&json!({ "sha": fim, "force": false })));
-        match r.map_err(|e| if matches!(e, Falha::Outra(_)) { outra(SEM_CERTEZA) } else { e })? {
+        match talvez(r)? {
             (200, _) => {}
             (422, v) if !matches!(recusa(422, &v), Falha::Outra(e) if e.contains("(422)")) => return Err(recusa(422, &v)),
             (422, _) => return Err(outra("O GitHub mudou enquanto eu salvava. Confira as mudanças de novo")),
@@ -854,8 +870,14 @@ mod testes {
             ("build.gradle", b"def apiKey = 'abc123'".to_vec()),
             ("build.gradle", b"signing {\n  storePassword \"abc123\"\n}".to_vec()),
             ("build.gradle.kts", b"password = \"abc123\"".to_vec()),
+            ("build.gradle.kts", b"credentials.password = \"abc123\"".to_vec()),
+            ("build.gradle", b"repo.credentials.apiKey 'abc123'".to_vec()),
+            ("config/banco.json", b"{\"password\":\"\",\"senha\":\"hunter2\"}".to_vec()),
             ("notas.txt", ant.clone().into_bytes()),
             ("notas.txt", u16(&ant, false)),
+            ("dados.bin", [b"\xff\0\x01", ant.as_bytes(), b"\0\xfe"].concat()),
+            ("dados.bin", b"a\0ghp_abcdefghijklmnopqrstuvwxyz0123456789\0".to_vec()),
+            ("a.properties", b"nome=\0\npassword=abc123".to_vec()),
         ] {
             assert!(guarda_segredo(c, &b), "{c}: {}", String::from_utf8_lossy(&b));
         }
@@ -870,12 +892,16 @@ mod testes {
             ("a.json", "{\"password\": \"\", \"apiKey\": null, \"token\": \"${TOKEN}\", \"senha\": \"Digite sua senha\"}"),
             ("build.gradle", "password = System.getenv('SENHA')\ntoken = \"$minhaChave\"\nstorePassword project.property('senha')"),
             ("build.gradle", "apiKey = findProperty(\"apiKey\") ?: ''"),
+            ("build.gradle.kts", "val senha = findProperty(\"signing.password\")?:\"\""),
+            ("config/a.json", "{\"password\":\"\"}"),
+            ("config/a.json", "{\"password\":\"\",\"nome\":\"abc123\"}"),
             ("Tela.java", "String password = \"campo\";"),
             ("notas.txt", "o prefixo é sk-ant- e mais nada"),
         ] {
             assert!(!guarda_segredo(c, b.as_bytes()), "{c}: {b}");
         }
         assert!(!guarda_segredo("a.class", b"\xca\xfe\0\0password=abc"));
+        assert!(!guarda_segredo("Pem.class", b"\xca\xfe\0\0-----BEGIN RSA PRIVATE KEY-----\0"));
     }
 
     #[test]
@@ -922,9 +948,16 @@ mod testes {
         f.recusa(None);
         vai(&f, &p);
         assert_eq!(f.nomes(), ["a.txt", "b.txt"]);
+        // erro do servidor no pedido que publica: pode ter ido
+        let g = Falso::default();
+        let q = projeto("meio2", &[("a.txt", b"1")]);
+        g.recusa(Some(("PUT", 502, "")));
+        assert_eq!(erro(salva(&g, &plano(&g, &q), "m", &mut HashSet::new())), SEM_CERTEZA);
         // com o repositório já em uso, nada aparece antes do fim
         poe(&p, "a.txt", b"3");
         f.recusa(Some(("POST /repos/eu/mod/git/trees", 502, "")));
         assert!(erro(salva(&f, &plano(&f, &p), "m", &mut HashSet::new())).contains("Nada foi publicado"));
+        f.recusa(Some(("PATCH", 504, "")));
+        assert_eq!(erro(salva(&f, &plano(&f, &p), "m", &mut HashSet::new())), SEM_CERTEZA);
     }
 }
