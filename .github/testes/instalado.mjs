@@ -49,9 +49,8 @@ const up = await js(`GHI('up_ve',{beta:false}).then(r=>JSON.stringify(r),e=>'err
 console.log('Atualizações:', up);
 if (process.env.VERSAO.includes('-')) {
   // como quem baixou a Beta à mão: canal guardado como Estável, sem nunca ter escolhido
-  await ate('a consulta de versões terminou', `UP.st!='busca'`);
-  await js(`AT.beta=0;AT.escolheu=0;gravaA();verUp()`);
-  const canal = JSON.parse(await js(`JSON.stringify({beta:AT.beta,st:UP.st,volta:!!UP.p?.volta,erro:UP.erro})`));
+  // consulta e leitura juntas: a procura automática ao abrir pode começar entre duas chamadas
+  const canal = JSON.parse(await js(`AT.beta=0;AT.escolheu=0;gravaA();verUp().then(()=>JSON.stringify({beta:AT.beta,st:UP.st,volta:!!UP.p?.volta,erro:UP.erro}))`));
   console.log('Canal:', canal);
   confere(canal.beta == 1 && canal.st == 'atual' && !canal.volta, 'quem instala a Beta fica no canal Beta, sem oferta de voltar');
 }
