@@ -1535,6 +1535,7 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     let inicio = qual();
     let fontes = java_do_mod(r, id, vf)?;
     let q = inicio.0.clone();
+    let comecos = if q["loader"] == "Fabric" { r.leitor(id)?.texto("fabric.mod.json").and_then(|t| traduz::Comecos::do_fabric(&t)) } else { None };
     let mut nome: String = q["id"].as_str().filter(|x| !x.is_empty()).unwrap_or("mod").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     if !nome.starts_with(|c: char| c.is_ascii_lowercase()) {
         nome.insert_str(0, "mod_");
@@ -1543,7 +1544,7 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     let g = r.0.join("Gerados");
     fs::create_dir_all(&g).map_err(e2s)?;
     let pasta = pasta_nova(&g, &nome)?;
-    let res = traduz::traduz(&nome, &fontes, converte::dados_atuais(q["mc"].as_str().unwrap_or("")), &mut |arqs| {
+    let res = traduz::traduz(&nome, &fontes, converte::dados_atuais(q["mc"].as_str().unwrap_or("")), comecos.as_ref(), &mut |arqs| {
         let _ = fs::remove_dir_all(pasta.join("src"));
         traduz::grava(&pasta, arqs)?;
         confere_rust(&cargo, &pasta)

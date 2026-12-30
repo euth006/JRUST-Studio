@@ -813,7 +813,7 @@ impl Projeto {
     }
     /// Interfaces do Java que não mudam nada para quem as implementa.
     fn sem_peso(&self, i: usize, n: &str) -> bool {
-        self.acha(i, n).is_none() && ["java.lang.AutoCloseable", "java.io.Closeable", "java.io.Serializable", "java.lang.Cloneable"].contains(&self.fqn_lib(i, n).as_str())
+        self.acha(i, n).is_none() && ["java.lang.AutoCloseable", "java.io.Closeable", "java.io.Serializable", "java.lang.Cloneable", "net.fabricmc.api.ModInitializer", "net.fabricmc.api.ClientModInitializer"].contains(&self.fqn_lib(i, n).as_str())
     }
     /// Onde ficam os métodos e as constantes da classe: um `type` do Rust não pode ter os dele.
     pub fn lar(&self, i: usize) -> String {
@@ -975,6 +975,9 @@ impl Projeto {
                 self.pacotes.set(true);
                 L("JsonLido", vec![])
             }
+            "net.fabricmc.loader.api.FabricLoader" => L("Mods", vec![]),
+            "net.fabricmc.loader.api.ModContainer" | "net.fabricmc.loader.api.metadata.ModMetadata" => L("Carregado", vec![]),
+            "net.fabricmc.loader.api.Version" => L("Versao", vec![]),
             "lang.Object" => {
                 self.objeto.set(true);
                 L("Objeto", vec![])
@@ -1185,7 +1188,19 @@ impl Projeto {
         }
     }
 
+    /// O construtor que o Java cria sozinho. Vem antes de tudo, porque uma classe pode criar outra que ainda não passou.
+    fn poe_construtor(&mut self, i: usize) {
+        let c = &self.cs[i].c;
+        if c.metodos.iter().any(|m| m.nome.is_empty()) || matches!(c.especie, Especie::Enum | Especie::Interface) || (self.cs[i].aberta && c.abstrata) || self.cs[i].excecao {
+            return;
+        }
+        let corpo = c.partes.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))).collect();
+        let m = Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), args: vec![], dims: 0 }, params: c.partes.clone(), estatico: false, privado: false, varia: false, corpo: Some(corpo) };
+        self.cs[i].c.metodos.push(m);
+    }
+
     pub fn traduz(&mut self) -> Vec<Option<Pronta>> {
+        (0..self.cs.len()).filter(|i| !self.sem.contains_key(i)).collect::<Vec<_>>().into_iter().for_each(|i| self.poe_construtor(i));
         loop {
             self.mudou = false;
             let mut v = vec![];
@@ -1319,14 +1334,6 @@ impl Projeto {
                     p.avisos.push(format!("campo {}: {e}", f.nome))
                 }
             }
-        }
-        let mut c = c;
-        if !c.metodos.iter().any(|m| m.nome.is_empty()) && !matches!(c.especie, Especie::Enum | Especie::Interface) && !(aberta && c.abstrata) && !self.cs[i].excecao {
-            // o construtor que o Java cria sozinho
-            let corpo = c.partes.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))).collect();
-            self.cs[i].c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), args: vec![], dims: 0 }, params: c.partes.clone(), estatico: false, privado: false, varia: false, corpo: Some(corpo) });
-            c.metodos = self.cs[i].c.metodos.clone();
-            self.mudou = true;
         }
         for m in 0..c.metodos.len() {
             // quem os faz é a classe de cada objeto, e o construtor da mãe vai dentro do da filha
@@ -1596,6 +1603,32 @@ impl Projeto {
         };
         let c = format!("{}::{}::{}({a})", self.cs[i].modulo, self.cs[i].rust, self.metodo_rust(i, m));
         Some(if self.lancam.contains(&format!("{i}#{m}")) { format!("{c}.map(|_| ())") } else { format!("Ok(drop({c}))") })
+    }
+    /// O Fabric cria cada classe do `fabric.mod.json` e chama um método dela, na ordem do arquivo.
+    pub fn entrada_do_fabric<'a>(&self, prontas: &[Option<Pronta>], comecos: impl Iterator<Item = (&'a str, &'static str)>) -> Option<String> {
+        let (mut o, mut algum) = (String::new(), false);
+        for (classe, n) in comecos {
+            let c = self.cs.iter().position(|x| x.fqn == classe).ok_or_else(|| format!("o fabric.mod.json começa por {classe}, que não existe no mod"));
+            let c = c.and_then(|i| if prontas[i].is_some() { self.comeco(i, n) } else { None }.ok_or_else(|| format!("{classe}.{n}: o começo do mod não foi convertido")));
+            algum |= c.is_ok();
+            // o começo que faltou não impede os outros, e o motivo aparece no registro do jogo
+            o += &format!("jogo::roda({});\n    ", c.unwrap_or_else(|m| format!("Err(apoio::nao_convertido({m:?}))")));
+        }
+        algum.then_some(o + "Ok(())")
+    }
+    /// `new Classe().metodo()`, como um `J<()>`.
+    fn comeco(&self, i: usize, n: &str) -> Option<String> {
+        let ms = || self.cs[i].c.metodos.iter().enumerate();
+        let (c, _) = ms().find(|x| x.1.nome.is_empty() && x.1.params.is_empty())?;
+        let (m, _) = ms().find(|x| x.1.nome == n && x.1.params.is_empty())?;
+        let (r, novo, metodo) = (format!("{}::{}", self.cs[i].modulo, self.cs[i].rust), self.metodo_rust(i, c), self.metodo_rust(i, m));
+        let lanca = |m: usize| self.lancam.contains(&format!("{i}#{m}"));
+        if self.cs[i].aberta || self.cs[i].c.abstrata {
+            return None;
+        }
+        let faz = format!("x.{metodo}()");
+        let faz = if lanca(m) { faz } else { format!("Ok({faz})") };
+        Some(if lanca(c) { format!("{r}::{novo}().and_then(|x| {faz})") } else { format!("{{ let x = {r}::{novo}(); {faz} }}") })
     }
 
     fn constante(&mut self, i: usize, f: &Campo, us: &mut BTreeSet<usize>) -> R<String> {
@@ -2560,6 +2593,7 @@ impl<'a> Gera<'a> {
                         }
                         ("Boolean", "TRUE" | "FALSE") => v(n.to_lowercase(), Bool),
                         ("Math", "PI" | "E") => v(format!("std::f64::consts::{n}"), F64),
+                        (_, "MOVEMENT" | "MISC" | "MULTIPLAYER" | "GAMEPLAY" | "INVENTORY" | "CREATIVE" | "SPECTATOR" | "DEBUG") if self.p.fqn_lib(self.i, &t) == "net.minecraft.client.KeyMapping.Category" => v(format!("Id(\"minecraft\".into(), {:?}.into())", n.to_lowercase()), L("Categoria", vec![])),
                         ("NeoForge", "EVENT_BUS") => v("Eventos", L("Eventos", vec![])),
                         ("FormattedCharSequence", "EMPTY") => v("Frase::default()", L("Frase", vec![])),
                         ("CommonComponents", _) => {
@@ -3365,6 +3399,12 @@ impl<'a> Gera<'a> {
         if let (Some(a), "hashCode", [], true) = (alvo, n, args, self.em_hash()) {
             return Ok(v(self.resumo(a)?, I32));
         }
+        if let Some(x) = self.servico(alvo, n, args) {
+            return x;
+        }
+        if let Some(x) = self.evento_do_fabric(alvo, n, args) {
+            return x;
+        }
         let Some(a) = alvo else {
             let mut k = Some(self.i);
             while let Some(i) = k {
@@ -3459,6 +3499,59 @@ impl<'a> Gera<'a> {
             }
             t => self.lib(x, &t, n, args),
         }
+    }
+    /// `ServiceLoader` com a classe à vista, direto ou por um `load(Classe.class)` do mod: cria a única
+    /// classe do mod que faz o serviço.
+    fn servico(&mut self, alvo: Option<&E>, n: &str, args: Args) -> Option<R<V>> {
+        let direto = || {
+            let E::Chama(Some(f), ff, _) = alvo? else { return None };
+            let E::Chama(Some(s), l, a) = &**f else { return None };
+            let [E::ClasseDe(t)] = a.as_slice() else { return None };
+            (matches!(n, "orElseThrow" | "get") && ff == "findFirst" && l == "load" && **s == E::Nome("ServiceLoader".into())).then_some(t)
+        };
+        let t = direto().or_else(|| {
+            let [E::ClasseDe(t)] = args else { return None };
+            let i = match alvo {
+                None => self.i,
+                Some(a) => self.p.acha(self.i, &self.nome_tipo(a)?)?,
+            };
+            self.p.cs[i].c.metodos.iter().any(|m| m.nome == n && m.estatico && carrega_servico(m)).then_some(t)
+        })?;
+        let Some(q) = self.p.acha(self.i, &t.nome) else { return Some(Err(format!("ServiceLoader de {}, que é de fora do mod", t.nome))) };
+        let faz = |i: usize| self.p.sub(i, q) || self.p.cs[i].herda.iter().copied().chain([i]).any(|k| self.p.cs[k].c.interfaces.iter().any(|x| self.p.acha(k, &x.nome) == Some(q)));
+        let v: Vec<usize> = (0..self.p.cs.len()).filter(|i| self.p.cs[*i].c.especie != Especie::Interface && !self.p.cs[*i].c.abstrata && faz(*i)).collect();
+        Some(match v[..] {
+            [i] => self.do_mod(i, None, "", &[]),
+            [] => Err(format!("nenhuma classe do mod faz {}", t.nome)),
+            _ => Err(format!("mais de uma classe faz {}", t.nome)),
+        })
+    }
+    /// `EVENTO.register(...)` do Fabric, e `Screens.getWidgets(tela).add(...)`.
+    fn evento_do_fabric(&mut self, alvo: Option<&E>, n: &str, args: Args) -> Option<R<V>> {
+        let [a] = args else { return None };
+        let l = |n| L(n, vec![]);
+        if let (Some(E::Chama(Some(s), g, t)), "add") = (alvo, n) {
+            let t = t.first().filter(|_| g == "getWidgets")?;
+            if self.p.fqn_lib(self.i, &self.nome_tipo(s)?) != "net.fabricmc.fabric.api.client.screen.v1.Screens" {
+                return None;
+            }
+            return Some((|| Ok(v(format!("{{ let tela = {}; tela.base().poe({}); true }}", self.como(t, &l("Tela"))?, self.como(a, &l("Peca"))?), Bool)))());
+        }
+        let (Some(E::Campo(t, e)), "register") = (alvo, n) else { return None };
+        let f = self.p.fqn_lib(self.i, &self.nome_tipo(t)?);
+        let (tipos, metodo, liga): (Vec<Ty>, _, _) = match (f.strip_prefix("net.fabricmc.fabric.api.client.")?, e.as_str()) {
+            ("event.lifecycle.v1.ClientTickEvents", "END_CLIENT_TICK") => (vec![l("Jogo")], "onEndTick", "Eventos.em_tique(Rc::new(move |_| f(Jogo)))"),
+            ("event.lifecycle.v1.ClientLifecycleEvents", "CLIENT_STARTED") => (vec![l("Jogo")], "onClientStarted", "em_segundo_plano(Rc::new(move || f(Jogo)))"),
+            ("screen.v1.ScreenEvents", "AFTER_INIT") => (vec![l("Jogo"), l("Tela"), I32, I32], "afterInit", "Eventos.em_tela(Rc::new(move |e| { let (l, a) = (valor_de(&e.0.base().width), valor_de(&e.0.base().height)); f(Jogo, e.0, l, a) }))"),
+            _ => return Some(Err(format!("usa o evento {e}, do Fabric"))),
+        };
+        self.p.jogo.set(true);
+        // o Vineflower às vezes escreve o tipo da função antes dela
+        let a = match a {
+            E::Cast(_, x) if matches!(**x, E::Lambda(..) | E::Ref(..)) => x,
+            _ => a,
+        };
+        Some(self.como(a, &Func(tipos, Box::new(Nada), metodo)).map(|f| v(format!("{{ let f = {f}; {liga} }}"), Nada)))
     }
     /// Método que o mod herdou de `Screen` ou `AbstractButton`.
     fn metodo_da_mae(&mut self, i: usize, x: V, n: &str, args: Args) -> R<V> {
@@ -4053,7 +4146,7 @@ impl<'a> Gera<'a> {
                 let a = self.como(a, &Vet(Box::new(I8)))?;
                 v(self.falha(format!("Imagem::le(&u8s(&{a}))")), L("Imagem", vec![]))
             }
-            ("net.neoforged.fml.ModList", "get", []) => v("()", L("Mods", vec![])),
+            ("net.neoforged.fml.ModList", "get", []) | ("net.fabricmc.loader.api.FabricLoader", "getInstance", []) => v("()", L("Mods", vec![])),
             // os mods do Horizon não têm tela de configuração que outro mod possa abrir
             ("net.neoforged.neoforge.client.gui.IConfigScreenFactory", "getForMod", [a]) => {
                 let a = self.como(a, &L("Carregado", vec![]))?;
@@ -4063,6 +4156,11 @@ impl<'a> Gera<'a> {
                 let c = L("Componente", vec![]);
                 let (_, _) = (self.como(a, &L("Avisos", vec![]))?, self.como(i, &L("IdAviso", vec![]))?);
                 v(format!("aviso(&{}, &{})", self.como(t, &c)?, self.como(m, &c.com_opt())?), Nada)
+            }
+            ("net.minecraft.client.KeyMapping.Category", "register", [a]) => v(self.como(a, &L("Id", vec![]))?, L("Categoria", vec![])),
+            ("net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper", "registerKeyMapping", [a]) => {
+                let a = self.como(a, &L("Atalho", vec![]))?;
+                v(self.falha(format!("registra_tecla({a})")), L("Atalho", vec![]))
             }
             ("net.minecraft.client.Minecraft", "getInstance", []) => v("Jogo", L("Jogo", vec![])),
             ("net.minecraft.client.gui.components.Tooltip", "create", [a]) => v(self.como(a, &L("Componente", vec![]))?, L("Dica", vec![])),
@@ -4389,9 +4487,13 @@ impl<'a> Gera<'a> {
                 v(format!("{c}.quando({})", f.c), Nada)
             }
             (L("Imagem", _), "getWidth" | "getHeight", []) => v(format!("{c}.{}()", if n == "getWidth" { "largura" } else { "altura" }), I32),
-            (L("Mods", _), "getModContainerById", [a]) => v(format!("mod_carregado({})", self.txt(a)?), L("Option", vec![L("Carregado", vec![])])),
-            (L("Mods", _), "isLoaded", [a]) => v(format!("mod_carregado({}).is_some()", self.txt(a)?), Bool),
-            (L("Carregado", _), "getModInfo", []) => x,
+            (L("Mods", _), "getModContainerById" | "getModContainer", [a]) => v(format!("mod_carregado({})", self.txt(a)?), L("Option", vec![L("Carregado", vec![])])),
+            (L("Mods", _), "isDevelopmentEnvironment", []) => v("false", Bool),
+            (L("Mods", _), "getGameDir", []) => v("pasta_do_jogo()", cam()),
+            (L("Mods", _), "getConfigDir", []) => v("pasta_do_jogo().junta_caminho(&Caminho::de(\"config\").unwrap())", cam()),
+            (L("Versao", _), "getFriendlyString", []) => v(format!("{c}.clone()"), Str),
+            (L("Mods", _), "isLoaded" | "isModLoaded", [a]) => v(format!("mod_carregado({}).is_some()", self.txt(a)?), Bool),
+            (L("Carregado", _), "getModInfo" | "getMetadata", []) => x,
             (L("Carregado", _), "getVersion", []) => v(format!("{c}.versao.clone()"), L("Versao", vec![])),
             (L("Fabrica", _), "createScreen", [_, _]) => v(format!("{c}.cria()"), L("Tela", vec![])),
             (Str, "length", []) => v(format!("tamanho({s})"), I32),
@@ -4942,12 +5044,17 @@ impl<'a> Gera<'a> {
         };
         Ok(match (f.strip_prefix("java.").unwrap_or(&f), args) {
             ("net.minecraft.client.KeyMapping.Category", [a]) => v(self.como(a, &L("Id", vec![]))?, L("Categoria", vec![])),
-            ("net.minecraft.client.KeyMapping", [a, E::Int(k), b]) => {
+            ("net.minecraft.client.KeyMapping", [a, r @ .., E::Int(k), b]) if r.len() < 2 => {
+                let mouse = match r {
+                    [] => false,
+                    [E::Campo(t, n)] if self.nome_tipo(t).is_some_and(|t| self.p.fqn_lib(self.i, &t) == "com.mojang.blaze3d.platform.InputConstants.Type") && ["KEYBOARD", "MOUSE"].contains(&n.as_str()) => n == "MOUSE",
+                    _ => return Err("new KeyMapping com esses argumentos".into()),
+                };
                 if !self.p.atual {
                     return Err("número de tecla de antes do Minecraft 26.3".into());
                 }
                 self.p.jogo.set(true);
-                let k = tecla(*k).ok_or_else(|| format!("tecla de número {k}"))?;
+                let k = if mouse { Some(botao(*k)) } else { tecla(*k) }.ok_or_else(|| format!("tecla de número {k}"))?;
                 v(format!("Atalho::novo({}, {k:?}, {})", self.txt(a)?, self.como(b, &L("Categoria", vec![]))?), L("Atalho", vec![]))
             }
             ("util.ArrayList" | "util.HashSet" | "util.LinkedHashSet" | "util.TreeSet", a) if a.len() < 2 => {
@@ -5617,18 +5724,54 @@ impl<'a> Gera<'a> {
 }
 
 /// Nome da tecla pelo número que o Minecraft usa da 26.3 em diante, o do SDL.
+/// O nome que o Minecraft 26.3 em diante dá à tecla de número `k`. As que ele chama por um nome que não
+/// está aqui (multimídia, teclados especiais) devolvem `None`.
 fn tecla(k: i64) -> Option<String> {
     const OUTRAS: &[&str] = &["enter", "escape", "backspace", "tab", "space", "minus", "equal", "left.bracket", "right.bracket", "backslash", "world.2", "semicolon", "apostrophe", "grave.accent", "comma", "period", "slash", "caps.lock"];
+    const MEIO: &[&str] = &["print.screen", "scroll.lock", "pause", "insert", "home", "page.up", "delete", "end", "page.down", "right", "left", "down", "up", "num.lock", "keypad.divide", "keypad.multiply", "keypad.subtract", "keypad.add", "keypad.enter"];
+    const FIM: &[&str] = &["keypad.period", "world.1", "application", "power", "keypad.equal"];
+    const DOS_LADOS: &[&str] = &["left.control", "left.shift", "left.alt", "left.win", "right.control", "right.shift", "right.alt", "right.win"];
     let n = match k {
         0 => "unknown".into(),
         4..=29 => ((b'a' + (k - 4) as u8) as char).to_string(),
         30..=39 => ((k - 29) % 10).to_string(),
         40..=57 => OUTRAS[(k - 40) as usize].into(),
         58..=69 => format!("f{}", k - 57),
-        73..=82 => ["insert", "home", "page.up", "delete", "end", "page.down", "right", "left", "down", "up"][(k - 73) as usize].into(),
-        _ => return None,
+        70..=88 => MEIO[(k - 70) as usize].into(),
+        89..=98 => format!("keypad.{}", (k - 88) % 10),
+        99..=103 => FIM[(k - 99) as usize].into(),
+        104..=115 => format!("f{}", k - 91),
+        224..=231 => DOS_LADOS[(k - 224) as usize].into(),
+        116..=129 | 133..=164 | 176..=221 | 257..=290 => return None,
+        // o Minecraft também aceita um número sem tecla, e o nome fica assim
+        _ => k.to_string(),
     };
     Some(format!("key.keyboard.{n}"))
+}
+fn botao(k: i64) -> String {
+    let n = match k {
+        1 => "left".into(),
+        2 => "middle".into(),
+        3 => "right".into(),
+        _ => k.to_string(),
+    };
+    format!("key.mouse.{n}")
+}
+/// `<T> T load(Class<T> c)` que só devolve o primeiro serviço que o Java achar, com ou sem um registro no meio.
+fn carrega_servico(m: &Metodo) -> bool {
+    let ([(t, p)], Some(c)) = (m.params.as_slice(), &m.corpo) else { return false };
+    let busca = |e: &E| {
+        let E::Chama(Some(f), n, _) = e else { return false };
+        let E::Chama(Some(l), ff, _) = &**f else { return false };
+        matches!(n.as_str(), "orElseThrow" | "get") && ff == "findFirst" && **l == E::Chama(Some(Box::new(E::Nome("ServiceLoader".into()))), "load".into(), vec![E::Nome(p.clone())])
+    };
+    let registro = |s: &S| matches!(s, S::Expr(E::Chama(Some(_), n, _)) if ["trace", "debug", "info"].contains(&n.as_str()));
+    t.nome == "Class"
+        && match c.as_slice() {
+            [S::Volta(Some(e))] => busca(e),
+            [S::Local(_, x, Some(e)), r @ .., S::Volta(Some(E::Nome(y)))] => x == y && busca(e) && r.iter().all(registro),
+            _ => false,
+        }
 }
 fn maior(a: &Ty, b: &Ty) -> Ty {
     for t in [F64, F32, I64] {

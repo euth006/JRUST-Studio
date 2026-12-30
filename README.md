@@ -30,7 +30,7 @@ A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases
 
 - As IAs e a publicação de mods são exemplos na tela.
 - Publicar versões, importar e modificar repositórios pelo app ainda são exemplos. Salvar sozinho a cada mudança também: hoje todo salvamento no GitHub pede confirmação.
-- O Rust convertido ainda não é um mod que roda no Horizon: falta ligar o código ao jogo. Telas e classes que usam o Minecraft ou o NeoForge não são convertidas.
+- O Rust convertido vira um .hmod quando o mod começa por uma classe com `@Mod` (NeoForge) ou pelas entradas `main` e `client` do `fabric.mod.json` (Fabric) que o conversor entende. Botões, telas, teclas e o tique do jogo funcionam; itens, jogador, modelos, mundo e mixins ainda não são convertidos.
 
 ## Instalar
 

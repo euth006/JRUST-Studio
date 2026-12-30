@@ -13,9 +13,13 @@ fn cargo(p: &Path, args: &[&str]) -> std::process::Output {
 }
 /// Traduz, compila e roda `uso` com o resultado. Devolve o que ele escreveu e o relatório.
 fn roda(n: &str, java: &[(&str, &str)], uso: &str) -> (String, Vec<Value>) {
+    roda_de(n, java, None, &|_| uso.into())
+}
+/// `uso` recebe como o jogo começaria o mod.
+fn roda_de(n: &str, java: &[(&str, &str)], comecos: Option<&Comecos>, uso: &dyn Fn(&str) -> String) -> (String, Vec<Value>) {
     let p = pasta(n);
     let fontes: Vec<_> = java.iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
-    let t = traduz("teste", &fontes, true, &mut |a| {
+    let t = traduz("teste", &fontes, true, comecos, &mut |a| {
         let _ = std::fs::remove_dir_all(p.join("src"));
         grava(&p, a)?;
         let o = cargo(&p, &["check", "--message-format=json", "--quiet"]);
@@ -24,6 +28,7 @@ fn roda(n: &str, java: &[(&str, &str)], uso: &str) -> (String, Vec<Value>) {
         Ok(e)
     })
     .unwrap();
+    let uso = uso(t.entrada.as_deref().unwrap_or(""));
     std::fs::write(p.join("src/main.rs"), format!("use teste::apoio::*;\nfn main() {{\n{uso}\n}}\n")).unwrap();
     let o = cargo(&p, &["run", "--quiet"]);
     let s = String::from_utf8_lossy(&o.stdout).to_string();
@@ -122,7 +127,7 @@ public class B {
 fn metodo_que_o_rust_recusa_sai_do_convertido() {
     let f = vec![("m.C".to_string(), Ok("package m; class C { static int a() { return 1; } static int b() { return a(); } }".to_string()))];
     let mut n = 0;
-    let t = traduz("teste", &f, true, &mut |a| {
+    let t = traduz("teste", &f, true, None, &mut |a| {
         n += 1;
         let s = &a["src/c.rs"];
         let l = s.lines().position(|l| l.contains("return 1;"));
@@ -290,7 +295,7 @@ abriu true
 /// Traduz sem compilar.
 fn so_traduz(java: &[(&str, &str)], atual: bool) -> Traduzido {
     let f: Vec<_> = java.iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
-    traduz("teste", &f, atual, &mut |_| Ok(vec![])).unwrap()
+    traduz("teste", &f, atual, None, &mut |_| Ok(vec![])).unwrap()
 }
 
 #[test]
@@ -308,6 +313,122 @@ fn so_vai_para_o_horizon_quem_tem_por_onde_comecar() {
     assert!(velho.classes.iter().find(|c| c["nome"] == "m.Meu").unwrap().to_string().contains("tecla de antes do Minecraft 26.3"));
 }
 
+const FABRIC: &str = r#"package f;
+import com.mojang.blaze3d.platform.InputConstants.Type;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.Screens;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.KeyMapping.Category;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+public final class Cliente implements ClientModInitializer {
+   private static final Category CAT = Category.register(Identifier.fromNamespaceAndPath("f", "main"));
+   private static KeyMapping abre;
+   static int tiques;
+   static String diario = "";
+   public void onInitializeClient() {
+      diario = diario + "cliente " + Servicos.PLATAFORMA.nome() + " " + Servicos.PLATAFORMA.tem("outro") + " " + FabricLoader.getInstance().isDevelopmentEnvironment();
+      abre = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.f.abre", 104, CAT));
+      KeyMappingHelper.registerKeyMapping(new KeyMapping("key.f.outra", Type.KEYBOARD, 324, Category.MISC));
+      KeyMappingHelper.registerKeyMapping(new KeyMapping("key.f.mouse", Type.MOUSE, 3, CAT));
+      try { KeyMappingHelper.registerKeyMapping(abre); } catch (IllegalArgumentException e) { diario = diario + "|" + e.getMessage(); }
+      ClientLifecycleEvents.CLIENT_STARTED.register(mc -> diario = diario + "|comecou " + tiques);
+      ClientTickEvents.END_CLIENT_TICK.register(Cliente::aoTique);
+      ClientTickEvents.END_CLIENT_TICK.register(mc -> tiques++);
+      ScreenEvents.AFTER_INIT.register((mc, tela, l, a) -> {
+         if (tela instanceof TitleScreen) {
+            Screens.getWidgets(tela).add(new Botao(l - 60, a - 20, Cor.ROSA, Component.literal("oi"), () -> diario = diario + "|clicou"));
+         }
+      });
+   }
+   private static void aoTique(Minecraft mc) {
+      while (abre.consumeClick()) { diario = diario + "|abre " + (mc.level == null); }
+   }
+}
+"#;
+const COMUM: &str = "package f; import net.fabricmc.api.ModInitializer; public class Comum implements ModInitializer { private int n = 2; public void onInitialize() { Cliente.diario = Cliente.diario + \"comum\" + this.n + \" \"; } }";
+const SERVICOS: &str = "package f; import java.util.ServiceLoader; public final class Servicos { public static final Plataforma PLATAFORMA = load(Plataforma.class); private static <T> T load(Class<T> c) { return ServiceLoader.load(c).findFirst().orElseThrow(() -> new NullPointerException(\"sem \" + c.getName())); } }";
+const PLATAFORMA: &str = "package f; public interface Plataforma { String nome(); boolean tem(String id); }";
+const NO_FABRIC: &str = "package f; import net.fabricmc.loader.api.FabricLoader; public class NoFabric implements Plataforma { public String nome() { return \"Fabric\"; } public boolean tem(String id) { return FabricLoader.getInstance().isModLoaded(id); } }";
+
+const FABRIC_JSON: &str = "\u{feff}{\"id\":\"f\",\"entrypoints\":{\"client\":[{\"adapter\":\"default\",\"value\":\"f.Cliente\"}],\"main\":[\"f.Comum\",\"f.Sumiu\"],\"modmenu\":[\"f.Outra\"]}}";
+
+fn do_fabric() -> Vec<(&'static str, &'static str)> {
+    // o botão e a cor são os mesmos do mod do NeoForge
+    vec![("f.Cliente", FABRIC), ("f.Comum", COMUM), ("f.Servicos", SERVICOS), ("f.Plataforma", PLATAFORMA), ("f.NoFabric", NO_FABRIC)]
+}
+
+#[test]
+fn mod_do_fabric_comeca_e_responde_ao_jogo() {
+    let (botao, cor) = (BOTAO.replace("package m;", "package f;"), COR.replace("package m;", "package f;"));
+    let mut todos = do_fabric();
+    todos.extend([("f.Botao", botao.as_str()), ("f.Cor", cor.as_str())]);
+    let c = Comecos::do_fabric(FABRIC_JSON).unwrap();
+    let uso = r#"
+    use teste::jogo::{self, Gui};
+    use teste::cliente::Cliente;
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    let teclas = jogo::liga(comeca);
+    for e in jogo::erros() { println!("erro {}", e.texto()); }
+    for t in &teclas { println!("tecla {} {} {:?}", t.nome, t.tecla, t.categoria); }
+    jogo::janela(200, 100);
+    jogo::tique();
+    jogo::tela_do_jogo(Some("title"));
+    jogo::tela_pronta();
+    println!("{}", jogo::desenha(&Gui.tela().unwrap(), 0, 0, 0.0).len());
+    println!("clicou {}", jogo::clica(141.0, 81.0, 0, 0));
+    teclas[0].clica();
+    jogo::tique();
+    println!("{} {}", Cliente::diario(|x| x.borrow().clone()), Cliente::tiques(|x| *x.borrow()));
+    for e in jogo::erros() { println!("erro {}", e.texto()); }
+"#;
+    let (s, c) = roda_de("fabric", &todos, Some(&c), &|e| uso.replace("ENTRADA", &e.replace("comum::", "teste::comum::").replace("cliente::", "teste::cliente::").replace("apoio::nao", "nao")));
+    assert_eq!(
+        s,
+        r#"erro jrust.NaoConvertido: o fabric.mod.json começa por f.Sumiu, que não existe no mod
+tecla key.f.abre key.keyboard.f13 Id("f", "main")
+tecla key.f.outra key.keyboard.324 Id("minecraft", "misc")
+tecla key.f.mouse key.mouse.right Id("f", "main")
+2
+clicou true
+comum2 cliente Fabric false false|Attempted to register a key mapping twice: key.f.abre|comecou 0|clicou|abre true 2
+"#
+    );
+    for x in &c {
+        // `load` recebe uma classe: some, porque quem chama já cria o serviço
+        assert!(x["estado"] == "toda" || x["nome"] == "f.Servicos" || x["nome"] == "f.Botao", "{x}");
+    }
+}
+
+#[test]
+fn so_comeca_pelo_que_o_fabric_mod_json_diz() {
+    let entrada = |json: &str| {
+        let f: Vec<_> = do_fabric().iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
+        traduz("teste", &f, true, Some(&Comecos::do_fabric(json).unwrap()), &mut |_| Ok(vec![])).unwrap().entrada
+    };
+    let e = entrada(r#"{"entrypoints":{"client":["f.Cliente"]}}"#).unwrap();
+    assert!(e.contains("on_initialize_client") && !e.contains("Comum"), "{e}");
+    assert_eq!(entrada(r#"{"entrypoints":{"client":["f.Sumiu"]}}"#), None);
+    assert_eq!(entrada("{}"), None);
+    // um método solto ou um campo no lugar da classe
+    assert_eq!(entrada(r#"{"entrypoints":{"client":["f.Cliente::comeca"]}}"#), None);
+}
+
+#[test]
+fn servico_com_duas_classes_fica_por_fazer() {
+    let mut v = do_fabric();
+    v.push(("f.Outra", "package f; public class Outra implements Plataforma { public String nome() { return \"\"; } public boolean tem(String id) { return true; } }"));
+    let t = so_traduz(&v, true);
+    assert!(t.classes.iter().find(|c| c["nome"] == "f.Servicos").unwrap().to_string().contains("mais de uma classe faz Plataforma"), "{:?}", t.classes);
+}
+
 #[test]
 fn lista_nova_nao_perde_o_que_recebe() {
     let ruim = "package m; import java.util.ArrayList; import java.util.List; class A { List<String> f() { return new ArrayList<>(new java.util.zip.ZipFile(\"x\").nada()); } static int g() { List<List<String>> l = new ArrayList<>(List.of(new ArrayList<>())); return l.size(); } }";
@@ -318,7 +439,7 @@ fn lista_nova_nao_perde_o_que_recebe() {
 
 /// Traduz uma classe sem chamar o Rust. Devolve o estado e o motivo.
 fn le_so(java: String) -> (String, String) {
-    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, None, &mut |_| Ok(vec![])).unwrap();
     (t.classes[0]["estado"].as_str().unwrap().into(), t.classes[0]["motivo"].to_string())
 }
 fn com_expr(e: &str) -> String {
@@ -522,7 +643,7 @@ public class D {
    static boolean caixas(Integer a, Integer b) { return a == b; }
    static int le(List<String> l) { int t = 0; for (String s : l.subList(0, 1)) { t += s.length(); } return t + l.subList(0, 1).size() + new ArrayList<>(l.subList(0, 1)).size(); }
 }"#;
-    let t = traduz("teste", &[("m.D".into(), Ok(java.into()))], true, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.D".into(), Ok(java.into()))], true, None, &mut |_| Ok(vec![])).unwrap();
     let bons: Vec<&str> = t.classes[0]["metodos"].as_array().unwrap().iter().filter(|m| m["ok"] == true).map(|m| m["nome"].as_str().unwrap()).collect();
     assert_eq!(bons, ["novo", "conta", "soma", "solta", "mesma", "passa", "le", "construtor"]);
 }
@@ -542,7 +663,7 @@ Runnable q = () -> { }; int z = switch (a) { case 1, 2 -> 3; default -> { yield 
     }
     // cada List.of é lido duas vezes: sem limite, 60 níveis não terminariam
     let java = format!("package m; import java.util.List; class F {{ static void f() {{ var x = {}1{}; }} }}", "List.of(".repeat(60), ")".repeat(60));
-    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, None, &mut |_| Ok(vec![])).unwrap();
     assert!(t.classes[0]["metodos"][0]["motivo"].as_str().unwrap().contains("contas demais"), "{:#?}", t.classes);
 }
 
@@ -550,7 +671,7 @@ Runnable q = () -> { }; int z = switch (a) { case 1, 2 -> 3; default -> { yield 
 fn todas_as_classes_do_arquivo_entram() {
     let f = |n: &str, t: &str| (n.to_string(), Ok(t.to_string()));
     let ab = "package m; public class A { static int a() { return B.b(); } } class B { static int b() { return 2; } } interface C { int c(); }";
-    let t = traduz("teste", &[f("m.A", ab), f("m.B", "package m; class B { static int outra() { return 3; } }")], true, &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[f("m.A", ab), f("m.B", "package m; class B { static int outra() { return 3; } }")], true, None, &mut |_| Ok(vec![])).unwrap();
     let nomes: Vec<&str> = t.classes.iter().map(|c| c["nome"].as_str().unwrap()).collect();
     assert_eq!(nomes, ["m.A", "m.B", "m.C"]);
     assert!(t.classes.iter().all(|c| c["estado"] == "toda"), "{:#?}", t.classes);

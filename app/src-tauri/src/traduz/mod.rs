@@ -90,19 +90,37 @@ impl Traduzido {
     }
 }
 
+/// As classes por onde o `fabric.mod.json` manda começar: as comuns e as do cliente, nesta ordem.
+#[derive(Default)]
+pub struct Comecos {
+    comuns: Vec<String>,
+    do_cliente: Vec<String>,
+}
+impl Comecos {
+    pub fn do_fabric(json: &str) -> Option<Comecos> {
+        let v: Value = serde_json::from_str(json.trim_start_matches('\u{feff}')).ok()?;
+        let le = |k: &str| v["entrypoints"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().or_else(|| x["value"].as_str())).map(String::from).collect();
+        Some(Comecos { comuns: le("main"), do_cliente: le("client") })
+    }
+    /// Cada classe e o método dela que o Fabric chama.
+    fn todos(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        self.comuns.iter().map(|c| (c.as_str(), "onInitialize")).chain(self.do_cliente.iter().map(|c| (c.as_str(), "onInitializeClient")))
+    }
+}
+
 /// Confere o projeto gerado. Devolve os erros do Rust: arquivo, linha a partir de 1 e mensagem.
 pub type Confere<'a> = dyn FnMut(&BTreeMap<String, String>) -> R<Vec<(String, usize, String)>> + Send + 'a;
 
 /// `fontes` é o nome de cada classe de fora e o Java dela, ou por que ele não saiu. `atual` diz se o
-/// mod é para o Minecraft 26.3 ou mais novo, que mudou o número das teclas.
-pub fn traduz(id: &str, fontes: &[(String, R<String>)], atual: bool, confere: &mut Confere) -> R<Traduzido> {
+/// mod é para o Minecraft 26.3 ou mais novo, que mudou o número das teclas. `comecos` só existe nos mods do Fabric.
+pub fn traduz(id: &str, fontes: &[(String, R<String>)], atual: bool, comecos: Option<&Comecos>, confere: &mut Confere) -> R<Traduzido> {
     std::thread::scope(|s| {
-        let t = std::thread::Builder::new().stack_size(PILHA).spawn_scoped(s, || na_pilha_grande(id, fontes, atual, confere)).map_err(|_| "Sem memória para converter")?;
+        let t = std::thread::Builder::new().stack_size(PILHA).spawn_scoped(s, || na_pilha_grande(id, fontes, atual, comecos, confere)).map_err(|_| "Sem memória para converter")?;
         t.join().unwrap_or_else(|_| Err("A conversão parou por um erro interno".into()))
     })
 }
 
-fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, confere: &mut Confere) -> R<Traduzido> {
+fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, comecos: Option<&Comecos>, confere: &mut Confere) -> R<Traduzido> {
     let (mut arqs, mut ruins) = (vec![], vec![]);
     for (n, f) in fontes {
         match f.as_ref().map_err(|e| e.clone()).and_then(|t| java::le(t)) {
@@ -117,7 +135,7 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, confer
         let (arquivos, onde) = monta(id, &p, &prontas);
         let erros = confere(&arquivos)?;
         if erros.is_empty() {
-            let entrada = p.entrada(&prontas).filter(|_| p.jogo.get());
+            let entrada = comecos.map_or_else(|| p.entrada(&prontas), |c| p.entrada_do_fabric(&prontas, c.todos())).filter(|_| p.jogo.get());
             return Ok(Traduzido { arquivos, classes: relatorio(&p, &prontas, ruins), entrada });
         }
         let mut novo = false;

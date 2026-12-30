@@ -1434,7 +1434,7 @@ impl PecaV for Campo {
     }
 }
 
-// ---- eventos do NeoForge ----
+// ---- eventos do NeoForge e do Fabric ----
 
 /// `IEventBus`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1489,6 +1489,21 @@ impl Atalho {
         self.cliques.set(self.cliques.get() + 1);
     }
 }
+/// `KeyMappingHelper.registerKeyMapping`, do Fabric: a tecla só entra enquanto o mod começa, e uma vez.
+pub fn registra_tecla(a: Rc<Atalho>) -> J<Rc<Atalho>> {
+    if PRONTO.get() {
+        return Err(Ex::nova("java.lang.IllegalStateException", Some("GameOptions has already been initialised".into())));
+    }
+    let igual = com(|e| e.atalhos.iter().find(|x| x.nome == a.nome).cloned());
+    if let Some(x) = igual {
+        let m = if Rc::ptr_eq(&x, &a) { format!("Attempted to register a key mapping twice: {}", a.nome) } else { format!("Attempted to register two key mappings with equal ID: {}!", a.nome) };
+        return Err(Ex::nova("java.lang.IllegalArgumentException", Some(m)));
+    }
+    com(|e| e.atalhos.push(a.clone()));
+    Ok(a)
+}
+// O mod já começou nesta linha de execução.
+thread_local!(static PRONTO: Cell<bool> = const { Cell::new(false) });
 /// Liga o mod: o construtor dele roda e diz quais teclas quer. Só a primeira chamada em cada linha de execução vale.
 pub fn liga(mod_: fn(Eventos) -> J<()>) -> Vec<Rc<Atalho>> {
     thread_local!(static LIGOU: Cell<bool> = const { Cell::new(false) });
@@ -1497,6 +1512,7 @@ pub fn liga(mod_: fn(Eventos) -> J<()>) -> Vec<Rc<Atalho>> {
         for f in com(|e| e.em_teclas.clone()) {
             roda(f(EvTeclas));
         }
+        PRONTO.set(true);
     }
     com(|e| e.atalhos.clone())
 }
