@@ -16,11 +16,12 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 - Mapa do que depende do quê dentro do mod.
 - Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
 - Plugins locais que mudam a leitura de arquivos e a interface.
+- Entrar com o GitHub, com o status da conta no menu de perfil. O JRUST nunca pede a sua senha e só tem permissão de leitura básica.
 
 ## O que ainda não funciona
 
 - As IAs, a compilação de código-fonte e a publicação de mods são exemplos na tela.
-- O login do GitHub está pronto no código, mas depende do registro do JRUST como GitHub App. Sem ele, o app avisa e continua sem login.
+- Com o GitHub conectado, o app lê os repositórios que você escolher. Salvar e publicar por ele ainda são exemplos.
 - A conversão de Java para Rust gera um rascunho da estrutura. A lógica é escrita por você.
 
 ## Instalar

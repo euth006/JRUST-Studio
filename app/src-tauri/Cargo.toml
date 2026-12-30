@@ -1,6 +1,6 @@
 [package]
 name = "jrust-studio"
-version = "0.4.2"
+version = "0.4.3"
 description = "Estúdio visual para criar mods de Minecraft em Java e Rust"
 edition = "2021"
 publish = false
