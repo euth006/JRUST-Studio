@@ -570,12 +570,13 @@ fn nomes_que_o_projeto_rust_ja_usa() {
         classe("m.a", "Config", "public int v() { return 5; } public static Config cria() { return new Config(); }"),
         classe("m.a", "Faz", "public static Config faz() { return Config.cria(); }"),
         classe("m.b", "Config", "static int v() { return 6; } static int texto() { return 7; } static int fooBar() { return 8; } static int foo_bar() { return 9; }"),
-        ("m.b.Usa".into(), "package m.b; import m.Apoio; import m.a.Faz; import m.a.Mod; public class Usa { static int v() { return Config.v() * 100000 + Faz.faz().v() * 10000 + Mod.v() * 1000 + Apoio.v(); } static int w() { return Config.texto() * 100 + Config.fooBar() * 10 + Config.foo_bar(); } }".into()),
+        classe("m", "Option", "public static String de(String s) { return s; } public static int v(String s) { String t = de(s); return t == null ? 1 : t.length(); }"),
+        ("m.b.Usa".into(), "package m.b; import m.Apoio; import m.Option; import m.a.Faz; import m.a.Mod; public class Usa { static int v() { return Config.v() * 100000 + Faz.faz().v() * 10000 + Mod.v() * 1000 + Apoio.v(); } static int w() { return Option.v(null) * 10000 + Option.v(\"abc\") * 1000 + Config.texto() * 100 + Config.fooBar() * 10 + Config.foo_bar(); } }".into()),
     ];
     let v: Vec<(&str, &str)> = v.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    let (s, c) = roda("nomes", &v, "println!(\"{} {}\", teste::b::usa::Usa::v(), teste::b::usa::Usa::w());");
+    let (s, c) = roda("nomes", &v, "println!(\"{} {}\", teste::b::usa::Usa::v(), teste::b::usa::Usa::w().unwrap());");
     assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
-    assert_eq!(s, "654123 789\n");
+    assert_eq!(s, "654123 13789\n");
 }
 
 #[test]
@@ -826,4 +827,10 @@ public class H {
     let bons: Vec<&str> = t.classes.iter().find(|c| c["nome"] == "m.H").unwrap()["metodos"].as_array().unwrap().iter().filter(|m| m["ok"] == true).map(|m| m["nome"].as_str().unwrap()).collect();
     assert_eq!(bons, ["igual", "certa", "construtor"]);
     assert_eq!(["m.H$Mae", "m.H$Certa", "m.H$Sombra", "m.H$Troca"].map(|n| estado(&t.classes, n)), ["toda", "toda", "nada", "nada"], "{:#?}", t.classes);
+}
+#[test]
+fn equals_proprio_parametros_soltos_e_molde_de_texto() {
+    let (s, c) = roda("igualdade", &[("m.Igual", include_str!("casos/Igual.java"))], "teste::igual::Igual::main(Vetor::de(vec![])).unwrap();");
+    assert_eq!(s, include_str!("casos/igual.txt").replace('\r', ""));
+    assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
 }

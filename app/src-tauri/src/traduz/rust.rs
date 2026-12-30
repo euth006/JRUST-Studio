@@ -146,7 +146,7 @@ const RESERVADAS: &[&str] = &["as", "async", "await", "break", "const", "continu
 const DO_APOIO: &[&str] = &[
     "aperta", "arrasta", "barra", "base", "clica", "conteiner", "conteudo", "dentro_dela", "desenha", "digita", "divisas", "esquerda_da_linha", "fecha", "filhos", "focou", "fundo", "fundo_da_lista", "largura_da_linha", "linha",
     "mostra", "nativa", "ponteiro", "qualquer", "rola", "rolo", "sai_com_esc", "saiu", "solta", "tecla", "tique", "x_da_barra", "texto", "escrito", "cor", "clone", "eq", "ne", "hash", "cmp", "partial_cmp", "into", "try_into",
-    "borrow", "borrow_mut", "as_ref", "as_mut", "deref", "type_id", "downcast", "to_owned", "to_string",
+    "borrow", "borrow_mut", "as_ref", "as_mut", "deref", "type_id", "downcast", "eu", "ident", "igual", "espalha", "to_owned", "to_string",
 ];
 
 pub fn cobra(n: &str) -> String {
@@ -216,10 +216,15 @@ fn excecao(fqn: &str) -> bool {
     fqn == "java.lang.Throwable" || include_str!("apoio.rs").contains(&format!("(\"{fqn}\", \""))
 }
 
-/// Se `jogo.rs` ou `pacotes.rs` já usa este nome.
-fn do_apoio_das_telas(n: &str) -> bool {
+/// Nomes que o Rust põe em todo arquivo, e que o código gerado usa.
+const DO_RUST: &[&str] = &[
+    "Rc", "RefCell", "Self", "Option", "Some", "None", "Result", "Ok", "Err", "String", "Vec", "Box", "Clone", "Copy", "Debug", "Default", "Eq", "PartialEq", "Ord", "PartialOrd", "Hash", "Iterator", "IntoIterator", "DoubleEndedIterator",
+    "ExactSizeIterator", "Extend", "FromIterator", "Fn", "FnMut", "FnOnce", "AsyncFn", "AsyncFnMut", "AsyncFnOnce", "Drop", "Send", "Sync", "Sized", "Unpin", "Into", "From", "TryInto", "TryFrom", "AsRef", "AsMut", "ToString", "ToOwned",
+];
+/// Se `apoio.rs`, `jogo.rs` ou `pacotes.rs` já usa este nome.
+fn nome_do_apoio(n: &str) -> bool {
     let nome = |l: &str| l.split(|c: char| !c.is_alphanumeric() && c != '_').next() == Some(n);
-    super::JOGO.lines().chain(super::PACOTES.lines()).any(|l| ["pub struct ", "pub enum ", "pub trait ", "pub type "].iter().any(|p| l.strip_prefix(p).is_some_and(nome)))
+    super::APOIO.lines().chain(super::JOGO.lines()).chain(super::PACOTES.lines()).any(|l| ["pub struct ", "pub enum ", "pub trait ", "pub type "].iter().any(|p| l.strip_prefix(p).is_some_and(nome)))
 }
 
 /// Uma classe interna guarda o objeto de fora num campo, que chega pelo construtor.
@@ -227,7 +232,7 @@ fn liga_ao_de_fora(c: &mut Classe, fora: &str) {
     let t = TipoJ { nome: fora.into(), args: vec![], dims: 0 };
     c.campos.insert(0, Campo { nome: FORA.into(), tipo: t.clone(), valor: None, estatico: false, fim: true, fora_do_json: true });
     if !c.metodos.iter().any(|m| m.nome.is_empty()) {
-        c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), ..t.clone() }, params: vec![], estatico: false, privado: false, corpo: Some(vec![]) });
+        c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), ..t.clone() }, params: vec![], estatico: false, privado: false, varia: false, corpo: Some(vec![]) });
     }
     for m in c.metodos.iter_mut().filter(|m| m.nome.is_empty()) {
         m.params.insert(0, (t.clone(), FORA.into()));
@@ -342,7 +347,7 @@ impl Projeto {
             None => (if pac.is_empty() { c.nome.clone() } else { format!("{pac}.{}", c.nome) }, c.nome.clone()),
         };
         rust = rust.replace('$', "_");
-        if ["J", "Ex", "Lista", "Conjunto", "Mapa", "Vetor", "Fluxo", "Colecao", "Caminho", "Canal", "Tranca", "Bytes", "Entrada", "Soma", "Texto", "Montador", "Ordenavel", "Rc", "RefCell", "Self"].contains(&rust.as_str()) || do_apoio_das_telas(&rust) {
+        if DO_RUST.contains(&rust.as_str()) || nome_do_apoio(&rust) {
             rust.push('_');
         }
         // um arquivo pode usar as duas
@@ -507,7 +512,7 @@ impl Projeto {
         let (da_mae, da_filha) = (iniciais(&mae), iniciais(&c));
         let sem_valor = |f: &Campo| Campo { valor: if f.estatico { f.valor.clone() } else { None }, ..f.clone() };
         if !c.metodos.iter().any(|x| x.nome.is_empty()) {
-            c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), args: vec![], dims: 0 }, params: vec![], estatico: false, privado: false, corpo: Some(vec![]) });
+            c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), args: vec![], dims: 0 }, params: vec![], estatico: false, privado: false, varia: false, corpo: Some(vec![]) });
         }
         let Some(mut imp) = self.nomes_da_mae(i, m, &format!("{da_mae:?}"), &HashSet::new(), self.cs[i].imports.clone()) else { return };
         for x in c.metodos.iter_mut().filter(|x| x.nome.is_empty()) {
@@ -699,10 +704,28 @@ impl Projeto {
         if c.constantes.iter().any(|x| x.corpo) {
             return Some("enum com código em cada constante".into());
         }
-        if c.metodos.iter().any(|m| (m.nome == "equals" && m.params.len() == 1) || (m.nome == "hashCode" && m.params.is_empty())) {
-            return Some("tem equals ou hashCode próprio".into());
+        match (self.metodo_igual(i), c.metodos.iter().any(|m| m.nome == "hashCode" && m.params.is_empty())) {
+            (None, false) => None,
+            (Some(m), true) if matches!(c.especie, Especie::Classe | Especie::Record) && !self.cs[i].aberta && self.cs[i].raiz.is_none() && self.so_olha_o_seu(i, m) => None,
+            _ => Some("tem equals ou hashCode próprio".into()),
         }
-        None
+    }
+    /// O `equals(Object)` escrito na classe.
+    fn metodo_igual(&self, i: usize) -> Option<usize> {
+        self.cs[i].c.metodos.iter().position(|m| m.nome == "equals" && m.params.len() == 1 && m.params[0].0.nome == "Object")
+    }
+    /// Se o `equals` só aceita objetos da própria classe: o parâmetro só aparece para ver se é um deles.
+    fn so_olha_o_seu(&self, i: usize, m: usize) -> bool {
+        let (d, n) = (format!("{:?}", self.cs[i].c.metodos[m].corpo), format!("Nome({:?})", self.cs[i].c.metodos[m].params[0].1));
+        let minha = |x: &str| x.split('"').next().is_some_and(|x| self.acha(i, x) == Some(i));
+        d.match_indices(&n).all(|(k, _)| {
+            let (a, b) = (&d[..k], &d[k + n.len()..]);
+            b.strip_prefix(", TipoJ { nome: \"").is_some_and(|b| a.ends_with("Eh(") && minha(b))
+                || a.ends_with("args: [], dims: 0 }, ") && a.rsplit("Cast(TipoJ { nome: \"").next().is_some_and(minha)
+                || a.ends_with("=\", ") && [", Este)", ", Nulo)"].iter().any(|x| b.starts_with(x))
+                || a.ends_with("=\", Este, ")
+                || a.ends_with("Chama(Some(") && b.starts_with("), \"getClass\", [])")
+        })
     }
     fn origem(&self, i: usize, n: &str) -> String {
         match self.fqn_lib(i, n).as_str() {
@@ -1050,6 +1073,7 @@ impl Projeto {
             L(n, a) => matches!(*n, "Lista" | "Conjunto" | "Mapa" | "Caminho" | "Option" | "Componente" | "Frase" | "Id" | "Objeto") && a.iter().all(|x| self.tem_hash_(x, vistos)),
             Opt(x) => self.tem_hash_(x, vistos),
             Dyn(i) => !self.sem_igual.contains(i),
+            Cls(i) if self.metodo_igual(*i).is_some() => true,
             Cls(i) if self.cs[*i].c.especie == Especie::Record && vistos.insert(*i) => self.campos(*i).iter().all(|c| self.campo_ty(*i, c).is_ok_and(|t| matches!(t, F32 | F64) || self.tem_hash_(&t, vistos))),
             _ => true,
         }
@@ -1145,7 +1169,8 @@ impl Projeto {
             }
             o += &format!("pub struct {nome};\n");
         } else {
-            let rec = c.especie == Especie::Record;
+            let proprio = self.metodo_igual(i).is_some();
+            let rec = c.especie == Especie::Record && !proprio;
             let igual = rec && self.tem_hash(&Cls(i));
             // com `dyn` num campo, o `derive` do Rust tenta tirar o valor do lugar
             let real = campos.iter().any(|(_, t)| matches!(t, F32 | F64 | Dyn(_) | L("Objeto", _)));
@@ -1160,6 +1185,9 @@ impl Projeto {
             for (f, t) in &campos {
                 o += &format!("    pub {}: {},\n", cobra(&f.nome), if f.fim { self.rs(t) } else { format!("RefCell<{}>", self.rs(t)) });
             }
+            if proprio {
+                o += "    pub eu_: std::rc::Weak<Self>,\n";
+            }
             o += "}\n";
             if igual && real {
                 // no Java, um record compara os números reais pelos bits
@@ -1172,7 +1200,8 @@ impl Projeto {
                 let h = campos.iter().map(|(f, t)| format!("        std::hash::Hash::hash(&{}, h);\n", um(f, t, "self"))).collect::<String>();
                 o += &format!("impl PartialEq for {nome} {{\n    fn eq(&self, o: &Self) -> bool {{\n        {eq}\n    }}\n}}\nimpl Eq for {nome} {{}}\nimpl std::hash::Hash for {nome} {{\n    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {{\n{h}    }}\n}}\n");
             }
-            if !rec {
+            if proprio {
+            } else if !rec {
                 o += &format!("impl PartialEq for {nome} {{\n    fn eq(&self, o: &Self) -> bool {{\n        std::ptr::eq(self, o)\n    }}\n}}\nimpl Eq for {nome} {{}}\nimpl std::hash::Hash for {nome} {{\n    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {{\n        (self as *const Self as usize).hash(h)\n    }}\n}}\n");
             } else if self.tem_texto(&Cls(i)) {
                 let f = campos.iter().map(|(f, _)| format!("{}={{}}", f.nome)).collect::<Vec<_>>().join(", ");
@@ -1203,7 +1232,7 @@ impl Projeto {
         if !c.metodos.iter().any(|m| m.nome.is_empty()) && !matches!(c.especie, Especie::Enum | Especie::Interface) && !(aberta && c.abstrata) && !self.cs[i].excecao {
             // o construtor que o Java cria sozinho
             let corpo = c.partes.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))).collect();
-            self.cs[i].c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), args: vec![], dims: 0 }, params: c.partes.clone(), estatico: false, privado: false, corpo: Some(corpo) });
+            self.cs[i].c.metodos.push(Metodo { nome: String::new(), generico: false, volta: TipoJ { nome: "void".into(), args: vec![], dims: 0 }, params: c.partes.clone(), estatico: false, privado: false, varia: false, corpo: Some(corpo) });
             c.metodos = self.cs[i].c.metodos.clone();
             self.mudou = true;
         }
@@ -1223,6 +1252,12 @@ impl Projeto {
         if let Some(r) = self.cs[i].raiz {
             o += &self.ligacao(i, r, &p.metodos, &mut p.avisos);
         }
+        if let Some(m) = self.metodo_igual(i).filter(|_| self.concreta(i)) {
+            match self.compara(i, m, &p) {
+                Ok(x) => o += &x,
+                Err(e) => return falta(self, e),
+            }
+        }
         if self.concreta(i) {
             match self.papeis(i, &mut p) {
                 Ok(x) => o += &x,
@@ -1233,6 +1268,27 @@ impl Projeto {
         Some(p)
     }
 
+    /// `equals` e `hashCode` da própria classe, para o Rust usar em listas e mapas.
+    fn compara(&mut self, i: usize, m: usize, p: &Pronta) -> R<String> {
+        let ruim = |n: &str| p.metodos.iter().find(|x| x.nome == n).and_then(|x| x.motivo.clone());
+        if let Some(x) = ruim("equals") {
+            return Err(format!("equals próprio: {x}"));
+        }
+        let h = self.cs[i].c.metodos.iter().position(|m| m.nome == "hashCode" && m.params.is_empty()).ok_or("equals sem hashCode")?;
+        let (n, t) = (self.cs[i].rust.clone(), self.params(i, m)?.remove(0));
+        let mut g = Gera::novo(self, i, format!("{i}#{m}"), true);
+        g.fecho = 1;
+        let o = g.conv(v("o.eu_.upgrade().unwrap()", Cls(i)), &t, None)?;
+        let chama = |s: &Self, k: usize, a: &str| {
+            let c = format!("{n}::{}(&self.eu_.upgrade().unwrap(){a})", s.metodo_rust(i, k));
+            // uma exceção no meio da procura de um mapa não tem por onde sair
+            if s.lancam.contains(&format!("{i}#{k}")) { format!("{c}.unwrap_or_else(|e| panic!(\"{{}}\", e.texto()))") } else { c }
+        };
+        let eq = chama(self, m, &format!(", {o}"));
+        // sem o `hashCode` do mod, todos caem no mesmo lugar do mapa, e o `equals` separa
+        let h = if ruim("hashCode").is_some() { "0".into() } else { chama(self, h, "") };
+        Ok(format!("impl PartialEq for {n} {{\n    fn eq(&self, o: &Self) -> bool {{\n        std::ptr::eq(self, o) || {eq}\n    }}\n}}\nimpl Eq for {n} {{}}\nimpl std::hash::Hash for {n} {{\n    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {{\n        h.write_i32({h});\n    }}\n}}\n"))
+    }
     /// O tipo aberto: um `trait` com os métodos que cada classe faz do seu jeito, e por onde chegar aos campos.
     fn trato(&self, i: usize, us: &mut BTreeSet<usize>) -> String {
         let n = &self.cs[i].rust;
@@ -1286,12 +1342,14 @@ impl Projeto {
         }
         let n = self.cs[k].rust.clone();
         let enu = self.cs[k].c.especie == Especie::Enum;
-        let texto = match self.cs[k].c.metodos.iter().position(|m| m.nome == "toString" && m.params.is_empty()) {
-            Some(m) if !self.cs[k].aberta && self.volta(k, m) == Ok(Str) => {
-                let c = format!("{n}::{}({}self)", self.metodo_rust(k, m), if enu { "*" } else { "&" });
-                if self.lancam.contains(&format!("{k}#{m}")) { c } else { format!("Ok({c})") }
+        let texto = match self.implementa(k, "toString", &[], false) {
+            Some((d, m)) if self.volta(d, m) == Ok(Str) => {
+                p.usa.insert(d);
+                let eu = if self.cs[d].aberta { format!("&(self as Rc<dyn {}Dyn>)", self.cs[d].rust) } else if enu { "*self".into() } else { "&self".into() };
+                let c = format!("{}::{}({eu})", self.cs[d].rust, self.metodo_rust(d, m));
+                if self.lancam.contains(&format!("{d}#{m}")) { c } else { format!("Ok({c})") }
             }
-            None if self.implementa(k, "toString", &[], true).is_none() && self.tem_texto(&Cls(k)) => "Ok(Texto::texto(&*self))".into(),
+            None if self.tem_texto(&Cls(k)) => "Ok(Texto::texto(&*self))".into(),
             _ => format!("Err(nao_convertido(\"texto de {n}\"))"),
         };
         let mut o = format!(
@@ -2545,6 +2603,9 @@ impl<'a> Gera<'a> {
                     }
                     return Ok(v(format!("Vetor::<{}>::de(vec![{}])", self.p.rs(&t), c.join(", ")), Vet(Box::new(t))));
                 }
+                if matches!(d[..], [E::Int(0)]) {
+                    return Ok(v(format!("Vetor::<{}>::de(vec![])", self.p.rs(&t)), Vet(Box::new(t))));
+                }
                 if d.len() != 1 || !t.copia() {
                     return Err("vetor criado vazio, cheio de null".into());
                 }
@@ -2629,6 +2690,17 @@ impl<'a> Gera<'a> {
         if o == "&&" || o == "||" {
             let (a, b) = (self.cond(a)?, self.cond(b)?);
             return Ok(v(format!("({a} {o} {b})"), Bool));
+        }
+        if let ("==" | "!=", E::Chama(x, n, xs), E::Chama(y, m, ys)) = (o, a, b) {
+            if n == "getClass" && m == "getClass" && xs.is_empty() && ys.is_empty() {
+                let mut c = vec![];
+                for x in [x, y] {
+                    let x = self.expr(x.as_deref().unwrap_or(&E::Este), None)?;
+                    let x = self.cheio(x);
+                    c.push(format!("Objeto::ident(&*{}).0", self.sobe(x, &L("Objeto", vec![]))?));
+                }
+                return Ok(v(format!("({} {o} {})", c[0], c[1]), Bool));
+            }
         }
         let (x, y) = (self.expr_lida(a)?, self.expr_lida(b)?);
         if o == "+" && (x.t.sem_opt() == &Str || y.t.sem_opt() == &Str) {
@@ -2876,6 +2948,42 @@ impl<'a> Gera<'a> {
         let bons: Vec<usize> = c.into_iter().filter(|m| self.p.params(i, *m).is_ok_and(|p| p.iter().zip(&ts).all(|(p, t)| t.as_ref().is_none_or(|t| *t == Nulo || t.sem_opt() == p.sem_opt())))).collect();
         if bons.len() == 1 { Ok(Some(bons[0])) } else { Err(format!("{n}: não sei qual das versões do método é")) }
     }
+    /// `f(a, b, c)` de um método `f(A a, B... resto)`: os que sobram viram um vetor.
+    fn junta_soltos(&mut self, i: usize, n: &str, args: Args) -> R<Option<Vec<E>>> {
+        let ms = &self.p.cs[i].c.metodos;
+        if ms.iter().any(|m| m.nome == n && !m.varia && m.params.len() == args.len()) {
+            return Ok(None);
+        }
+        let v: Vec<usize> = (0..ms.len()).filter(|k| ms[*k].nome == n && ms[*k].varia && args.len() + 1 >= ms[*k].params.len()).collect();
+        let [m] = v[..] else { return if v.is_empty() { Ok(None) } else { Err(format!("{n}: não sei qual das versões do método é")) } };
+        let ps = self.p.cs[i].c.metodos[m].params.clone();
+        if args.len() == ps.len() && matches!(self.expr(&args[args.len() - 1], None)?.t.sem_opt(), Vet(_) | Nulo) {
+            return Ok(None);
+        }
+        let mut t = ps[ps.len() - 1].0.clone();
+        t.dims -= 1;
+        if self.p.tipo(i, &t)? != self.p.tipo(self.i, &t)? {
+            return Err(format!("{n}: {} é outro tipo aqui", t.nome));
+        }
+        let (a, resto) = args.split_at(ps.len() - 1);
+        Ok(Some(a.iter().cloned().chain([E::NovoVetor(t, vec![], Some(resto.to_vec()))]).collect()))
+    }
+    /// Se está dentro de um `hashCode`, onde o número só serve para o mapa.
+    fn em_hash(&self) -> bool {
+        self.chave.split_once('#').is_some_and(|(i, m)| m.parse::<usize>().is_ok_and(|m| i.parse::<usize>().is_ok_and(|i| self.p.cs[i].c.metodos.get(m).is_some_and(|m| m.nome == "hashCode" && m.params.is_empty()))))
+    }
+    /// O número de um valor, para o `hashCode` do mod. Valores iguais dão o mesmo.
+    fn resumo(&mut self, a: &E) -> R<String> {
+        let x = self.expr(a, None)?;
+        let x = self.fecha(x);
+        Ok(match &x.t {
+            Nulo => "0".into(),
+            F32 => format!("resumo(&bits32({}))", x.c),
+            F64 => format!("resumo(&bits64({}))", x.c),
+            t if self.p.tem_hash(t) => format!("resumo({})", self.refe(x)),
+            t => return Err(format!("hashCode de {}", self.p.nome(t))),
+        })
+    }
     fn argumentos(&mut self, i: usize, m: usize, args: Args) -> R<String> {
         let ps = self.p.params(i, m)?;
         let mut c = vec![];
@@ -2891,6 +2999,12 @@ impl<'a> Gera<'a> {
     fn do_mod(&mut self, i: usize, alvo: Option<V>, n: &str, args: Args) -> R<V> {
         self.tem(i)?;
         self.usa.insert(i);
+        if let Some(a) = self.junta_soltos(i, n, args)? {
+            return self.do_mod(i, alvo, n, &a);
+        }
+        if n == "hashCode" && !self.em_hash() {
+            return Err("usa o número do hashCode, que aqui é outro".into());
+        }
         let Some(m) = self.acha_metodo(i, n, args)? else {
             if !n.is_empty() && !self.p.cs[i].c.partes.iter().any(|x| x.1 == n && args.is_empty()) {
                 for a in self.p.todas_acima[i].clone() {
@@ -3587,16 +3701,42 @@ impl<'a> Gera<'a> {
                 self.formata(r, f, a)?
             }
             ("lang.String", "format", [E::Txt(f), a @ ..]) => self.formata(&[], f, a)?,
+            ("lang.String", "format", [r @ .., f, a]) if r.len() < 2 && self.expr(a, None).is_ok_and(|x| x.t.sem_opt() == &Vet(Box::new(L("Objeto", vec![])))) => {
+                if !matches!(r, [E::Campo(_, l)] if ["ROOT", "US", "ENGLISH"].contains(&l.as_str())) {
+                    return Err("String.format em outra língua".into());
+                }
+                let (f, a) = (self.txt(f)?, self.expr(a, None)?);
+                let a = self.cheio(a);
+                v(self.falha(format!("formata({f}, &{}.itens())", a.c)), Str)
+            }
             ("lang.String", "format", [r, E::Txt(f), a @ ..]) => self.formata(std::slice::from_ref(r), f, a)?,
             ("util.Arrays", "stream", [a]) => {
                 let (c, x) = self.itens(a)?;
                 v(format!("Fluxo::de({c})"), L("Fluxo", vec![x]))
             }
+            ("util.Objects", "hash", a) if self.em_hash() => {
+                let a = if let [E::NovoVetor(_, _, Some(a))] = a { a } else { a };
+                let mut c = vec![];
+                for a in a {
+                    c.push(self.resumo(a)?);
+                }
+                v(format!("resumo(&[{}] as &[i32])", c.join(", ")), I32)
+            }
+            ("util.Objects", "hashCode", [a]) | ("lang.System", "identityHashCode", [a]) | ("lang.Integer" | "lang.Long" | "lang.Boolean" | "lang.Float" | "lang.Double" | "lang.Character", "hashCode", [a]) if self.em_hash() => v(self.resumo(a)?, I32),
+            ("util.Arrays", "hashCode", [a]) if self.em_hash() => {
+                let x = self.expr(a, None)?;
+                let x = self.cheio(x);
+                match &x.t {
+                    Vet(t) if self.p.tem_hash(t) => v(format!("resumo(&{}.itens())", x.c), I32),
+                    Vet(t) => return Err(format!("hashCode de {}", self.p.nome(t))),
+                    _ => return Err("Arrays.hashCode".into()),
+                }
+            }
             ("util.Arrays", "equals", [a, b]) => {
                 let (x, y) = (self.expr(a, None)?, self.expr(b, None)?);
                 let (x, y) = (self.cheio(x), self.cheio(y));
                 match &x.t {
-                    Vet(t) if x.t == y.t && (t.copia() && !matches!(**t, F32 | F64) || **t == Str) => v(format!("({}.itens() == {}.itens())", x.c, y.c), Bool),
+                    Vet(t) if x.t == y.t && (t.copia() && !matches!(**t, F32 | F64) || matches!(**t, Str | Cls(_) | Dyn(_) | L("Objeto", _)) && self.p.tem_hash(t)) => v(format!("({}.itens() == {}.itens())", x.c, y.c), Bool),
                     _ => return Err("Arrays.equals com esses vetores".into()),
                 }
             }
@@ -4777,7 +4917,7 @@ impl<'a> Gera<'a> {
             o.push(if f.fim { format!("{n}: {x}") } else { format!("{n}: RefCell::new({x})") });
         }
         let eu = if self.p.cs[i].c.especie == Especie::Enum { format!("{}Dados", self.p.cs[i].rust) } else { "Self".into() };
-        let x = format!("Rc::new({eu} {{ {} }})", o.join(", "));
+        let x = if self.p.metodo_igual(i).is_some() { format!("Rc::new_cyclic(|eu_| {eu} {{ eu_: eu_.clone(), {} }})", o.join(", ")) } else { format!("Rc::new({eu} {{ {} }})", o.join(", ")) };
         if corte == c.len() {
             self.fim(&x);
             return Ok(());

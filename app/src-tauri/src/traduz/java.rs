@@ -108,6 +108,8 @@ pub struct Metodo {
     pub params: Vec<(TipoJ, String)>,
     pub estatico: bool,
     pub privado: bool,
+    /// O último parâmetro é `T...`.
+    pub varia: bool,
     pub corpo: Option<Vec<S>>,
 }
 
@@ -499,7 +501,7 @@ impl P {
         }
         let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
         if especie == Especie::Record {
-            c.partes = self.params()?;
+            c.partes = self.params()?.0;
         }
         if self.id("extends") {
             if especie == Especie::Interface { c.interfaces = self.tipos()? } else { c.mae = Some(self.tipo()?) }
@@ -544,12 +546,13 @@ impl P {
         }
         Ok(v)
     }
-    fn params(&mut self) -> R<Vec<(TipoJ, String)>> {
+    fn params(&mut self) -> R<(Vec<(TipoJ, String)>, bool)> {
         self.quer("(")?;
-        let mut v = vec![];
+        let (mut v, mut varia) = (vec![], false);
         while !self.op(")") {
             let mut t = self.tipo()?;
             if self.op("...") {
+                varia = true;
                 t.dims += 1;
             }
             let n = self.nome()?;
@@ -559,7 +562,7 @@ impl P {
                 self.quer(",")?;
             }
         }
-        Ok(v)
+        Ok((v, varia))
     }
     fn membro(&mut self, c: &mut Classe) -> R<()> {
         let m = self.mods()?;
@@ -585,7 +588,7 @@ impl P {
             self.i += 1;
             // construtor compacto do record: os campos recebem os parâmetros no fim
             let compacto = self.eh_op(0, "{");
-            let params = if compacto { c.partes.clone() } else { self.params()? };
+            let (params, varia) = if compacto { (c.partes.clone(), false) } else { self.params()? };
             if self.id("throws") {
                 self.tipos()?;
             }
@@ -593,18 +596,18 @@ impl P {
             if compacto {
                 corpo.extend(params.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))));
             }
-            c.metodos.push(Metodo { nome: String::new(), generico, volta: vazio, params, estatico: false, privado: tem("private"), corpo: Some(corpo) });
+            c.metodos.push(Metodo { nome: String::new(), generico, volta: vazio, params, estatico: false, privado: tem("private"), varia, corpo: Some(corpo) });
             return Ok(());
         }
         let tipo = self.tipo()?;
         let nome = self.nome()?;
         if self.eh_op(0, "(") {
-            let params = self.params()?;
+            let (params, varia) = self.params()?;
             if self.id("throws") {
                 self.tipos()?;
             }
             let corpo = if self.op(";") { None } else { Some(self.bloco()?) };
-            c.metodos.push(Metodo { nome, generico, volta: tipo, params, estatico: tem("static"), privado: tem("private"), corpo });
+            c.metodos.push(Metodo { nome, generico, volta: tipo, params, estatico: tem("static"), privado: tem("private"), varia, corpo });
             return Ok(());
         }
         let (mut nome, i) = (nome, c.especie == Especie::Interface);

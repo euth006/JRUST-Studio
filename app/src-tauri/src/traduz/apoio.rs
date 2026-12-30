@@ -49,6 +49,10 @@ const MAES: &[(&str, &str)] = &[
     ("java.util.zip.ZipException", "java.io.IOException"),
     ("java.lang.ClassCastException", "java.lang.RuntimeException"),
     ("java.util.concurrent.CompletionException", "java.lang.RuntimeException"),
+    ("java.util.IllegalFormatException", "java.lang.IllegalArgumentException"),
+    ("java.util.UnknownFormatConversionException", "java.util.IllegalFormatException"),
+    ("java.util.MissingFormatArgumentException", "java.util.IllegalFormatException"),
+    ("java.util.IllegalFormatConversionException", "java.util.IllegalFormatException"),
     ("java.lang.Error", "java.lang.Throwable"),
     ("java.lang.StackOverflowError", "java.lang.Error"),
     ("java.lang.OutOfMemoryError", "java.lang.Error"),
@@ -198,6 +202,78 @@ pub fn espalha(x: &impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     x.hash(&mut h);
     h.finish()
+}
+/// O número de um valor para o `hashCode` do mod: iguais dão o mesmo, mas não é o número do Java.
+pub fn resumo(x: &(impl Hash + ?Sized)) -> i32 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    x.hash(&mut h);
+    h.finish() as i32
+}
+/// `String.format` com o molde só conhecido na hora.
+pub fn formata(molde: &str, v: &[Rc<dyn Objeto>]) -> J<String> {
+    let ruim = |c: &str, m: String| Err(Ex::nova(&format!("java.util.{c}"), Some(m)));
+    let (mut o, mut resto, mut k) = (String::new(), molde, 0);
+    while let Some((x, y)) = resto.split_once('%') {
+        o += x;
+        let Some(fim) = y.find(|c: char| !c.is_ascii_digit() && !"$.-+ 0,(#<".contains(c)) else { return ruim("UnknownFormatConversionException", "Conversion = '%'".into()) };
+        let (opcoes, letra) = (&y[..fim], y[fim..].chars().next().unwrap_or('%'));
+        resto = &y[fim + letra.len_utf8()..];
+        let (qual, opcoes) = match opcoes.split_once('$') {
+            Some((n, r)) => (n.parse::<usize>().ok(), r),
+            None => (None, opcoes),
+        };
+        let largura = opcoes.trim_start_matches(['-', '0']);
+        let (esquerda, zeros) = (opcoes.starts_with('-'), opcoes.starts_with('0'));
+        let (largura, casas) = largura.split_once('.').map_or((largura, None), |(a, b)| (a, Some(b)));
+        let numero = |t: &str| t.is_empty() || t.bytes().all(|c| c.is_ascii_digit());
+        if !numero(largura) || !casas.is_none_or(|c| !c.is_empty() && numero(c)) || opcoes.starts_with("-0") || opcoes.starts_with("0-") {
+            return Err(nao_convertido(&format!("String.format com %{opcoes}{letra}")));
+        }
+        let (largura, casas) = (largura.parse::<usize>().unwrap_or(0), casas.and_then(|c| c.parse::<usize>().ok()));
+        let t = match letra {
+            '%' if opcoes.is_empty() && qual.is_none() => {
+                o.push('%');
+                continue;
+            }
+            'n' if opcoes.is_empty() && qual.is_none() => {
+                o += if cfg!(windows) { "\r\n" } else { "\n" };
+                continue;
+            }
+            's' | 'd' | 'f' => {
+                let i = qual.unwrap_or(k + 1);
+                if qual.is_none() {
+                    k += 1;
+                }
+                let Some(x) = i.checked_sub(1).and_then(|i| v.get(i)) else { return ruim("MissingFormatArgumentException", format!("Format specifier '%{opcoes}{letra}'")) };
+                let a = x.eu();
+                let inteiro = a.is::<i8>() || a.is::<i16>() || a.is::<i32>() || a.is::<i64>();
+                let real = a.downcast_ref::<f64>().copied().or(a.downcast_ref::<f32>().map(|x| x.texto().parse().unwrap_or(f64::NAN)));
+                match (letra, real) {
+                    ('s', _) if casas.is_none() && !zeros => x.clone().em_texto_()?,
+                    ('d', _) if inteiro && casas.is_none() => x.clone().em_texto_()?,
+                    ('f', Some(r)) if r.is_finite() => decimal(r, casas.unwrap_or(6)),
+                    ('d' | 'f', _) if !a.is::<u16>() && !a.is::<f32>() && !a.is::<f64>() || (letra == 'd' && real.is_some()) || (letra == 'f' && inteiro) => return ruim("IllegalFormatConversionException", format!("{letra} != tipo do valor")),
+                    _ => return Err(nao_convertido(&format!("String.format com %{opcoes}{letra}"))),
+                }
+            }
+            _ if letra.is_ascii_alphabetic() && !"bBhHScCoxXeEgGaAtT".contains(letra) || !letra.is_ascii_alphabetic() => return ruim("UnknownFormatConversionException", format!("Conversion = '{letra}'")),
+            _ => return Err(nao_convertido(&format!("String.format com %{opcoes}{letra}"))),
+        };
+        let falta = largura.saturating_sub(t.encode_utf16().count());
+        if esquerda {
+            o += &t;
+            o.extend(std::iter::repeat_n(' ', falta));
+        } else if zeros {
+            let (sinal, n) = t.strip_prefix('-').map_or(("", &t[..]), |n| ("-", n));
+            o += sinal;
+            o.extend(std::iter::repeat_n('0', falta));
+            o += n;
+        } else {
+            o.extend(std::iter::repeat_n(' ', falta));
+            o += &t;
+        }
+    }
+    Ok(o + resto)
 }
 pub fn mesmo_objeto(a: &Option<Rc<dyn Objeto>>, b: &Option<Rc<dyn Objeto>>) -> bool {
     a.as_ref().map(|x| x.ident()) == b.as_ref().map(|x| x.ident())
