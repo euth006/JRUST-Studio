@@ -128,13 +128,23 @@ impl Mixins {
 /// Troca os `@Mixin` do mod por classes comuns.
 pub fn prepara(arqs: &mut [Arquivo], lista: Option<&[String]>) -> Mixins {
     let mut m = Mixins::default();
+    // no Java, a classe do próprio pacote vale mais que um import com `*`
+    let daqui: Vec<(String, String)> = arqs.iter().flat_map(|a| a.classes.iter().map(|c| (a.pacote.clone(), c.nome.clone()))).collect();
+    let com_gancho: Vec<usize> = arqs.iter().flat_map(|a| &a.classes).filter_map(|c| c.mixin.as_ref()).map(|x| x.metodos.iter().flatten().filter(|n| n.nome == "Inject").count()).filter(|n| *n > 0).collect();
+    // sem ninguém para disputar o lugar, a ordem não muda nada
+    let sozinho = (com_gancho.len() < 2, com_gancho.iter().sum::<usize>() < 2);
     for a in arqs {
+        for (p, n) in daqui.iter().filter(|x| x.0 == a.pacote) {
+            if a.classes.iter().any(|c| c.mixin.is_some()) && ALVOS.iter().any(|x| curto(x.0) == n) && !a.imports.iter().any(|i| curto(i) == n) {
+                a.imports.push(if p.is_empty() { n.clone() } else { format!("{p}.{n}") });
+            }
+        }
         for c in &mut a.classes {
             if let Some(x) = c.mixin.take() {
                 let fqn = if a.pacote.is_empty() { c.nome.clone() } else { format!("{}.{}", a.pacote, c.nome) };
                 m.classes.push(fqn.clone());
                 let lugar = lista.map_or(Some(m.classes.len()), |l| l.iter().position(|n| *n == fqn));
-                classe(c, *x, &fqn, &mut a.imports, lugar, &mut m);
+                classe(c, *x, &fqn, &mut a.imports, lugar, sozinho, &mut m);
             }
         }
     }
@@ -143,7 +153,7 @@ pub fn prepara(arqs: &mut [Arquivo], lista: Option<&[String]>) -> Mixins {
     m
 }
 
-fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, lugar: Option<usize>, m: &mut Mixins) {
+fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, lugar: Option<usize>, sozinho: (bool, bool), m: &mut Mixins) {
     let ligado = lugar.is_some();
     let alvos: Vec<String> = x.alvos.iter().filter_map(|a| match a {
         Valor::Classe(n) => Some(inteiro(imports, n)),
@@ -185,7 +195,7 @@ fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, lugar:
     let prioridade = match x.prioridade {
         None => Some(1000),
         Some(Valor::Num(n)) => Some(n),
-        _ => None,
+        _ => sozinho.0.then_some(1000),
     };
     c.campos.retain(|f| f.estatico && !x.sombras.contains(&f.nome));
     for t in ["net.minecraft.client.model.Montagem", ESTADO, JOGADOR].iter().filter(|_| alvo.is_some_and(|a| a.1 == BONECO || a.1 == JOGADOR)) {
@@ -219,7 +229,7 @@ fn classe(c: &mut Classe, x: Mixin, fqn: &str, imports: &mut Vec<String>, lugar:
             let ordem = match inj.map_or(&[][..], |n| n.valores("order")) {
                 [] => Some(1000),
                 [Valor::Num(n)] => Some(*n),
-                _ => None,
+                _ => sozinho.1.then_some(1000),
             };
             let ordem = ordem.zip(prioridade).ok_or("a ordem entre os mixins não é um número escrito ali")?;
             if let Some(q) = &quando {

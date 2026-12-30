@@ -512,7 +512,7 @@ impl Gera<'_> {
             ("Ente", "setDeltaMovement", [a]) => j!(Nada, "{c}.poe_velocidade({})", self.como(a, &l("Ponto"))?),
             ("Ente", "setDeltaMovement", a) if a.len() == 3 => j!(Nada, "{c}.poe_velocidade(Ponto({}))", self.numeros(a, F64)?),
             ("Ente", "getFoodData", []) => v(c, l("Fome")),
-            ("Ente", "giveExperiencePoints", [e]) if matches!(e, E::Un(o, _) if o == "-") || matches!(e, E::Int(n) if *n < 0) => return Err("tira pontos de experiência".into()),
+            ("Ente", "giveExperiencePoints", [e]) if matches!(e, E::Un(o, n) if o == "-" && matches!(**n, E::Int(n) if n > 0)) || matches!(e, E::Int(n) if *n < 0) => return Err("tira pontos de experiência".into()),
             ("Ente", "giveExperiencePoints", [a]) => j!(Nada, "{c}.experiencia({})", self.como(a, &I32)?),
             ("Ente", "giveExperienceLevels", [a]) => j!(Nada, "{c}.niveis({})", self.como(a, &I32)?),
             ("Ente", "setItemInHand", [m, p]) => {
@@ -537,7 +537,7 @@ impl Gera<'_> {
                 let c = format!("{c}.estado({})", self.como(p, &l("Lugar"))?);
                 v(format!("{}.vazio()", self.falha(c)), Bool)
             }
-            ("Nivel", "setBlockAndUpdate" | "setBlock", [_, E::Chama(Some(_), n, _), ..]) if n == "getBlockState" => return Err("copia um bloco com o estado dele".into()),
+            ("Nivel", "setBlockAndUpdate" | "setBlock", [_, E::Chama(Some(_), n, a), ..]) if n == "getBlockState" && a.len() == 1 => return Err("copia um bloco com o estado dele".into()),
             ("Nivel", "setBlockAndUpdate", [p, e]) => j!(Bool, "{c}.poe({}, &{}, 3)", self.como(p, &l("Lugar"))?, self.como(e, &l("Estado_"))?),
             ("Nivel", "setBlock", [p, e, a]) => j!(Bool, "{c}.poe({}, &{}, {})", self.como(p, &l("Lugar"))?, self.como(e, &l("Estado_"))?, self.como(a, &I32)?),
             ("Nivel", "destroyBlock", [p, a]) => j!(Bool, "{c}.quebra({}, {})", self.como(p, &l("Lugar"))?, self.como(a, &Bool)?),

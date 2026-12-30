@@ -1179,6 +1179,7 @@ fn avaliacao_que_fica_por_fazer() {
         ("static int f(Object x) { return switch (x) { case String s -> 1; case null, default -> 2; }; }", "case null"),
         ("static String f() { StringBuilder b = new StringBuilder(); return String.format(\"%2s\", b, b.append(\"x\")); }", "pode mudar antes"),
         ("static String f() { return String.format(\"%+4d\", 7); }", "%+4d"),
+        ("static int x = 1; static { x = Integer.reverse(1); } static int f() { return x; }", "bloco static"),
         ("static String f() { return String.format(\"%18446744073709551615d\", 1); }", "%18446744073709551615d"),
     ];
     for (corpo, quer) in casos {
@@ -1186,6 +1187,49 @@ fn avaliacao_que_fica_por_fazer() {
         let m = motivos(&t.classes);
         assert!(m.iter().any(|m| m.contains(quer)), "{corpo}\n{m:#?}");
     }
+}
+/// O que se parece com um caso recusado, e não é.
+#[test]
+fn avaliacao_que_nao_pode_ser_recusada() {
+    let java = r#"package m;
+        class A {
+            static int limite = 64;
+            static { Integer.reverse(1); System.out.println("limite"); }
+            static int getLimite() { return limite; }
+            interface Calculo { int BASE = 10; int aplicar(int valor); }
+            static int esconde() { Calculo f = BASE -> BASE + 1; return f.aplicar(3); }
+            static class Registro { int n; void addListener(Testa f) { if (f.passa("a")) n++; } }
+            interface Testa { boolean passa(String s); }
+            static int ouve() { Registro r = new Registro(); r.addListener((String s) -> s.length() == 1); return r.n; }
+        }"#;
+    let t = so_traduz(&[("m.A", java)], true);
+    let feitos: Vec<&str> = t.classes.iter().flat_map(|c| c["metodos"].as_array().unwrap()).filter(|m| m["ok"] == true).filter_map(|m| m["nome"].as_str()).collect();
+    for quer in ["getLimite", "esconde", "ouve"] {
+        assert!(feitos.contains(&quer), "{quer}: {:#?}", t.classes);
+    }
+}
+/// `T extends List<T>` num modelo é convertido ou recusado.
+#[test]
+fn modelo_com_generico_que_fala_dele_mesmo() {
+    let java = "package n; import java.util.*; import net.minecraft.client.model.EntityModel; import net.minecraft.client.model.geom.ModelPart; import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+        public class Meu<T extends List<T>, U extends Map<V, V>, V extends Map<U, U>> extends EntityModel<LivingEntityRenderState> { T dados; U outros; public Meu(ModelPart p) { super(p); } }";
+    assert!(!so_traduz(&[("n.Meu", java), SO_ENTRADA], true).classes.is_empty());
+}
+/// A ordem só precisa ser um número quando há com quem disputar, e o `*` perde para a classe do pacote.
+#[test]
+fn mixin_sozinho_e_classe_do_mesmo_pacote() {
+    let mixin = |n: &str, nota: &str| (format!("n.{n}"), format!("package n; import net.minecraft.client.*; import org.spongepowered.asm.mixin.*; import org.spongepowered.asm.mixin.injection.*; import org.spongepowered.asm.mixin.injection.callback.CallbackInfo; @Mixin({nota}) class {n} {{ static int k; @Inject(method = \"tick\", at = @At(\"HEAD\")) private void n$a(CallbackInfo ci) {{ k++; }} }}"));
+    let ve = |v: Vec<(String, String)>| {
+        let v: Vec<_> = v.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        so_traduz(&v, true).classes
+    };
+    let com = "value = Minecraft.class, priority = Ordem.NORMAL";
+    let c = ve(vec![mixin("Um", com)]);
+    assert_eq!(estado(&c, "n.Um"), "toda", "{c:#?}");
+    let c = ve(vec![mixin("Um", com), mixin("Dois", "Minecraft.class")]);
+    assert!(motivos(&c).iter().any(|m| m.contains("a ordem entre os mixins")), "{c:#?}");
+    let c = ve(vec![mixin("Um", "Minecraft.class"), ("n.Minecraft".into(), "package n; class Minecraft { void tick() { } }".into())]);
+    assert_ne!(estado(&c, "n.Um"), "toda", "{c:#?}");
 }
 #[test]
 fn pontos_da_revisao_que_ficam_por_fazer() {

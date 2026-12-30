@@ -10,8 +10,9 @@ MAX_ARQUIVO = 64 << 20
 MAX_TOTAL = 256 << 20
 MAX_ITENS = 50000
 # Só é pasta de saída a que está ao lado do arquivo do programa que a cria.
+GRADLE = ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 SAIDAS = {"target": ("Cargo.toml", "pom.xml"), "node_modules": ("package.json",),
-          **dict.fromkeys(("build", "out", "run"), ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"))}
+          **dict.fromkeys(("build", "out", "run"), GRADLE)}
 ASSINATURA = re.compile(r"META-INF/(?:[^/]+\.(?:SF|RSA|DSA|EC)|SIG-[^/]+)$", re.I)
 
 
@@ -119,17 +120,23 @@ def projeto(pasta):
         with arq.open("rb") as f:
             itens, assinado, limite.pastas = limite.pacote(f, set(extraidos))
 
+    def de_saida(p, gradle):
+        marcas = SAIDAS.get(p.name.lower(), ())
+        # O Gradle de cima pode cuidar de uma pasta que só tem `src`.
+        return any((p.parent / n).exists() for n in marcas) or (gradle and marcas == GRADLE and (p.parent / "src").is_dir())
+
     # Vale a cópia da pasta, inclusive quando um arquivo extraído foi removido.
-    def visita(d):
+    def visita(d, gradle=False):
+        gradle = gradle or any((d / n).exists() for n in GRADLE)
         for p in d.iterdir():
             if p.is_dir() and p.name.startswith("."):
                 continue
-            if p.is_dir() and not jar and any((d / n).exists() for n in SAIDAS.get(p.name.lower(), ())):
+            if p.is_dir() and not jar and de_saida(p, gradle):
                 limite.fora.append(p.relative_to(pasta).as_posix())
                 continue
             sem_atalho(p)
             if p.is_dir():
-                visita(p)
+                visita(p, gradle)
             elif p.is_file() and not (p.name.startswith(".") and p.name.endswith(".parte")):
                 itens[seguro(p.relative_to(pasta).as_posix())] = limite.arquivo(p)
     visita(pasta)
@@ -239,14 +246,17 @@ OPERANDOS = {16: 1, 17: 2, 18: 1, 19: 2, 20: 2, **dict.fromkeys(range(21, 26), 1
              187: 2, 188: 1, 189: 2, 192: 2, 193: 2, 197: 3, 198: 2, 199: 2, 200: 4, 201: 4}
 
 
-def casos(c):
-    """Os números que os `switch` de um método comparam, em faixas."""
-    i, faixas = 0, []
+def casos(c, hashes):
+    """As faixas de números dos `switch` de um método que também chama `String.hashCode`, um dos `hashes`."""
+    i, faixas, usa = 0, [], False
     while i < len(c):
         op = c[i]
         if op in (170, 171):
             i += 4 - i % 4
             a, b = struct.unpack(">ii", c[i + 4:i + 12] if op == 170 else c[i + 4:i + 8] * 2)
+            cabe = (len(c) - i - 12) // 4 if op == 170 else (len(c) - i - 8) // 8
+            if not 0 <= (b - a + 1 if op == 170 else a) <= cabe:
+                raise ValueError("Instrução switch inválida na classe")
             if op == 170:
                 faixas.append((a, b))
                 i += 12 + 4 * (b - a + 1)
@@ -256,8 +266,9 @@ def casos(c):
         elif op == 196:
             i += 6 if c[i + 1] == 132 else 4
         else:
+            usa = usa or op == 182 and int.from_bytes(c[i + 1:i + 3], "big") in hashes
             i += 1 + OPERANDOS.get(op, 0)
-    return faixas
+    return faixas if usa else []
 
 
 def hash_java(s):
@@ -304,6 +315,14 @@ def classe(b, troca=None, nome=None):
 
     nomes, descritores, fixos, faixas = set(), set(), set(), []
 
+    def eh_hash(v):
+        if v[0] != 10:
+            return False
+        dono, par = pool[v[1]], pool[v[2]]
+        return textos[dono[1]] == "java/lang/String" and textos[par[1]] == "hashCode"
+
+    hashes = {k for k, v in pool.items() if eh_hash(v)}
+
     def atributos(fim=None):
         for _ in range(u2()):
             rotulo = u2()
@@ -312,7 +331,7 @@ def classe(b, troca=None, nome=None):
             fim = f.tell() + tamanho
             if textos[rotulo] == "Code":
                 f.read(4)
-                faixas.extend(casos(f.read(struct.unpack(">I", f.read(4))[0])))
+                faixas.extend(casos(f.read(struct.unpack(">I", f.read(4))[0]), hashes))
                 f.read(8 * u2())
                 atributos()
             elif textos[rotulo] in ("LocalVariableTable", "LocalVariableTypeTable"):
@@ -369,7 +388,6 @@ def classe(b, troca=None, nome=None):
     if not troca:
         return info, b
 
-    usa_hash = any(r[:2] == ("java/lang/String", "hashCode") for r in referencias)
     saida, inicio = bytearray(), 0
     for k, s in textos.items():
         # O mesmo texto pode ter mais de um papel na classe. Todos precisam querer a mesma troca.
@@ -385,7 +403,7 @@ def classe(b, troca=None, nome=None):
         novo, = quer
         if s == novo:
             continue
-        if usa_hash and k in so_textos and any(x <= hash_java(s) <= y for x, y in faixas):
+        if k in so_textos and any(x <= hash_java(s) <= y for x, y in faixas):
             raise ValueError(f"\"{s[:80]}\" é um caso de switch, e a troca mudaria o que ele faz")
         dados = codifica(novo)
         if len(dados) > 65535:

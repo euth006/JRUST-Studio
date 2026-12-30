@@ -81,7 +81,7 @@ fn ajeita(c: &mut Classe, b: &Base) {
             }
         });
     }
-    let apaga = |t: &mut TipoJ| apaga(t, &ps, &limites);
+    let apaga = |t: &mut TipoJ| apaga(t, &ps, &limites, &mut vec![]);
     c.generica = false;
     // o estado que a mãe escolheu, e que separa o método que troca o dela de outro com o mesmo nome
     let do_estado = c.mae.as_ref().and_then(|m| m.args.first()).cloned().map(|mut t| {
@@ -129,15 +129,25 @@ fn ajeita(c: &mut Classe, b: &Base) {
 
 /// As coleções e funções do Java, que no tradutor continuam genéricas.
 const GENERICAS: &[&str] = &["Iterable", "Iterator", "Collection", "List", "ArrayList", "LinkedList", "Set", "HashSet", "LinkedHashSet", "TreeSet", "Map", "HashMap", "LinkedHashMap", "TreeMap", "Entry", "Deque", "ArrayDeque", "Queue", "Optional", "Supplier", "Consumer", "BiConsumer", "Function", "BiFunction", "Predicate", "BiPredicate", "UnaryOperator", "BinaryOperator", "Stream"];
-/// Cada variável de tipo vira o limite dela.
-fn apaga(t: &mut TipoJ, ps: &[String], limites: &[TipoJ]) {
-    if let Some(k) = ps.iter().position(|p| *p == t.nome) {
+/// Cada variável de tipo vira o limite dela. `dentro` são as que já viraram até aqui: em `T extends List<T>`, o
+/// `T` de dentro é só um objeto.
+fn apaga(t: &mut TipoJ, ps: &[String], limites: &[TipoJ], dentro: &mut Vec<usize>) {
+    let k = ps.iter().position(|p| *p == t.nome);
+    if let Some(k) = k {
+        if dentro.contains(&k) || dentro.len() > 3 {
+            *t = TipoJ { dims: t.dims, ..tipo("Object") };
+            return;
+        }
         *t = TipoJ { dims: t.dims, ..limites[k].clone() };
+        dentro.push(k);
     }
     if !GENERICAS.contains(&curto(&t.nome)) {
         t.args.retain(|x| !ps.contains(&x.nome));
     }
-    t.args.iter_mut().for_each(|x| apaga(x, ps, limites));
+    t.args.iter_mut().for_each(|x| apaga(x, ps, limites, dentro));
+    if k.is_some() {
+        dentro.pop();
+    }
 }
 
 /// Passa por todos os tipos escritos em um comando.

@@ -272,6 +272,10 @@ def confere_membros(classes, nome):
                 if m[1] != nome(m[1]) and not m[0] & 2:
                     if tipo == "metodos" and nome(m[1]) in HERDADOS:
                         raise ValueError(f"{n} • {m[1]} passaria a trocar {nome(m[1])}, que toda classe herda")
+                    # Um campo só atrapalha quem já usa o nome novo por esta classe ou por uma filha dela.
+                    if tipo == "campos" and not any(campo and x == nome(m[1]) and n in linhas.get(dono, ())
+                                                    for o in classes.values() for dono, x, _, campo in o["referencias"]):
+                        continue
                     if fora:
                         raise ValueError(f"{n} • não dá para conferir a troca de {m[1]}: a classe herda de {fora[0]}, que não está no projeto")
         for dono, m, d, campo in c["referencias"]:
@@ -283,6 +287,9 @@ def confere_membros(classes, nome):
                 raise ValueError(f"{n} • {m} é de {volta}, que não está no projeto")
 
 
+COMENTARIOS = re.compile(r'"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.S)
+
+
 def confere_fontes(itens, nomes):
     """Nos fontes a troca é pelo texto: um nome que já existe passaria a ser outra coisa."""
     simples = {a: b for a, b in nomes.items() if not re.search(r"[./]", a + b)}
@@ -290,14 +297,18 @@ def confere_fontes(itens, nomes):
     for n, b in itens.items():
         if n.lower().endswith(FONTES):
             try:
-                fontes.append((n, set(re.findall(r"[^\W\d][\w-]*|[^\W\d]\w*", texto(b)[0])) | set(re.findall(r"\w+", texto(b)[0]))))
+                t = texto(b)[0]
+                palavras = {p for r in (r"[^\W\d][\w-]*|[^\W\d]\w*", r"\w+") for p in re.findall(r, t)}
+                # No Java, comentário e texto não criam nome nenhum. `\\u` pode esconder uma aspa.
+                codigo = set(re.findall(r"\w+", COMENTARIOS.sub(" ", t))) if n.lower().endswith(".java") and "\\u" not in t else palavras
+                fontes.append((n, palavras, codigo))
             except UnicodeError:
                 pass
-    usados = {a: b for a, b in simples.items() if any(a in p for _, p in fontes)}
+    usados = {a: b for a, b in simples.items() if any(a in p for _, p, _ in fontes)}
     for a, b in usados.items():
         if list(usados.values()).count(b) > 1 or b in HERDADOS:
             raise ValueError(f"{b} não pode ser o novo nome de {a}: outra coisa já usa esse nome")
-        onde = next((n for n, p in fontes if b in p and b not in simples), None)
+        onde = next((n for n, _, p in fontes if b in p and b not in simples), None)
         if onde:
             raise ValueError(f"{b} já existe em {onde}. Escolha outro nome para {a}.")
 

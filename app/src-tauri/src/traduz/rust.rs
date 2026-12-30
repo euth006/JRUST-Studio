@@ -2057,6 +2057,8 @@ impl Projeto {
             let (v, d) = (alcanca(&s.chave), format!("{:?}", b.corpo));
             for f in self.cs[i].c.campos.iter().filter(|f| f.estatico && !constante_do_java(f)) {
                 let k = format!("{i}.{}", f.nome);
+                // um texto igual ao nome do campo não é o campo
+                let d = d.replace(&format!("Txt({:?})", f.nome), "");
                 if v.contains(&k) || d.contains("Fora(") || d.contains(&format!("{:?})", f.nome)) || d.contains(&format!("{:?}, ", f.nome)) {
                     self.mudou |= self.sem_bloco.insert(k, s.chave.clone()).is_none();
                 }
@@ -3692,10 +3694,10 @@ impl<'a> Gera<'a> {
                 });
             }
         }
-        if let (Fun(i), E::Lambda(..)) = (t, e) {
+        if let (Fun(i), E::Lambda(ps, _)) = (t, e) {
             // uma classe anônima vê antes as constantes da interface; uma lambda, só as de fora
             let d = format!("{e:?}");
-            if let Some(n) = self.p.todas_acima[*i].iter().chain([i]).flat_map(|k| &self.p.cs[*k].c.campos).map(|f| &f.nome).find(|n| d.contains(&format!("Nome({n:?})"))) {
+            if let Some(n) = self.p.todas_acima[*i].iter().chain([i]).flat_map(|k| &self.p.cs[*k].c.campos).map(|f| &f.nome).find(|n| !ps.contains(n) && d.contains(&format!("Nome({n:?})"))) {
                 return Err(format!("função que fala de {n}, que também é uma constante da interface"));
             }
         }
