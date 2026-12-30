@@ -94,6 +94,33 @@ fn sem_item() -> Ex {
     Ex::nova("java.util.NoSuchElementException", None)
 }
 
+fn ruim<T>(m: String) -> J<T> {
+    Err(Ex::nova("java.lang.IllegalArgumentException", Some(m)))
+}
+/// Lê um campo sem o deixar preso: o resto da conta pode mudar o mesmo campo.
+pub fn valor_de<T: Clone>(c: &RefCell<T>) -> T {
+    c.borrow().clone()
+}
+/// `orElse`: o outro valor é calculado sempre, e depois do primeiro.
+pub fn ou<T>(x: Option<T>, outro: T) -> T {
+    x.unwrap_or(outro)
+}
+/// `Thread.sleep`.
+pub fn dorme(ms: i64) -> J<()> {
+    match u64::try_from(ms) {
+        Ok(n) => Ok(std::thread::sleep(std::time::Duration::from_millis(n))),
+        Err(_) => ruim("timeout value is negative".into()),
+    }
+}
+/// A quantidade de `limit` e `skip`.
+pub fn quantos(n: i64) -> J<i64> {
+    if n < 0 { ruim(n.to_string()) } else { Ok(n) }
+}
+/// O tamanho inicial de uma coleção: só importa quando é negativo.
+pub fn capacidade<T>(n: i32, aviso: &str) -> J<Vec<T>> {
+    if n < 0 { ruim(format!("{aviso}: {n}")) } else { Ok(vec![]) }
+}
+
 /// Dentro de um `try`: no erro, sai do bloco marcado em vez de sair do método.
 #[macro_export]
 macro_rules! tenta {
@@ -203,11 +230,28 @@ pub fn pedaco(s: &str, a: i32, b: i32) -> J<String> {
     }
     Ok(String::from_utf16_lossy(&u[a as usize..b as usize]))
 }
+/// `substring` até o fim do texto.
+pub fn pedaco_de(s: &str, a: i32) -> J<String> {
+    pedaco(s, a, tamanho(s))
+}
 pub fn acha(s: &str, x: &str) -> i32 {
     s.find(x).map_or(-1, |i| tamanho(&s[..i]))
 }
 pub fn acha_ultimo(s: &str, x: &str) -> i32 {
     s.rfind(x).map_or(-1, |i| tamanho(&s[..i]))
+}
+/// `indexOf` de um caractere, pelo número dele. Os que passam de 65535 ocupam dois lugares.
+pub fn acha_letra(s: &str, c: i32) -> i32 {
+    match u16::try_from(c) {
+        Ok(c) => s.encode_utf16().position(|x| x == c).map_or(-1, |i| i as i32),
+        Err(_) => char::from_u32(c as u32).map_or(-1, |c| acha(s, c.encode_utf8(&mut [0; 4]))),
+    }
+}
+pub fn acha_ultima_letra(s: &str, c: i32) -> i32 {
+    match u16::try_from(c) {
+        Ok(c) => s.encode_utf16().collect::<Vec<_>>().iter().rposition(|x| *x == c).map_or(-1, |i| i as i32),
+        Err(_) => char::from_u32(c as u32).map_or(-1, |c| acha_ultimo(s, c.encode_utf8(&mut [0; 4]))),
+    }
 }
 /// `split` com um separador simples. Com `limite` 0, os vazios do fim somem.
 pub fn corta(s: &str, sep: &str, limite: i32) -> Vetor<String> {
@@ -235,21 +279,25 @@ pub fn letras<'a>(s: &str) -> Fluxo<'a, i32> {
 pub fn compara(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
-/// `StringBuilder`.
+/// `StringBuilder`. Guarda em UTF-16: um emoji pode chegar em duas metades.
 #[derive(Clone, Debug, Default)]
-pub struct Montador(Rc<RefCell<String>>);
+pub struct Montador(Rc<RefCell<Vec<u16>>>);
 impl Montador {
     pub fn novo(s: &str) -> Montador {
-        Montador(Rc::new(RefCell::new(s.into())))
+        Montador(Rc::new(RefCell::new(s.encode_utf16().collect())))
     }
     pub fn poe(&self, s: String) -> Montador {
-        self.0.borrow_mut().push_str(&s);
+        self.0.borrow_mut().extend(s.encode_utf16());
+        self.clone()
+    }
+    pub fn poe_letra(&self, c: u16) -> Montador {
+        self.0.borrow_mut().push(c);
         self.clone()
     }
 }
 impl Texto for Montador {
     fn texto(&self) -> String {
-        self.0.borrow().clone()
+        String::from_utf16_lossy(&self.0.borrow())
     }
 }
 
@@ -490,6 +538,14 @@ impl<T: Clone + Eq + Hash> Conjunto<T> {
     pub fn fixo(v: Vec<T>) -> Self {
         Conjunto { fixo: true, ..Self::novo(v) }
     }
+    /// `Set.of`, que não aceita repetidos.
+    pub fn unico(v: Vec<T>, nome: fn(&T) -> String) -> J<Self> {
+        let mut s = HashSet::new();
+        match v.iter().find(|x| !s.insert(*x)) {
+            Some(x) => ruim(format!("duplicate element: {}", nome(x))),
+            None => Ok(Self::fixo(v)),
+        }
+    }
     pub fn ordenado(v: Vec<T>) -> Self
     where
         T: Ordenavel,
@@ -620,6 +676,14 @@ impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
     pub fn fixo(v: Vec<(K, V)>) -> Self {
         Mapa { fixo: true, ..Self::novo(v) }
     }
+    /// `Map.of`, que não aceita chaves repetidas.
+    pub fn unico(v: Vec<(K, V)>, nome: fn(&K) -> String) -> J<Self> {
+        let mut s = HashSet::new();
+        match v.iter().find(|x| !s.insert(&x.0)) {
+            Some(x) => ruim(format!("duplicate key: {}", nome(&x.0))),
+            None => Ok(Self::fixo(v)),
+        }
+    }
     fn junta(&self, a: K, b: V) -> Option<V> {
         let mut s = self.v.borrow_mut();
         let o = s.1.insert(a.clone(), b);
@@ -633,6 +697,9 @@ impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
     }
     pub fn em(&self, k: &K) -> Option<V> {
         self.v.borrow().1.get(k).cloned()
+    }
+    pub fn em_ou(&self, k: &K, outro: V) -> V {
+        self.em(k).unwrap_or(outro)
     }
     pub fn poe(&self, k: K, v: V) -> J<Option<V>> {
         self.solto()?;
