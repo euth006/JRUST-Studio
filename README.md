@@ -43,6 +43,12 @@ npm run instalador   # gera o instalador
 
 `previa.html` é a interface inteira; `app/monta-interface.mjs` a copia para dentro do programa. O lado Rust fica em `app/src-tauri/src`. O plano do projeto está em [docs](docs/2026-12-29-jrust-studio-roteiro.md).
 
+## Licença
+
+O código do JRUST Studio usa a [licença MIT](LICENSE): você pode usar, mudar e distribuir, desde que mantenha o aviso de autoria.
+
+Ela não cobre o que é de outras pessoas: o Vineflower, com licença própria, e as três cenas de fundo citadas abaixo. Os componentes usados na compilação também seguem as próprias licenças.
+
 ## Créditos
 
 - [Vineflower](https://github.com/Vineflower/vineflower) reconstrói o código Java, com licença Apache 2.0.
