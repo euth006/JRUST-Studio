@@ -164,7 +164,9 @@ fn fala(token: &str, metodo: &str, caminho: &str, corpo: Option<&Value>) -> Resu
     let mut r = match corpo {
         Some(v) => {
             p = p.header("Content-Type", "application/json");
-            agente(120).run(p.body(v.to_string()).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?
+            // conta com pelo menos 32 KB por segundo de envio
+            let b = v.to_string();
+            agente(120 + b.len() as u64 / 32768).run(p.body(b).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?
         }
         None => agente(20).run(p.body(()).map_err(|_| Falha::Outra("Pedido inválido".into()))?).map_err(rede)?,
     };

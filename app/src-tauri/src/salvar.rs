@@ -47,6 +47,8 @@ pub(crate) struct Plano {
     repo: String,
     ramo: String,
     privado: bool,
+    /// Veio de um pacote: as classes compiladas ficam no original e não vão.
+    pacote: bool,
     /// Último commit do ramo quando a pessoa conferiu. `None`: repositório vazio.
     cabeca: Option<String>,
     arvore: Option<String>,
@@ -59,7 +61,7 @@ pub(crate) struct Plano {
 impl Plano {
     pub(crate) fn resumo(&self) -> Value {
         let m: Vec<_> = self.mudancas.iter().map(|(c, m)| json!({ "c": c, "tipo": m.tipo, "alheia": m.alheia })).collect();
-        json!({ "vez": self.vez, "repo": self.repo, "ramo": self.ramo, "privado": self.privado, "vazio": self.cabeca.is_none(), "mudancas": m, "fora": self.fora })
+        json!({ "vez": self.vez, "repo": self.repo, "ramo": self.ramo, "privado": self.privado, "vazio": self.cabeca.is_none(), "pacote": self.pacote, "mudancas": m, "fora": self.fora })
     }
 }
 
@@ -118,18 +120,48 @@ fn le_marca(pasta: &Path) -> Option<Marca> {
     serde_json::from_slice(&fs::read(pasta.join(NOSSA).join("github.json")).ok()?).ok()
 }
 
+fn tem_pacote(pasta: &Path) -> bool {
+    fs::read_dir(pasta.join(NOSSA)).into_iter().flatten().flatten().any(|i| i.file_name().to_string_lossy().starts_with("original."))
+}
+
 pub(crate) fn ligado(pasta: &Path) -> Value {
     le_marca(pasta).map_or(Value::Null, |m| json!({ "repo": m.repo, "ramo": m.ramo, "commit": m.commit }))
 }
 
-/// Senhas e chaves nunca saem do computador, mesmo sem .gitignore.
+/// O nome exato, com maiúsculas: no Windows, `Espada.png` também abre `espada.png`.
+fn existe(pasta: &Path, c: &str) -> bool {
+    let mut p = pasta.to_path_buf();
+    c.split('/').all(|n| {
+        let tem = fs::read_dir(&p).into_iter().flatten().flatten().any(|i| i.file_name().to_string_lossy() == n);
+        p.push(n);
+        tem
+    })
+}
+
+/// Chaves conhecidas dentro de um texto, e senhas preenchidas em arquivos de configuração.
+fn guarda_segredo(c: &str, b: &[u8]) -> bool {
+    let Ok(t) = std::str::from_utf8(b) else { return false };
+    let chave = |p: &str| t.match_indices(p).any(|(i, _)| t[i + p.len()..].bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count() >= 20);
+    if (t.contains("-----BEGIN ") && t.contains("PRIVATE KEY-----")) || ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "mrp_"].iter().any(|p| chave(p)) {
+        return true;
+    }
+    let ext = c.rsplit_once('.').map_or("", |x| x.1).to_ascii_lowercase();
+    ["properties", "ini", "cfg", "toml", "yml", "yaml"].contains(&ext.as_str())
+        && t.lines().filter(|l| !l.trim_start().starts_with(['#', '!', ';'])).filter_map(|l| l.split_once(['=', ':'])).any(|(k, v)| {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().trim_matches(['"', '\'']));
+            // textos de tradução têm espaços; ${...} aponta para fora do arquivo
+            ["token", "password", "passwd", "senha", "secret", "apikey", "api_key", "api-key"].iter().any(|s| k.ends_with(s)) && !v.is_empty() && !v.contains(' ') && !v.starts_with(['$', '%', '{', '['])
+        })
+}
+
+/// Arquivos que costumam ter senhas ou chaves ficam no computador, mesmo sem .gitignore.
 fn segredo(nome: &str) -> bool {
     let n = nome.to_ascii_lowercase();
     let ext = n.rsplit_once('.').map_or("", |x| x.1);
     if n == ".env" || n.starts_with(".env.") {
         return !["example", "sample", "template"].contains(&ext);
     }
-    ["pem", "key", "pfx", "p12", "jks", "keystore"].contains(&ext) || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".npmrc", ".netrc"].contains(&n.as_str())
+    ["pem", "key", "pfx", "p12", "p8", "jks", "keystore"].contains(&ext) || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".npmrc", ".netrc", ".envrc", ".pypirc", ".git-credentials", "credentials.json", "secrets.json"].contains(&n.as_str())
 }
 
 fn tem_receita(pasta: &Path) -> bool {
@@ -172,7 +204,8 @@ fn junta(pasta: &Path) -> Result<(BTreeMap<String, PathBuf>, Vec<String>), Falha
             continue;
         }
         let (r, n) = (rel(e.path()), e.file_name().to_string_lossy());
-        if n.starts_with(".jrust-") && n.ends_with(".parte") {
+        // em um submódulo, .git é um arquivo
+        if n.eq_ignore_ascii_case(".git") || (n.starts_with(".jrust-") && n.ends_with(".parte")) {
             continue;
         }
         if segredo(&n) || e.metadata().map_or(true, |m| m.len() > MAX_VER) {
@@ -225,6 +258,12 @@ pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Option<P
     let (mut mudancas, mut locais, mut total) = (BTreeMap::new(), BTreeMap::new(), 0);
     for (c, arq) in vao {
         let b = fs::read(&arq).map_err(|_| outra(format!("Não consegui ler {c}")))?;
+        // passar um arquivo para dentro de um submódulo, atalho ou arquivo do GitHub apagaria o que está lá
+        let pai = c.match_indices('/').any(|(i, _)| remoto.get(&c[..i]).is_some_and(|(_, t, _)| t != "tree"));
+        if pai || guarda_segredo(&c, &b) {
+            fora.push(c);
+            continue;
+        }
         let sha = git_sha(&b);
         let (tipo, alheia, modo) = match remoto.get(&c) {
             Some((_, _, r)) if *r == sha => {
@@ -247,7 +286,7 @@ pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Option<P
     for (c, sha) in &marca.arquivos {
         let Ok(arq) = crate::projeto::dentro(pasta, c) else { continue };
         let igual = remoto.get(c).is_some_and(|(m, t, r)| t == "blob" && r == sha && m != "120000");
-        if igual && !locais.contains_key(c) && arq.symlink_metadata().is_err() {
+        if igual && !locais.contains_key(c) && !existe(pasta, c) {
             mudancas.insert(c.clone(), Mud { tipo: "apaga", alheia: false, sha: sha.clone(), modo: "100644".into(), arq });
         }
     }
@@ -258,7 +297,7 @@ pub(crate) fn prepara(f: &dyn Fala, pasta: &Path, repo: &str) -> Result<Option<P
     if mudancas.is_empty() {
         return Ok(None);
     }
-    Ok(Some(Plano { vez: 0, pasta: pasta.into(), repo: repo.into(), ramo, privado: info["private"] != false, cabeca, arvore, mudancas, fora, locais }))
+    Ok(Some(Plano { vez: 0, pasta: pasta.into(), repo: repo.into(), ramo, privado: info["private"] != false, pacote: tem_pacote(pasta), cabeca, arvore, mudancas, fora, locais }))
 }
 
 /// Envia o que foi conferido. O ramo só anda no último pedido, e só se nada mudou no meio.
@@ -268,7 +307,7 @@ pub(crate) fn salva(f: &dyn Fala, p: &Plano, msg: &str, ja: &mut HashSet<String>
     let mut bytes = BTreeMap::new();
     for (c, m) in &p.mudancas {
         if m.tipo == "apaga" {
-            if m.arq.symlink_metadata().is_ok() {
+            if existe(&p.pasta, c) {
                 return Err(mudou());
             }
             continue;
@@ -282,7 +321,20 @@ pub(crate) fn salva(f: &dyn Fala, p: &Plano, msg: &str, ja: &mut HashSet<String>
     if cabeca(f, repo, &p.ramo)? != p.cabeca {
         return Err(outra("O GitHub mudou depois que você conferiu. Confira as mudanças de novo"));
     }
-    let msg = mensagem(msg);
+    let mut foi = None;
+    envia(f, p, &mensagem(msg), &bytes, ja, &mut foi).map_err(|e| match (e, foi) {
+        (Falha::Outra(e), _) if e == SEM_CERTEZA => outra(e),
+        (Falha::Outra(e), None) => outra(format!("{e}. Nada foi publicado")),
+        (Falha::Outra(e), Some(c)) => outra(format!("{e}. O arquivo {c} já foi para o GitHub. Salve de novo para enviar o resto")),
+        (e, _) => e,
+    })
+}
+
+const SEM_CERTEZA: &str = "A conexão caiu no último passo e o GitHub pode ter salvado. Confira de novo para saber";
+
+/// `foi`: o arquivo que abriu um repositório vazio. Fora esse, nada aparece antes do último pedido.
+fn envia(f: &dyn Fala, p: &Plano, msg: &str, bytes: &BTreeMap<&str, Vec<u8>>, ja: &mut HashSet<String>, foi: &mut Option<String>) -> Result<Value, Falha> {
+    let repo = &p.repo;
     let (mut pai, mut base) = (p.cabeca.clone(), p.arvore.clone());
     let mut resta: Vec<_> = p.mudancas.iter().collect();
     if pai.is_none() {
@@ -290,6 +342,7 @@ pub(crate) fn salva(f: &dyn Fala, p: &Plano, msg: &str, ja: &mut HashSet<String>
         let (c, _) = resta.remove(0);
         let corpo = json!({ "message": msg, "content": B64.encode(&bytes[c.as_str()]), "branch": p.ramo });
         let v = certo(f.pede("PUT", &format!("/repos/{repo}/contents/{}", url(c)), Some(&corpo))?, &[200, 201])?;
+        *foi = Some(c.clone());
         pai = Some(texto(&v["commit"]["sha"])?);
         base = Some(texto(&v["commit"]["tree"]["sha"])?);
     }
@@ -316,7 +369,7 @@ pub(crate) fn salva(f: &dyn Fala, p: &Plano, msg: &str, ja: &mut HashSet<String>
                         let corpo = json!({ "content": B64.encode(b), "encoding": "base64" });
                         let v = certo(f.pede("POST", &format!("/repos/{repo}/git/blobs"), Some(&corpo))?, &[201])?;
                         if v["sha"] != m.sha.as_str() {
-                            return Err(outra(format!("O GitHub guardou {c} diferente do seu. Nada foi publicado")));
+                            return Err(outra(format!("O GitHub guardou {c} diferente do seu")));
                         }
                         ja.insert(format!("{repo}/{}", m.sha));
                     }
@@ -338,15 +391,16 @@ pub(crate) fn salva(f: &dyn Fala, p: &Plano, msg: &str, ja: &mut HashSet<String>
         for (c, m) in &resta {
             let la = ficou.get(*c).map(|x| x.2.as_str());
             if la != (m.tipo != "apaga").then_some(m.sha.as_str()) {
-                return Err(outra(format!("O GitHub guardou {c} diferente do seu. Nada foi publicado")));
+                return Err(outra(format!("O GitHub guardou {c} diferente do seu")));
             }
         }
         let v = certo(f.pede("POST", &format!("/repos/{repo}/git/commits"), Some(&json!({ "message": msg, "tree": base, "parents": [pai] })))?, &[201])?;
         fim = texto(&v["sha"])?;
-        match f.pede("PATCH", &format!("/repos/{repo}/git/refs/heads/{}", url(&p.ramo)), Some(&json!({ "sha": fim, "force": false })))? {
+        let r = f.pede("PATCH", &format!("/repos/{repo}/git/refs/heads/{}", url(&p.ramo)), Some(&json!({ "sha": fim, "force": false })));
+        match r.map_err(|e| if matches!(e, Falha::Outra(_)) { outra(SEM_CERTEZA) } else { e })? {
             (200, _) => {}
             (422, v) if !matches!(recusa(422, &v), Falha::Outra(e) if e.contains("(422)")) => return Err(recusa(422, &v)),
-            (422, _) => return Err(outra("O GitHub mudou enquanto eu salvava. Nada foi publicado. Confira as mudanças de novo")),
+            (422, _) => return Err(outra("O GitHub mudou enquanto eu salvava. Confira as mudanças de novo")),
             (n, v) => return Err(recusa(n, &v)),
         }
     }
@@ -679,5 +733,68 @@ mod testes {
         assert_eq!(mensagem("  \n "), "Salvo pelo JRUST Studio");
         assert_eq!(mensagem(" Espada\nnova "), "Espada nova");
         assert_eq!(mensagem(&"á".repeat(500)).chars().count(), 200);
+    }
+
+    #[test]
+    fn segura_credenciais_em_arquivos_comuns() {
+        let f = Falso::com(&[("x", "x")]);
+        let p = projeto("cred", &[
+            ("gradle.properties", b"mod_version=1\nmodrinthToken = abc123\n"), ("sub/gradle.properties", b"mod_version=1\nsenha=${SENHA}\ntoken=\n"),
+            ("credentials.json", b"{}"), ("a.p8", b"1"), (".envrc", b"1"), ("notas.txt", b"ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+            ("chave.txt", b"-----BEGIN RSA PRIVATE KEY-----"), ("lang/en.json", b"{\"password\": \"Password\"}"),
+        ]);
+        let v = plano(&f, &p).resumo();
+        assert_eq!(v["fora"], json!([".envrc", "a.p8", "chave.txt", "credentials.json", "gradle.properties", "notas.txt"]));
+        assert_eq!(v["mudancas"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn avisa_que_as_classes_do_pacote_nao_vao() {
+        let f = Falso::com(&[("x", "x")]);
+        let p = projeto("pacote", &[("a.json", b"1")]);
+        assert_eq!(plano(&f, &p).resumo()["pacote"], false);
+        poe(&p, ".jrust/original.jar", b"PK");
+        assert_eq!(plano(&f, &p).resumo()["pacote"], true);
+    }
+
+    #[test]
+    fn nao_desfaz_submodulo_nem_arquivo_com_nome_de_pasta() {
+        let f = Falso::com(&[("libs", "sou um arquivo")]);
+        let p = projeto("pai", &[("libs/x.txt", b"1"), ("a.txt", b"1")]);
+        assert_eq!(plano(&f, &p).resumo()["fora"], json!(["libs/x.txt"]));
+        vai(&f, &p);
+        assert_eq!(f.nomes(), ["a.txt", "libs"]);
+    }
+
+    #[test]
+    fn arquivo_git_de_submodulo_nao_vai() {
+        let f = Falso::com(&[("x", "x")]);
+        let p = projeto("gitarq", &[(".git", b"gitdir: ../x"), ("a.txt", b"1")]);
+        assert_eq!(plano(&f, &p).resumo()["mudancas"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn nome_exato_diferencia_maiusculas() {
+        let p = projeto("caixa", &[("Tex/Espada.png", b"1")]);
+        assert!(existe(&p, "Tex/Espada.png"));
+        for n in ["Tex/espada.png", "tex/Espada.png", "Tex/x/y"] {
+            assert!(!existe(&p, n), "{n}");
+        }
+    }
+
+    #[test]
+    fn falha_no_repositorio_vazio_conta_o_que_ja_foi() {
+        let f = Falso::default();
+        let p = projeto("meio", &[("a.txt", b"1"), ("b.txt", b"2")]);
+        f.recusa(Some(("POST /repos/eu/mod/git/trees", 502, "")));
+        let e = erro(salva(&f, &plano(&f, &p), "m", &mut HashSet::new()));
+        assert!(e.contains("a.txt já foi") && !e.contains("Nada foi publicado"), "{e}");
+        f.recusa(None);
+        vai(&f, &p);
+        assert_eq!(f.nomes(), ["a.txt", "b.txt"]);
+        // com o repositório já em uso, nada aparece antes do fim
+        poe(&p, "a.txt", b"3");
+        f.recusa(Some(("POST /repos/eu/mod/git/trees", 502, "")));
+        assert!(erro(salva(&f, &plano(&f, &p), "m", &mut HashSet::new())).contains("Nada foi publicado"));
     }
 }

@@ -375,7 +375,7 @@ Fica como nas duas referências do Pinterest: cena grande à esquerda, com brilh
 - Sair apaga o acesso deste PC. Para cancelar também do lado do GitHub, use a página de aplicativos autorizados.
 - O registro já nasce público, para outras pessoas também poderem entrar. Antes de lançar, o Client ID vai dentro do programa, em `app/src-tauri/github.json`.
 
-**Salvar real:** o JRUST compara o projeto com o repositório, mostra o que vai mudar e só envia depois da confirmação. Tudo vai em um commit só. Senhas, chaves, saídas de compilação e o que estiver no `.gitignore` ficam no PC. Ele só apaga do GitHub o que ele mesmo salvou e você apagou do projeto.
+**Salvar real:** o JRUST compara o projeto com o repositório, mostra o que vai mudar e só envia depois da confirmação. Tudo vai em um commit só, ou dois se o repositório estiver vazio. Ficam no PC: as senhas e chaves que ele reconhece, saídas de compilação, o que estiver no `.gitignore` e as classes compiladas de um `.jar`. Ele só apaga do GitHub o que ele mesmo salvou e você apagou do projeto.
 
 **Ainda são exemplos:** salvar sozinho, publicar, importar e modificar repositórios.
 

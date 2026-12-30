@@ -17,7 +17,7 @@ Estúdio para Windows que abre, edita e testa mods de Minecraft em Java e Rust.
 - Testar um mod Java no Minecraft já instalado no PC, com o registro do jogo ao vivo. O JRUST não distribui arquivos do Minecraft.
 - Plugins locais que mudam a leitura de arquivos e a interface.
 - Entrar com o GitHub, com o status da conta no menu de perfil. O JRUST nunca pede a sua senha.
-- Salvar o mod aberto em um repositório seu do GitHub. Antes de enviar, o JRUST mostra o que vai mudar e espera a sua confirmação. Senhas, chaves e saídas de compilação ficam só no PC.
+- Salvar o mod aberto em um repositório seu do GitHub. Antes de enviar, o JRUST mostra o que vai mudar e espera a sua confirmação. Saídas de compilação e as senhas e chaves que ele reconhece ficam no PC. As classes de um `.jar` também não vão.
 
 ## O que ainda não funciona
 
