@@ -2364,7 +2364,7 @@ const monV=i=>{const R=i.rel||[],r=R[(i.vr||0)-1],L=r?r.lg:i.lg||[],so=tab.mon==
 const guardV=i=>(i.guard||[]).map((m,k)=>`<div class="cl"><span>${esc(m.n)}<small>Tirado pela IA, com a sua permissão</small></span><button class="btn" data-devo="${k}" ${i.st?'disabled':''}>Devolver</button></div>`).join('');
 const falaR=i=>{const a=i.an;return i.st=='on'?'O jogo está aberto e o registro não mostra erros até agora. Falta conferir a espada e o golem dentro do mundo.':a?`${FALHA[a.k].t}. ${a.q||'Ainda não li a causa.'} ${a.st=='pede'?'Preciso da sua permissão para tirar o mod.':a.st=='espera'?'Posso analisar pelo Monitor, no Launcher.':''}`.trim():'O registro termina antes de o jogo ficar aberto. Inicie a instância de novo para eu acompanhar.'};
 /* ---------- atualizacoes: canal, novidades, baixar e reiniciar so com o seu sim ---------- */
-const KAT='jrust-atual',AT={beta:0,ultima:'',lembrar:0,avisada:''};{const d=le(KAT,{});for(const k in AT)if(typeof d?.[k]==typeof AT[k])AT[k]=d[k]}
+const KAT='jrust-atual',AT={beta:0,escolheu:0,ultima:'',lembrar:0,avisada:''};{const d=le(KAT,{});for(const k in AT)if(typeof d?.[k]==typeof AT[k])AT[k]=d[k]}
 const gravaA=()=>poe(KAT,AT),UP={st:'nada',p:null,hist:[],erro:'',pct:0,ex:0,vez:0,atual:'',mais:0};let upT;
 const nomeUp=p=>(p.beta?'Beta ':'')+p.versao,upOc=()=>['busca','baixa','pronta','instala'].includes(UP.st);
 const topicos=t=>{const L=String(t||'').split('\n').map(x=>x.trim()).filter(Boolean),T=L.filter(x=>/^[-*] /.test(x)).map(x=>x.slice(2));return(T.length?T:L.filter(x=>!x.startsWith('#'))).map(x=>x.replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/\*\*|`/g,'').slice(0,110)).slice(0,5)};
@@ -2383,7 +2383,10 @@ const abreUp=()=>{UP.mais=0;show(upV());($('.ft .btn.w:not(:disabled)')||$('.x')
 const verUp=async quieto=>{if(['baixa','pronta','instala'].includes(UP.st)||UP.st=='busca'&&quieto)return;const eu=++UP.vez;clearInterval(upT);UP.ex=0;
  if(!GHI){UP.st='sem';UP.p=null;UP.hist=[];return pintaUp()}
  const antes=UP.st;UP.st='busca';if(!quieto)pintaUp();
- try{const v=await GHI('up_ve',{beta:!!AT.beta});if(eu!=UP.vez)return;UP.atual=v.atual;if(!v.repo){UP.st='sem';UP.p=null;return pintaUp()}UP.p=v.nova;UP.hist=v.historico;UP.st=v.nova?'nova':'atual';AT.ultima=new Date().toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'});gravaA();
+ try{let v=await GHI('up_ve',{beta:!!AT.beta});if(eu!=UP.vez)return;
+  // quem instalou uma Beta e nunca mexeu no canal fica no Beta, sem oferta de voltar
+  if(!AT.beta&&!AT.escolheu&&v.atual.includes('-')){AT.beta=1;gravaA();v=await GHI('up_ve',{beta:true});if(eu!=UP.vez)return}
+  UP.atual=v.atual;if(!v.repo){UP.st='sem';UP.p=null;return pintaUp()}UP.p=v.nova;UP.hist=v.historico;UP.st=v.nova?'nova':'atual';AT.ultima=new Date().toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'});gravaA();
   if(quieto&&v.nova&&!(AT.avisada==v.nova.versao&&Date.now()<AT.lembrar)){AT.avisada=v.nova.versao;AT.lembrar=Date.now()+864e5;gravaA();if(!$('#dlg').open&&$('#login').hidden&&!$('#boot:not([hidden])')&&!INST.some(i=>i.st))return abreUp();toast(`JRUST ${nomeUp(v.nova)} disponível. Veja em Ajustes`)}
  }catch(e){if(eu!=UP.vez)return;if(quieto)UP.st=antes=='busca'?'nada':antes;else{UP.st='falha';UP.erro=msgE(e)}}pintaUp()};
 const exUp=()=>{UP.vez++;UP.ex=1;UP.st='nova';UP.hist=[{versao:'0.3.0',beta:false,notas:'- Monitor do jogo com IA automática\n- Atualizações com canal Beta'},{versao:'0.2.0',beta:false,notas:'- Login real do GitHub\n- Ícones para as instâncias'},{versao:'0.1.0',beta:false,notas:'- Primeira versão com instalador'}];UP.p={versao:AT.beta?'0.5.0-beta.1':'0.4.0',beta:!!AT.beta,notas:'- Abrir mods de verdade\n- Mais ícones para as instâncias\n- Correções no launcher'};pintaUp()};
@@ -2476,7 +2479,7 @@ document.oninput=e=>{const t=e.target;
  if(t.id=='isim'){const k=t.value;t.value='';return quebra(INST[isel],k)}
  if(t.id=='irel'){INST[isel].vr=+t.value;return refresh('#irel')}
  if('mon' in t.dataset){MON.on=+t.checked;poe(KMO,MON);const i=INST[isel];refresh('[data-mon]');if(MON.on&&i.an?.st=='espera'&&!i.st)analisa(i);return}
- if(t.id=='upbeta'){AT.beta=+t.checked;gravaA();return void verUp()}
+ if(t.id=='upbeta'){AT.beta=+t.checked;AT.escolheu=1;gravaA();return void verUp()}
  if(t.id=='idi'){poe('jrust-idioma',t.value);poeIdioma(t.value);return toast('Idioma trocado')}
  if(t.id=='crf'){CR.f=t.value;$('#crl').innerHTML=listaC();return}if(t.id=='arsc'){AR.toca=0;AR.t=t.value/1000*(lenA()||1)*.9999;$('[data-arpp]').innerHTML=swp('run')+'<span>Tocar</span>';return}if(t.id=='arv'){AR.vel=+t.value;return}if(t.id=='arrep'){AR.rep=+t.checked;return}if(t.id=='arf'){AR.f=t.value;$('#arl').innerHTML=listaARH();return}if(t.id=='aroq'){AR.oq=t.value;return}if(['arcl','aros'].includes(t.id)){if(t.id=='aros'){AR.os=+t.checked;AR.oq=''}else{AR.clip=t.value;AR.t=0;AR.toca=1}const y=scrollY;go('animacoes');scrollTo(0,y);$('#'+t.id)?.focus({preventScroll:true});return}if(['argeo','aran','artx'].includes(t.id)){ligS(AR.s,{[t.id.slice(2)]:t.value||(t.id=='artx'&&AR.d.t=='bb'?undefined:'')});const id=t.id;return void abreA(AR.s).then(()=>$('#'+id)?.focus({preventScroll:true}))}
  if(t.id=='fpq'||t.id=='fpt'){if(t.id=='fpq')filP=t.value;else filT=t.value;$('#ltp').innerHTML=tabP();return}
