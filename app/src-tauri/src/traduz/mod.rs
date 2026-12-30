@@ -102,8 +102,10 @@ pub struct Pacote {
 pub const MAIOR_RECURSO: usize = 1 << 20;
 /// Os arquivos do próprio mod que o código abre com `getResourceAsStream("/...")`.
 pub fn recursos_pedidos(fontes: &[(String, R<String>)]) -> Vec<String> {
-    const ABRE: &str = ".getResourceAsStream(\"/";
-    let mut v: Vec<String> = fontes.iter().filter_map(|f| f.1.as_ref().ok()).flat_map(|t| t.split(ABRE).skip(1).filter_map(|x| x.split('"').next())).filter(|n| !n.contains('\\')).map(String::from).collect();
+    fn um(x: &str) -> Option<&str> {
+        x.trim_start().strip_prefix('(')?.trim_start().strip_prefix("\"/")?.split('"').next()
+    }
+    let mut v: Vec<String> = fontes.iter().filter_map(|f| f.1.as_ref().ok()).flat_map(|t| t.split("getResourceAsStream").skip(1).filter_map(um)).filter(|n| !n.contains('\\')).map(String::from).collect();
     v.sort();
     v.dedup();
     v

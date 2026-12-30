@@ -43,6 +43,7 @@ const MAES: &[(&str, &str)] = &[
     ("java.lang.StringIndexOutOfBoundsException", "java.lang.IndexOutOfBoundsException"),
     ("java.lang.NegativeArraySizeException", "java.lang.RuntimeException"),
     ("java.util.NoSuchElementException", "java.lang.RuntimeException"),
+    ("java.util.ConcurrentModificationException", "java.lang.RuntimeException"),
     ("java.io.UncheckedIOException", "java.lang.RuntimeException"),
     ("java.io.IOException", "java.lang.Exception"),
     ("java.io.FileNotFoundException", "java.io.IOException"),
@@ -55,6 +56,9 @@ const MAES: &[(&str, &str)] = &[
     ("java.util.MissingFormatArgumentException", "java.util.IllegalFormatException"),
     ("java.util.IllegalFormatConversionException", "java.util.IllegalFormatException"),
     ("java.lang.Error", "java.lang.Throwable"),
+    ("java.lang.LinkageError", "java.lang.Error"),
+    ("java.lang.ExceptionInInitializerError", "java.lang.LinkageError"),
+    ("java.lang.NoClassDefFoundError", "java.lang.LinkageError"),
     ("java.lang.StackOverflowError", "java.lang.Error"),
     ("java.lang.OutOfMemoryError", "java.lang.Error"),
     ("com.google.gson.JsonParseException", "java.lang.RuntimeException"),
@@ -104,6 +108,31 @@ pub fn nulo() -> Ex {
 pub const NAO_CONVERTIDO: &str = "jrust.NaoConvertido";
 pub fn nao_convertido(motivo: &str) -> Ex {
     Ex::nova(NAO_CONVERTIDO, Some(motivo.into()))
+}
+/// Se os campos estáticos de uma classe já receberam o valor.
+#[derive(Default)]
+pub struct Carga(std::cell::RefCell<Option<bool>>);
+impl Carga {
+    /// Calcula, na ordem, os que podem falhar. O Java faz isso no primeiro uso da classe, uma vez só. Um que o
+    /// tradutor não fez não impede a classe: quem o lê é que recebe o motivo.
+    pub fn carrega(&self, classe: &str, campos: &[fn() -> J<()>]) -> J<()> {
+        match *self.0.borrow() {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(Ex::nova("java.lang.NoClassDefFoundError", Some(format!("Could not initialize class {classe}")))),
+            None => {}
+        }
+        self.0.replace(Some(true));
+        for f in campos {
+            if let Err(e) = f() {
+                if e.eh(NAO_CONVERTIDO) {
+                    continue;
+                }
+                self.0.replace(Some(false));
+                return Err(if e.eh("java.lang.Exception") { Ex::nova("java.lang.ExceptionInInitializerError", None).com_causa(e) } else { e });
+            }
+        }
+        Ok(())
+    }
 }
 fn indice(i: i32, n: usize) -> Ex {
     Ex::nova("java.lang.ArrayIndexOutOfBoundsException", Some(format!("Index {i} out of bounds for length {n}")))
@@ -700,10 +729,13 @@ pub fn resto_i64(a: i64, b: i64) -> J<i64> {
 }
 /// `Math.clamp` de números inteiros.
 pub fn limita(v: i64, a: i32, b: i32) -> J<i32> {
+    limita_longo(v, a as i64, b as i64).map(|x| x as i32)
+}
+pub fn limita_longo(v: i64, a: i64, b: i64) -> J<i64> {
     if a > b {
         return Err(Ex::nova("java.lang.IllegalArgumentException", Some(format!("{a} > {b}"))));
     }
-    Ok(v.clamp(a as i64, b as i64) as i32)
+    Ok(v.clamp(a, b))
 }
 /// `Math.round`: o meio sempre sobe.
 pub fn arredonda(x: f64) -> i64 {
@@ -763,7 +795,7 @@ pub fn le_real<T: std::str::FromStr>(s: &str) -> J<T> {
     let n = s.strip_prefix(['+', '-']).unwrap_or(s);
     // o Rust aceita "inf" e "nan", e o Java aceita um "f" ou "d" no fim
     let c = if n == "NaN" || n == "Infinity" { s } else if n.starts_with(|c: char| c.is_ascii_digit() || c == '.') { s.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(s) } else { "" };
-    if c.contains(['x', 'X']) {
+    if n.starts_with("0x") || n.starts_with("0X") {
         return Err(nao_convertido("número real escrito em hexadecimal"));
     }
     c.parse().map_err(|_| erro(format!("For input string: \"{s}\"")))
@@ -786,7 +818,11 @@ pub fn pedaco(s: &str, a: i32, b: i32) -> J<String> {
     if a < 0 || b < a || b as usize > u.len() {
         return Err(Ex::nova("java.lang.StringIndexOutOfBoundsException", Some(format!("begin {a}, end {b}, length {}", u.len()))));
     }
-    Ok(String::from_utf16_lossy(&u[a as usize..b as usize]))
+    // o texto do Rust não guarda metade de um par, como a de um emoji
+    String::from_utf16(&u[a as usize..b as usize]).map_err(|_| nao_convertido("texto cortado no meio de um emoji"))
+}
+pub fn repete(s: &str, n: i32) -> J<String> {
+    usize::try_from(n).map(|n| s.repeat(n)).map_err(|_| Ex::nova("java.lang.IllegalArgumentException", Some(format!("count is negative: {n}"))))
 }
 /// `substring` até o fim do texto.
 pub fn pedaco_de(s: &str, a: i32) -> J<String> {
@@ -970,6 +1006,16 @@ impl<T: Clone> Vetor<T> {
     pub fn itens(&self) -> Vec<T> {
         self.0.borrow().clone()
     }
+    /// `itens`, para quem sabe que vem de um vetor.
+    pub fn do_vetor(&self) -> Vec<T> {
+        self.itens()
+    }
+    /// Os valores, cada um lido quando chega a vez dele.
+    pub fn vivos(&self) -> impl Iterator<Item = T> + use<T> {
+        let v = self.0.clone();
+        let n = v.borrow().len();
+        (0..n).map(move |i| v.borrow()[i].clone())
+    }
     /// `Arrays.fill`.
     pub fn enche(&self, x: T) {
         self.0.borrow_mut().fill(x)
@@ -1120,16 +1166,25 @@ impl<T: Clone> Lista<T> {
     }
     pub fn tira_se(&self, mut f: impl FnMut(T) -> J<bool>) -> J<bool> {
         self.solta()?;
-        let (antes, mut ficam) = (self.itens(), vec![]);
-        let n = antes.len();
-        for x in antes {
-            if !f(x.clone())? {
-                ficam.push(x);
-            }
+        // a função pode trocar um item que ainda não chegou, ou um que já passou
+        let n = self.v.borrow().len();
+        let mut sai = vec![];
+        for i in 0..n {
+            let x = self.v.borrow().get(i).cloned();
+            sai.push(match x {
+                Some(x) => f(x)?,
+                None => false,
+            });
         }
-        let m = ficam.len() < n;
-        *self.v.borrow_mut() = ficam;
-        Ok(m)
+        if self.v.borrow().len() != n {
+            return Err(Ex::nova("java.util.ConcurrentModificationException", None));
+        }
+        let mut i = 0;
+        self.v.borrow_mut().retain(|_| {
+            i += 1;
+            !sai[i - 1]
+        });
+        Ok(sai.contains(&true))
     }
     /// As duas pontas de uma fila; `None` é o `null` do Java.
     pub fn ponta(&self, fim: bool) -> Option<T> {
@@ -1861,7 +1916,7 @@ pub struct Canal(Rc<fs::File>, Caminho);
 impl Canal {
     pub fn escreve(&self, b: &Bytes) -> J<i32> {
         let mut s = b.0.borrow_mut();
-        let n = (&*self.0).write(&s.0[s.1..]).map_err(|e| io(e, &self.1))?;
+        let n = (&*self.0).write(&u8s(&s.0)[s.1..]).map_err(|e| io(e, &self.1))?;
         s.1 += n;
         Ok(n as i32)
     }
@@ -1890,18 +1945,19 @@ impl Drop for Solta {
 
 /// `ByteBuffer`, só o que os mods usam para escrever.
 #[derive(Clone, Debug)]
-pub struct Bytes(Rc<RefCell<(Vec<u8>, usize)>>);
+pub struct Bytes(Rc<RefCell<(Vetor<i8>, usize)>>);
 impl Bytes {
     pub fn de(v: &Vetor<i8>) -> Bytes {
-        Bytes(Rc::new(RefCell::new((u8s(v), 0))))
+        // o `wrap` do Java usa o mesmo vetor, sem copiar
+        Bytes(Rc::new(RefCell::new((v.clone(), 0))))
     }
     pub fn resta(&self) -> bool {
         let s = self.0.borrow();
-        s.1 < s.0.len()
+        s.1 < s.0.0.borrow().len()
     }
     fn n<const N: usize>(&self, i: i32) -> J<[u8; N]> {
         let s = self.0.borrow();
-        s.0.get(i as usize..(i as usize).wrapping_add(N)).filter(|_| i >= 0).map(|x| x.try_into().unwrap()).ok_or_else(|| Ex::nova("java.lang.IndexOutOfBoundsException", None))
+        u8s(&s.0).get(i as usize..(i as usize).wrapping_add(N)).filter(|_| i >= 0).map(|x| x.try_into().unwrap()).ok_or_else(|| Ex::nova("java.lang.IndexOutOfBoundsException", None))
     }
     pub fn int(&self, i: i32) -> J<i32> {
         self.n(i).map(i32::from_be_bytes)

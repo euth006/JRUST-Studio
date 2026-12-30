@@ -1144,3 +1144,50 @@ for aceita in [true, false] {
     assert_eq!(s, "1 0\n1 1\n");
     assert_eq!(estado(&c, "m.Sai"), "toda", "{c:#?}");
 }
+#[test]
+fn pontos_da_revisao_como_no_java() {
+    let (s, c) = roda("revisao", &[("m.Revisao", include_str!("casos/Revisao.java"))], "teste::revisao::Revisao::main(Vetor::de(vec![])).unwrap();");
+    // revisao.txt é o que o Java 21 escreve
+    let quer = include_str!("casos/revisao.txt").replace('\r', "");
+    let difere: Vec<_> = s.lines().zip(quer.lines()).filter(|(a, b)| a != b).collect();
+    let falta: Vec<String> = c.iter().filter(|c| c["estado"] != "toda").map(|c| format!("{} {} {:?} {}", c["nome"], c["motivo"], motivos(std::slice::from_ref(c)), c["avisos"])).collect();
+    assert!(difere.is_empty() && falta.is_empty() && s == quer, "{difere:#?}\n{falta:#?}");
+}
+#[test]
+fn pontos_da_revisao_que_ficam_por_fazer() {
+    let java = r#"package m; import java.util.List; import java.util.ArrayList;
+        class Mae { int valor(int n) { return 1; } Object lista() { return null; } }
+        class Caixa extends Mae { int valor(Integer n) { return 2; } }
+        class Volta extends Mae { List<String> lista() { return new ArrayList<>(); } }
+        interface Eu { int faz(Eu e, int n); }
+        class Um implements Eu { public int faz(Eu e, int n) { return n <= 1 ? 1 : n * e.faz(e, n - 1); } }
+        class C {
+            static int fatorial() { return new Um().faz(new Um(), 5); }
+            static int vazio() { int n = new Integer[1][0]; return n; }
+            static Integer[] cheio() { return new Integer[2]; }
+            static Integer[] semNada() { return new Integer[0]; } }"#
+        .replace("new Integer[1][0]", "(new Integer[1])[0]");
+    let t = so_traduz(&[("m.Mae", &java)], true);
+    let bons = |n: &str| -> Vec<String> { t.classes.iter().find(|c| c["nome"] == n).unwrap()["metodos"].as_array().unwrap().iter().filter(|m| m["ok"] == true).map(|m| m["nome"].as_str().unwrap().into()).collect() };
+    assert_ne!(estado(&t.classes, "m.Caixa"), "toda", "{:#?}", t.classes);
+    assert_ne!(estado(&t.classes, "m.Volta"), "toda", "{:#?}", t.classes);
+    assert_eq!(bons("m.C"), ["fatorial", "semNada", "construtor"], "{:#?}", t.classes);
+    assert_eq!([estado(&t.classes, "m.Eu"), estado(&t.classes, "m.Um")], ["toda", "toda"], "{:#?}", t.classes);
+}
+/// Um estático que depende de código que não foi convertido vira o erro de sempre, e não derruba o jogo.
+#[test]
+fn estatico_nao_convertido_e_meio_emoji_viram_erro() {
+    let java = r#"package m; class E { static final int N = falta(); static int falta() { return Thread.activeCount(); } static int le() { return N; }
+        static String meio(String s) { return s.substring(0, 1); } }"#;
+    let (s, c) = roda("estatico", &[("m.E", java)], r#"println!("{} {}", teste::e::E::le().unwrap_err().eh(NAO_CONVERTIDO), teste::e::E::meio("😀".into()).unwrap_err().eh(NAO_CONVERTIDO));"#);
+    assert_eq!(s, "true true\n");
+    let le = c[0]["metodos"].as_array().unwrap().iter().find(|m| m["nome"] == "le").unwrap().clone();
+    assert!(le["depende"].is_string(), "{c:#?}");
+}
+#[test]
+fn arquivo_do_mod_e_anotacao_escritos_de_outro_jeito() {
+    let f = |t: &str| vec![("m.A".to_string(), Ok(t.to_string()))];
+    assert_eq!(recursos_pedidos(&f("X.class.getResourceAsStream( \"/a.txt\"); X.class.getResourceAsStream(\n   \"/b.txt\" ); y.getResourceAsStream(nome + \"/c\")")), ["a.txt", "b.txt"]);
+    let e = |a: &str| java::le(&format!("package m; {a}(\"m\") public class A {{}}")).unwrap().classes[0].entrada;
+    assert!(e("@Mod") && e("@net.neoforged.fml.common.Mod") && !e("@Mod.EventBusSubscriber"));
+}

@@ -156,7 +156,7 @@ pub(crate) fn converte(quem: &Value, arqs: &Arquivos) -> R<Saida> {
         let c = ["src/main/resources/", "src/generated/resources/"].iter().find_map(|p| n.strip_prefix(p)).unwrap_or(n);
         raiz.entry(c).or_insert(b);
         let nome = n.rsplit('/').next().unwrap_or(n);
-        if [".class", ".java", ".kt"].iter().any(|e| n.ends_with(e)) && !nome.contains('$') && !nome.starts_with("package-info") && !nome.starts_with("module-info") && !n.starts_with("src/test/") {
+        if [".class", ".java", ".kt"].iter().any(|e| n.ends_with(e)) && (n.ends_with(".java") || !nome.contains('$')) && !nome.starts_with("package-info") && !nome.starts_with("module-info") && !n.starts_with("src/test/") {
             s.classes.push(n.clone());
         } else if n.ends_with(".jar") && n.starts_with("META-INF/") {
             s.fora.push((n.clone(), "É outro mod ou biblioteca em Java, embutido neste".into()));
@@ -506,8 +506,9 @@ mod testes {
 
     #[test]
     fn codigo_fonte_usa_a_pasta_de_recursos() {
-        let s = faz("[26.3]", &[("src/main/resources/assets/rubi/blockstates/pedra.json", BLOCO), ("src/main/java/rubi/A.java", "class A {}")]);
-        assert_eq!((s.blocos.len(), s.classes.as_slice()), (1, &["src/main/java/rubi/A.java".to_string()][..]));
+        let s = faz("[26.3]", &[("src/main/resources/assets/rubi/blockstates/pedra.json", BLOCO), ("src/main/java/rubi/A.java", "class A {}"), ("src/main/java/rubi/B$C.java", "class B$C {}"), ("rubi/A$1.class", "")]);
+        // num arquivo do autor, o `$` faz parte do nome; num compilado, é uma classe de dentro de outra
+        assert_eq!((s.blocos.len(), s.classes.as_slice()), (1, &["src/main/java/rubi/A.java".to_string(), "src/main/java/rubi/B$C.java".into()][..]));
         assert!(s.arquivos.contains_key("assets/rubi/blockstates/pedra.json"));
     }
 }

@@ -165,8 +165,34 @@ const OPS: &[&str] = &[
     ">>>=", "<<=", ">>=", "...", "->", "::", "++", "--", "&&", "||", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&=", "|=", "^=", "%=", "<<", "(", ")", "{", "}", "[", "]", ";", ",", ".", "@", "=", ">", "<", "!", "~", "?", ":", "+", "-", "*", "/", "&", "|", "^", "%",
 ];
 
-fn fichas(t: &str) -> R<Vec<(T, usize)>> {
+/// O Java troca `\uXXXX` antes de ler qualquer coisa, até dentro de um comentário. Metade de um par fica
+/// como está, para quem lê o texto juntar as duas.
+fn troca_escapes(t: &str) -> Vec<char> {
     let c: Vec<char> = t.chars().collect();
+    let (mut v, mut i) = (Vec::with_capacity(c.len()), 0);
+    while i < c.len() {
+        if c[i] != '\\' {
+            v.push(c[i]);
+            i += 1;
+            continue;
+        }
+        let u = c[i + 1..].iter().take_while(|x| **x == 'u').count();
+        let n = c.get(i + 1 + u..i + 5 + u).filter(|h| u > 0 && h.iter().all(char::is_ascii_hexdigit)).and_then(|h| u32::from_str_radix(&h.iter().collect::<String>(), 16).ok());
+        if let Some(x) = n.and_then(char::from_u32) {
+            v.push(x);
+            i += 5 + u;
+        } else {
+            // a segunda barra de `\\` não começa um escape
+            v.push('\\');
+            v.extend(c.get(i + 1));
+            i += 2;
+        }
+    }
+    v
+}
+
+fn fichas(t: &str) -> R<Vec<(T, usize)>> {
+    let c = troca_escapes(t);
     let (mut i, mut lin, mut v) = (0, 1, vec![]);
     while i < c.len() {
         let x = c[i];
@@ -252,6 +278,8 @@ fn fichas(t: &str) -> R<Vec<(T, usize)>> {
     Ok(v)
 }
 
+/// Chamada que não existe no Java: confere que o objeto de um `synchronized` não é `null`.
+pub const TRANCA: &str = "synchronized$";
 const MODS: &[&str] = &["public", "protected", "private", "static", "final", "abstract", "native", "synchronized", "transient", "volatile", "strictfp", "default", "sealed", "non"];
 pub const PRIMS: &[&str] = &["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"];
 
@@ -378,6 +406,8 @@ impl P {
             if self.eh_op(0, "@") && !self.eh_id(1, "interface") {
                 self.i += 1;
                 let n = self.pontos()?;
+                // `@net.neoforged.fml.common.Mod` é a mesma `@Mod`
+                let n = if n.starts_with(|c: char| c.is_lowercase()) { n.rsplit('.').next().unwrap_or("").to_string() } else { n };
                 if ["Mod", "SerializedName", "Expose", "JsonAdapter", "Since", "Until"].contains(&n.as_str()) {
                     v.push(format!("@{n}"));
                 }
@@ -648,14 +678,15 @@ impl P {
             return self.expr();
         }
         let Some(dims) = t.dims.checked_sub(1) else { return self.erro("valores entre chaves fora de um vetor") };
-        let v = self.chaves()?;
+        let v = self.chaves(dims, t)?;
         Ok(E::NovoVetor(TipoJ { dims, ..t.clone() }, vec![], Some(v)))
     }
-    fn chaves(&mut self) -> R<Vec<E>> {
+    /// `dims` é quantas dimensões tem cada item.
+    fn chaves(&mut self, dims: usize, t: &TipoJ) -> R<Vec<E>> {
         self.quer("{")?;
         let mut v = vec![];
         while !self.op("}") {
-            v.push(self.expr()?);
+            v.push(self.valor(&TipoJ { dims, ..t.clone() })?);
             if !self.eh_op(0, "}") {
                 self.quer(",")?;
             }
@@ -814,7 +845,14 @@ impl P {
             "synchronized" if self.eh_op(0, "(") => {
                 // o mod convertido roda numa linha só: a tranca nunca está ocupada
                 match self.entre()? {
-                    E::Nome(_) | E::Este | E::ClasseDe(_) | E::Campo(..) => S::Bloco(self.bloco()?),
+                    E::Este | E::ClasseDe(_) => S::Bloco(self.bloco()?),
+                    // mas `null` não serve de tranca
+                    e @ (E::Nome(_) | E::Campo(..)) => {
+                        let o = TipoJ { nome: "Object".into(), args: vec![], dims: 0 };
+                        let mut b = vec![S::Expr(E::Chama(Some(Box::new(E::ClasseDe(o))), TRANCA.into(), vec![e]))];
+                        b.extend(self.bloco()?);
+                        S::Bloco(b)
+                    }
                     _ => {
                         self.bloco()?;
                         S::Fora("synchronized num objeto que acabou de ser calculado".into())
@@ -1145,7 +1183,8 @@ impl P {
                         t.dims = self.dims()?;
                         if d.is_empty() {
                             t.dims -= 1;
-                            return Ok(E::NovoVetor(t, d, Some(self.chaves()?)));
+                            let v = self.chaves(t.dims, &t)?;
+                            return Ok(E::NovoVetor(t, d, Some(v)));
                         }
                         return Ok(E::NovoVetor(t, d, None));
                     }
