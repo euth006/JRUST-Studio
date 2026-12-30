@@ -30,7 +30,7 @@ A versão de teste mais nova, com o que está descrito abaixo, fica em [Releases
 
 - As IAs e a publicação de mods são exemplos na tela.
 - Publicar versões, importar e modificar repositórios pelo app ainda são exemplos. Salvar sozinho a cada mudança também: hoje todo salvamento no GitHub pede confirmação.
-- O Rust convertido vira um .hmod quando o mod começa por uma classe com `@Mod` (NeoForge) ou pelas entradas `main` e `client` do `fabric.mod.json` (Fabric) que o conversor entende. Botões, telas, teclas, o tique do jogo, arquivos de dentro do mod e outros programas que ele abre funcionam; itens, jogador, modelos, mundo e mixins ainda não são convertidos.
+- O Rust convertido vira um .hmod quando o mod começa por uma classe com `@Mod` (NeoForge) ou pelas entradas `main` e `client` do `fabric.mod.json` (Fabric) que o conversor entende. Botões, telas, teclas, o tique do jogo, arquivos de dentro do mod e outros programas que ele abre funcionam, e também itens próprios, o jogador que os usa e a parte do mundo que eles tocam. Dos mixins, passam os que o Horizon sabe imitar: começo e fim do tique, desenho por cima do HUD, telas de título e de pausa, e a pose do corpo de jogadores e mobs (`HumanoidModel` e `PlayerModel`). Os outros mixins, os modelos próprios do mod e as entidades ainda não são convertidos, e o relatório diz o motivo de cada um.
 
 ## Instalar
 

@@ -1523,6 +1523,18 @@ fn alvo() -> converte::Alvo {
     v.and_then(|v| converte::Alvo::le(&v)).unwrap_or_else(converte::Alvo::de_reserva)
 }
 
+/// As classes que o pacote liga como mixins. `None` quando não dá para saber: aí valem todas.
+fn mixins(l: &mut Leitor, fabric: bool) -> Option<Vec<String>> {
+    let nomes: Vec<String> = if fabric {
+        let v: Value = serde_json::from_str(&l.texto("fabric.mod.json")?).ok()?;
+        v["mixins"].as_array().into_iter().flatten().filter(|x| x["environment"] != "server").filter_map(|x| x.as_str().or_else(|| x["config"].as_str())).map(String::from).collect()
+    } else {
+        let t: toml::Table = l.texto("META-INF/neoforge.mods.toml").or_else(|| l.texto("META-INF/mods.toml"))?.parse().ok()?;
+        t.get("mixins").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.get("config")?.as_str()).map(String::from).collect()
+    };
+    traduz::lista_de_mixins(&nomes.iter().map(|n| l.texto(n)).collect::<Option<Vec<_>>>()?)
+}
+
 /// Os arquivos do próprio mod que o código abre. O que existe mas não dá para levar fica de fora do mapa, e o
 /// código que o abre fica por fazer: dizer que ele não existe mudaria o que o mod faz.
 fn recursos(r: &Raiz, id: &str, fontes: &[(String, R<String>)]) -> R<BTreeMap<String, Option<Vec<u8>>>> {
@@ -1559,7 +1571,7 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     let fontes = java_do_mod(r, id, vf)?;
     let q = inicio.0.clone();
     let comecos = if q["loader"] == "Fabric" { r.leitor(id)?.texto("fabric.mod.json").and_then(|t| traduz::Comecos::do_fabric(&t)) } else { None };
-    let pacote = traduz::Pacote { comecos, recursos: recursos(r, id, &fontes)? };
+    let pacote = traduz::Pacote { comecos, recursos: recursos(r, id, &fontes)?, mixins: mixins(&mut r.leitor(id)?, q["loader"] == "Fabric") };
     let mut nome: String = q["id"].as_str().filter(|x| !x.is_empty()).unwrap_or("mod").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     if !nome.starts_with(|c: char| c.is_ascii_lowercase()) {
         nome.insert_str(0, "mod_");
@@ -1887,6 +1899,26 @@ mod testes {
         let m = recursos(&r, &id, &[("x.X".into(), Ok(java)), ("x.Y".into(), Err("não abriu".into()))]).unwrap();
         // o grande demais não está no mapa: o código não pode achar que ele não existe
         assert_eq!(m, [("dados/a.bin".to_string(), Some(b"\0\xff".to_vec())), ("dados/falta.bin".to_string(), None)].into());
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn acha_os_mixins_que_o_pacote_liga() {
+        let b = base("mixins");
+        let lista = |a: &str| format!(r#"{{"package":"n.mixin","client":["{a}"]}}"#);
+        let faz = |n: &str, arqs: &[(&str, &[u8])], fabric: bool| {
+            let j = b.join(n);
+            pacote(&j, arqs);
+            let r = Raiz(b.join(format!("raiz_{n}")));
+            let id = r.abre(&j).unwrap();
+            mixins(&mut r.leitor(&id).unwrap(), fabric)
+        };
+        let toml: &[u8] = b"license=\"MIT\"\n[[mods]]\nmodId=\"n\"\nversion=\"1\"\n[[mixins]]\nconfig=\"n.mixins.json\"\n";
+        assert_eq!(faz("a.jar", &[("META-INF/neoforge.mods.toml", toml), ("n.mixins.json", lista("Neo").as_bytes())], false), Some(vec!["n.mixin.Neo".into()]));
+        let json: &[u8] = br#"{"schemaVersion":1,"id":"n","version":"1","mixins":["a.json",{"config":"b.json","environment":"client"},{"config":"c.json","environment":"server"}]}"#;
+        assert_eq!(faz("b.jar", &[("fabric.mod.json", json), ("a.json", lista("A").as_bytes()), ("b.json", lista("B").as_bytes())], true), Some(vec!["n.mixin.A".into(), "n.mixin.B".into()]));
+        // a lista que falta no pacote não desliga os mixins
+        assert_eq!(faz("c.jar", &[("META-INF/neoforge.mods.toml", toml)], false), None);
         fs::remove_dir_all(b).unwrap();
     }
 

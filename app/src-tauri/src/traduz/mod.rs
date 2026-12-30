@@ -2,7 +2,10 @@
 //! Só conta como convertido o que o Rust compilou.
 
 mod java;
+mod mixins;
 mod rust;
+
+pub use mixins::da_lista as lista_de_mixins;
 
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -12,11 +15,18 @@ pub type R<T> = Result<T, String>;
 
 const APOIO: &str = include_str!("apoio.rs");
 const JOGO: &str = include_str!("jogo.rs");
+const BONECOS: &str = include_str!("bonecos.rs");
 const MUNDO: &str = include_str!("mundo.rs");
 /// Classes do Minecraft e de bibliotecas que o JRUST escreveu de novo em Java, para traduzir junto com o
 /// mod: nome do arquivo, classes que trazem o arquivo e o Java.
 const MODELOS: &[(&str, &str, &str)] = &[
     ("braco", "net.minecraft.world.entity.HumanoidArm", include_str!("modelos/braco.java")),
+    ("conta", "net.minecraft.util.Mth", include_str!("modelos/conta.java")),
+    ("pose", "net.minecraft.world.entity.Pose", include_str!("modelos/pose.java")),
+    ("pecas", "net.minecraft.client.model.geom.ModelPart net.minecraft.client.model.geom.PartPose", include_str!("modelos/pecas.java")),
+    ("boneco", "net.minecraft.client.model.HumanoidModel net.minecraft.client.model.Montagem", include_str!("modelos/boneco.java")),
+    ("jogador", "net.minecraft.client.model.player.PlayerModel", include_str!("modelos/jogador.java")),
+    ("estado", "net.minecraft.client.renderer.entity.state.LivingEntityRenderState net.minecraft.client.renderer.entity.state.HumanoidRenderState net.minecraft.client.renderer.entity.state.AvatarRenderState", include_str!("modelos/estado.java")),
     ("mao", "net.minecraft.world.InteractionHand", include_str!("modelos/mao.java")),
     ("gson", "com.google.gson.JsonElement com.google.gson.JsonObject com.google.gson.JsonArray com.google.gson.JsonPrimitive com.google.gson.JsonNull com.google.gson.JsonParser", include_str!("modelos/gson.java")),
     ("joml", "org.joml.Vector3f org.joml.Vector4f org.joml.Quaternionf org.joml.Matrix3f org.joml.Matrix4f org.joml.Vector3fc org.joml.Vector4fc org.joml.Quaternionfc org.joml.Matrix3fc org.joml.Matrix4fc", include_str!("modelos/joml.java")),
@@ -74,6 +84,16 @@ const GANCHOS_DE_ITENS: &str = r#"
     fn build_creative_mode_tab_contents(&self, host: &mut dyn mod_api::ClientHost, e: &mut mod_api::BuildCreativeModeTabContentsEvent<'_>) {
         horizon_itens::aba(host, e.tab, e.items);
     }"#;
+const HORIZON_BONECOS: &str = include_str!("horizon_bonecos.rs");
+/// Só em quem tem um mixin de pose: o Horizon monta as poses de cada modelo para quem ouve este gancho.
+const GANCHO_DE_BONECOS: &str = r#"
+    fn living_model_posed(&self, _: &dyn mod_api::LoopContext, e: &mut mod_api::LivingModelPosedEvent<'_>) {
+        horizon_bonecos::posa(e.entity, e.layer, e.model);
+    }"#;
+const GANCHO_DO_HUD: &str = r#"
+    fn render_gui_post(&self, host: &dyn mod_api::ClientHost, e: &mut mod_api::RenderGuiPostEvent<'_>) {
+        horizon::hud(host, e.draw);
+    }"#;
 /// Quantas vezes o Rust pode recusar métodos antes de o tradutor desistir.
 const RODADAS: usize = 12;
 /// Espaço para o código mais fundo que `java.rs` aceita. O Windows só reserva; a memória entra conforme o uso.
@@ -85,6 +105,7 @@ pub struct Traduzido {
     pub classes: Vec<Value>,
     /// Como começar o mod, quando a classe `@Mod` dele foi convertida.
     entrada: Option<String>,
+    com_hud: bool,
 }
 impl Traduzido {
     /// Falso quando o código convertido não tem por onde o jogo começar.
@@ -103,6 +124,15 @@ impl Traduzido {
             ganchos = format!("mod horizon_itens;\nconst SIMPLES: &[&str] = &{simples:?};\n{ganchos}");
             a.insert("src/horizon_itens.rs".into(), HORIZON_ITENS.into());
         }
+        let mut poe = |g: &str| ganchos = ganchos.replacen("DoJrust {\n    fn", &format!("DoJrust {{{g}\n    fn"), 1);
+        if self.com_hud {
+            poe(GANCHO_DO_HUD);
+        }
+        if a.contains_key("src/bonecos.rs") {
+            poe(GANCHO_DE_BONECOS);
+            ganchos.insert_str(0, "mod horizon_bonecos;\n");
+            a.insert("src/horizon_bonecos.rs".into(), HORIZON_BONECOS.into());
+        }
         let lib = a.get_mut("src/lib.rs")?;
         *lib += &format!("mod horizon;\n\nconst ID: &str = {id:?};\nconst NOME: &str = {nome:?};\n\nfn comeca(eventos: jogo::Eventos) -> apoio::J<()> {{\n    {e}\n}}\n{ganchos}");
         a.insert("src/horizon.rs".into(), HORIZON.into());
@@ -118,6 +148,8 @@ pub struct Pacote {
     pub comecos: Option<Comecos>,
     /// Os arquivos de `recursos_pedidos`. `None` é um arquivo que o pacote não tem.
     pub recursos: BTreeMap<String, Option<Vec<u8>>>,
+    /// As classes de `lista_de_mixins`. `None` liga todas.
+    pub mixins: Option<Vec<String>>,
 }
 /// O maior arquivo que vai dentro do código convertido.
 pub const MAIOR_RECURSO: usize = 1 << 20;
@@ -170,8 +202,10 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, pacote
             Err(e) => ruins.push((n.clone(), e)),
         }
     }
+    let mix = mixins::prepara(&mut arqs, pacote.mixins.as_deref());
     let mut p = rust::Projeto::novo(arqs);
     p.atual = atual;
+    p.jogo.set(!mix.ganchos.is_empty());
     p.recursos = pacote.recursos.iter().map(|(n, b)| (n.clone(), b.is_some())).collect();
     for _ in 0..RODADAS {
         let prontas = p.traduz();
@@ -180,10 +214,17 @@ fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], atual: bool, pacote
             arquivos.insert("src/recursos.rs".into(), recursos(pacote));
             *arquivos.get_mut("src/lib.rs").unwrap() += "mod recursos;\n";
         }
+        if mix.com_bonecos() {
+            arquivos.insert("src/bonecos.rs".into(), BONECOS.into());
+            *arquivos.get_mut("src/lib.rs").unwrap() += "pub mod bonecos;\n";
+        }
         let erros = confere(&arquivos)?;
         if erros.is_empty() {
             let entrada = pacote.comecos.as_ref().map_or_else(|| p.entrada(&prontas), |c| p.entrada_do_fabric(&prontas, c.todos())).filter(|_| p.jogo.get());
-            return Ok(Traduzido { arquivos, classes: relatorio(&p, &prontas, ruins), entrada });
+            let liga = mix.liga(|c, m, a| p.chamada_fixa(&prontas, c, m, a));
+            // um mod só de mixins começa por eles
+            let entrada = if mix.ganchos.is_empty() { entrada } else { Some(entrada.unwrap_or("Ok(())".into())) }.map(|e| liga + &e);
+            return Ok(Traduzido { arquivos, classes: relatorio(&p, &prontas, ruins, &mix), entrada, com_hud: mix.com_hud() });
         }
         let mut novo = false;
         for (a, l, m) in erros {
@@ -282,7 +323,7 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
 }
 
 /// Situação de cada classe: `toda`, `parte` ou `nada`.
-fn relatorio(p: &rust::Projeto, prontas: &[Option<rust::Pronta>], ruins: Vec<(String, String)>) -> Vec<Value> {
+fn relatorio(p: &rust::Projeto, prontas: &[Option<rust::Pronta>], ruins: Vec<(String, String)>, mix: &mixins::Mixins) -> Vec<Value> {
     let dep = p.dependem(prontas);
     let mut v: Vec<Value> = prontas
         .iter()
@@ -293,11 +334,14 @@ fn relatorio(p: &rust::Projeto, prontas: &[Option<rust::Pronta>], ruins: Vec<(St
             let Some(x) = x else {
                 return json!({ "nome": nome, "estado": "nada", "arquivo": null, "motivo": p.sem.get(&i), "metodos": [], "avisos": [] });
             };
-            let ms: Vec<Value> = x.metodos.iter().map(|m| json!({ "nome": m.nome, "ok": m.motivo.is_none(), "motivo": m.motivo, "depende": dep.get(&m.chave) })).collect();
+            let mixin = mix.classes.contains(nome);
+            let avisos: Vec<&String> = x.avisos.iter().chain(mix.avisos.get(nome).into_iter().flatten()).collect();
+            // o que o JRUST escreveu em volta de um mixin não é do mod
+            let ms: Vec<Value> = x.metodos.iter().filter(|m| !(mixin && (m.nome.starts_with(mixins::PONTE) || m.nome == "construtor"))).map(|m| json!({ "nome": m.nome, "ok": m.motivo.is_none(), "motivo": m.motivo, "depende": dep.get(&m.chave) })).collect();
             let bons = ms.iter().filter(|m| m["ok"] == true && m["depende"].is_null()).count();
             let algum = bons > 0 || x.metodos.iter().any(|m| m.motivo.as_ref().is_some_and(|m| m.starts_with("em parte")));
-            let estado = if bons == ms.len() && x.avisos.is_empty() { "toda" } else if !algum && !ms.is_empty() { "nada" } else { "parte" };
-            json!({ "nome": nome, "estado": estado, "arquivo": arquivo(&p.cs[i].modulo), "motivo": null, "metodos": ms, "avisos": x.avisos })
+            let estado = if bons == ms.len() && avisos.is_empty() { "toda" } else if !algum && !ms.is_empty() { "nada" } else { "parte" };
+            json!({ "nome": nome, "estado": estado, "arquivo": arquivo(&p.cs[i].modulo), "motivo": null, "metodos": ms, "avisos": avisos })
         })
         .chain(ruins.into_iter().map(|(n, e)| json!({ "nome": n, "estado": "nada", "arquivo": null, "motivo": format!("não consegui ler o Java: {e}"), "metodos": [], "avisos": [] })))
         .collect();

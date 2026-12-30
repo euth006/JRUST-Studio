@@ -1331,3 +1331,121 @@ fn itens_no_horizon_saem_do_codigo() {
     let a = so_traduz(&[("m.Meu", MOD), ("m.Botao", BOTAO), ("m.Cor", COR), ("m.Fundo", FUNDO), ("m.Lista", LISTA)], true).para_horizon("m", "Meu", &["m:rubi".into()]).unwrap();
     assert!(!a["src/lib.rs"].contains("horizon_itens") && !a.contains_key("src/horizon_itens.rs"));
 }
+
+const MIXINS: &[(&str, &str)] = &[
+    ("n.Passo", include_str!("casos/mixins/Passo.java")),
+    ("n.Diario", include_str!("casos/mixins/Diario.java")),
+    ("n.mixin.Acesso", include_str!("casos/mixins/Acesso.java")),
+    ("n.mixin.BonecoMixin", include_str!("casos/mixins/BonecoMixin.java")),
+    ("n.mixin.HudMixin", include_str!("casos/mixins/HudMixin.java")),
+    ("n.mixin.JogoMixin", include_str!("casos/mixins/JogoMixin.java")),
+    ("n.mixin.OutrosMixin", include_str!("casos/mixins/OutrosMixin.java")),
+    ("n.mixin.TituloMixin", include_str!("casos/mixins/TituloMixin.java")),
+    ("n.mixin.TodosMixin", include_str!("casos/mixins/TodosMixin.java")),
+];
+
+/// As poses esperadas saíram do Java, com `ModelPart` e `Mth` da 26.4.1.
+#[test]
+fn mixins_mudam_a_pose_como_no_java() {
+    let uso = r#"
+    use teste::{jogo, bonecos::*, bibliotecas::pose::Pose};
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    jogo::liga(comeca);
+    for e in jogo::erros() { println!("{}", e.texto()); }
+    let poe = |i: usize| { let f = i as f32; ([f + 0.5, f + 1.5, f + 2.5, 0.1 * f, 0.7, -0.2, 1.0, 1.0, 1.0], [f, f + 1.0, f + 2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]) };
+    for (k, pose) in [Pose::CROUCHING, Pose::SWIMMING, Pose::STANDING].into_iter().enumerate() {
+        println!("caso {k}");
+        let q = Quadro { id: 3, pose, numeros: [33.25, 0.0, 12.5, -20.0, 0.0, 1.7, 0.9, 1.0, 1.0], respostas: [false, k == 2, false, false] };
+        for (i, p) in posa(true, &std::array::from_fn(|i| Some(poe(i))), q) { println!("  {i} {p:?}"); }
+    }
+    // num zumbi só vale o que está em HumanoidModel, e parte que ele não tem não volta
+    let q = Quadro { id: 4, pose: Pose::STANDING, numeros: [0.0; 9], respostas: [false; 4] };
+    println!("{:?}", posa(false, &std::array::from_fn(|i| (i != 3).then(|| poe(i))), q));
+    println!("{} {}", humano(|n| PARTES.contains(&n)), humano(|n| n != "hat"));
+"#;
+    let (s, _) = roda_de("mixins_pose", MIXINS, &Pacote::default(), &|e| liga_mixins(uso, e));
+    assert_eq!(
+        s,
+        r#"jrust.NaoConvertido: n.mixin.JogoMixin.n$para: usa o CallbackInfo, para parar Minecraft.tick ou trocar o resultado dele
+jrust.NaoConvertido: n.mixin.JogoMixin.n$fim: entra em Minecraft.stop, e o JRUST ainda não conhece um momento igual no Horizon
+jrust.NaoConvertido: n.mixin.JogoMixin.n$fps: entra em Minecraft.getFps, e o JRUST ainda não conhece um momento igual no Horizon
+jrust.NaoConvertido: n.mixin.OutrosMixin.n$pulo: muda o meio de um método de LivingEntity com @ModifyConstant, e o Horizon não tem esse método
+jrust.NaoConvertido: n.mixin.OutrosMixin.n$passo: muda o meio de um método de LivingEntity com @Redirect, e o Horizon não tem esse método
+caso 0
+  0 [0.5, 3.5, 2.5, 0.0, 0.5, -0.2, 1.0, 1.0, 1.0]
+  1 [1.5, 2.5, 14.0, 0.1, 0.7, -0.2, 1.0, 1.0, 1.0]
+  4 [4.5, 5.5, 6.5, -3.4906585, 0.7, -0.46143728, 1.0, 1.0, 1.0]
+  6 [6.5, 7.5, 8.5, 0.23689759, 0.7, -0.2, 1.0, 1.0, 1.0]
+  7 [6.5, 7.5, 8.5, 0.23689759, 0.7, -0.2, 1.0, 1.0, 1.0]
+  8 [8.5, 9.5, 10.5, 0.5346755, 0.7, -0.2, 1.0, 1.0, 1.0]
+  10 [10.75, 11.5, 12.5, 1.0, 0.7, -0.2, 1.0, 2.0, 1.0]
+caso 1
+  0 [0.5, 2.5, 2.5, 0.0, 0.5, -0.2, 1.0, 1.0, 1.0]
+  1 [1.5, 2.5, 14.0, 0.1, 0.7, -0.2, 1.0, 1.0, 1.0]
+  2 [2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+  4 [4.5, 5.5, 6.5, -3.4906585, 0.7, -0.46143728, 1.0, 1.0, 1.0]
+  6 [6.5, 7.5, 8.5, 0.23689759, 0.7, -0.2, 1.0, 1.0, 1.0]
+  7 [6.5, 7.5, 8.5, 0.23689759, 0.7, -0.2, 1.0, 1.0, 1.0]
+  8 [8.5, 9.5, 10.5, 0.5346755, 0.7, -0.2, 1.0, 1.0, 1.0]
+  10 [10.75, 11.5, 12.5, 1.0, 0.7, -0.2, 1.0, 2.0, 1.0]
+caso 2
+  1 [1.5, 2.5, 14.0, 0.1, 0.7, -0.2, 1.0, 1.0, 1.0]
+[(1, [1.5, 2.5, 1.5, 0.1, 0.7, -0.2, 1.0, 1.0, 1.0])]
+true false
+"#
+    );
+}
+fn liga_mixins(uso: &str, e: &str) -> String {
+    uso.replace("ENTRADA", &format!("use teste::{{apoio, bonecos, mixin}};\n    {e}"))
+}
+
+#[test]
+fn mixins_do_jogo_do_hud_e_das_telas_viram_ganchos() {
+    let uso = r#"
+    use teste::{diario::Diario, jogo};
+    fn comeca(eventos: jogo::Eventos) -> J<()> { ENTRADA }
+    jogo::liga(comeca);
+    let _ = jogo::erros();
+    jogo::janela(200, 100);
+    jogo::tique();
+    jogo::tique();
+    for t in ["title", "paused"] { jogo::tela_do_jogo(Some(t)); jogo::tela_pronta(); }
+    println!("{}", Diario::texto(|x| x.borrow().clone()));
+    println!("{:?}", jogo::desenha_hud(0.5));
+    for e in jogo::erros() { println!("{}", e.texto()); }
+"#;
+    let (s, c) = roda_de("mixins_jogo", MIXINS, &Pacote::default(), &|e| liga_mixins(uso, e));
+    assert_eq!(s, "depois|antes true|depois|antes true|titulo 200x100|\n[Caixa([1, 2, 197, 4], -65536)]\n");
+    for (n, quer) in [("Boneco", "toda"), ("Hud", "toda"), ("Titulo", "toda"), ("Jogo", "parte"), ("Todos", "parte"), ("Outros", "nada")] {
+        assert_eq!(estado(&c, &format!("n.mixin.{n}Mixin")), quer, "{n}");
+    }
+    assert_eq!(estado(&c, "n.mixin.Acesso"), "nada");
+    // o que o JRUST escreveu em volta deles não aparece no relatório
+    assert!(!format!("{c:?}").contains("gancho$"));
+}
+
+#[test]
+fn so_valem_os_mixins_da_lista_do_pacote() {
+    let l = lista_de_mixins(&[r#"{"package":"n.mixin","mixins":["HudMixin"],"client":["sub.Outro"],"server":["TodosMixin"]}"#.into()]).unwrap();
+    assert_eq!(lista_de_mixins(&["{ // solto".into()]), None);
+    assert_eq!(l, ["n.mixin.HudMixin", "n.mixin.sub.Outro"]);
+    let f: Vec<_> = MIXINS.iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
+    let t = traduz("teste", &f, true, &Pacote { mixins: Some(l), ..Default::default() }, &mut |_| Ok(vec![])).unwrap();
+    let e = t.entrada.unwrap();
+    assert!(e.contains("em_hud") && !e.contains("em_modelo") && !e.contains("em_tique") && !e.contains("nao_convertido"), "{e}");
+    assert!(t.classes.iter().find(|c| c["nome"] == "n.mixin.TodosMixin").unwrap().to_string().contains("a lista de mixins do pacote não traz esta classe"));
+}
+
+#[test]
+fn mixins_no_horizon_usam_os_ganchos_dele() {
+    let t = so_traduz(MIXINS, true);
+    let a = t.para_horizon("n", "Meu", &[]).unwrap();
+    let l = &a["src/lib.rs"];
+    for quer in ["mod horizon_bonecos;", "fn living_model_posed(", "horizon_bonecos::posa(", "fn render_gui_post(", "horizon::hud("] {
+        assert!(l.contains(quer), "falta {quer}");
+    }
+    assert!(a.contains_key("src/horizon_bonecos.rs"));
+    // quem só mexe no HUD não pede as poses, que custam a cada quadro
+    let a = so_traduz(&MIXINS[4..5], true).para_horizon("n", "Meu", &[]).unwrap();
+    assert!(a["src/lib.rs"].contains("fn render_gui_post(") && !a["src/lib.rs"].contains("living_model_posed") && !a.contains_key("src/horizon_bonecos.rs"));
+}

@@ -293,6 +293,19 @@ pub fn desenha(host: &dyn ClientHost, d: &mut dyn DrawContext, s: &ScreenView<'_
             None => vec![],
         }
     });
+    pinta(d, tracos, s.mouse);
+}
+/// O que os mixins do mod desenham por cima do HUD.
+pub fn hud(host: &dyn ClientHost, d: &mut dyn DrawContext) {
+    let [l, a] = d.size();
+    let tracos = com(host, vec![], || {
+        jogo::liga(crate::comeca);
+        jogo::janela(l as i32, a as i32);
+        jogo::desenha_hud(1.0)
+    });
+    pinta(d, tracos, [0.0; 2]);
+}
+fn pinta(d: &mut dyn DrawContext, tracos: Vec<Traco>, mouse: [f32; 2]) {
     let r = |c: [i32; 4]| [c[0] as f32, c[1] as f32, (c[2] - c[0]) as f32, (c[3] - c[1]) as f32];
     // cada corte aceito, para fechar todos mesmo se o mod parar no meio
     let mut cortes = vec![];
@@ -316,7 +329,7 @@ pub fn desenha(host: &dyn ClientHost, d: &mut dyn DrawContext, s: &ScreenView<'_
                 d.sprite_quad(&textura(&id), [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], None);
             }
             Traco::Dica(t) => {
-                let _ = d.gui_tooltip(&[Text::literal(t)], s.mouse);
+                let _ = d.gui_tooltip(&[Text::literal(t)], mouse);
             }
         }
     }

@@ -137,6 +137,37 @@ pub struct Classe {
     pub interna: bool,
     /// Tem a anotação `@Mod`: é por ela que o jogo começa o mod.
     pub entrada: bool,
+    /// O que as anotações do Mixin dizem, quando a classe é um `@Mixin`.
+    pub mixin: Option<Box<Mixin>>,
+}
+
+/// Anotação do Java, com os valores que o tradutor usa.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nota {
+    pub nome: String,
+    pub args: Vec<(String, Vec<Valor>)>,
+}
+impl Nota {
+    /// Os valores de `n`; `@At("TAIL")` é o mesmo que `@At(value = "TAIL")`.
+    pub fn valores(&self, n: &str) -> &[Valor] {
+        self.args.iter().find(|a| a.0 == n).map_or(&[], |a| &a.1)
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Valor {
+    Txt(String),
+    Classe(String),
+    Nota(Nota),
+    Outro,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Mixin {
+    /// O que está escrito em `@Mixin(...)`.
+    pub alvos: Vec<Valor>,
+    /// As anotações de cada método, na ordem de `metodos`.
+    pub metodos: Vec<Vec<Nota>>,
+    /// Os campos com `@Shadow`, que são os do jogo.
+    pub sombras: Vec<String>,
 }
 
 /// Constante de um enum.
@@ -325,10 +356,12 @@ struct P {
     elos: usize,
     /// A linha onde passou do limite.
     demais: Option<usize>,
+    /// As anotações que `mods` pulou por último.
+    notas: Vec<Nota>,
 }
 
 pub fn le(t: &str) -> R<Arquivo> {
-    let mut p = P { t: fichas(t)?, i: 0, nivel: 0, abertas: 0, elos: 0, demais: None };
+    let mut p = P { t: fichas(t)?, i: 0, nivel: 0, abertas: 0, elos: 0, demais: None, notas: vec![] };
     let a = arquivo(&mut p);
     match p.demais {
         Some(l) => Err(format!("linha {l}: código com níveis demais, um dentro do outro")),
@@ -430,12 +463,17 @@ impl P {
     /// Pula anotações e devolve os modificadores. Das anotações, só `@Mod` interessa.
     fn mods(&mut self) -> R<Vec<String>> {
         let mut v = vec![];
+        self.notas.clear();
         loop {
             if self.eh_op(0, "@") && !self.eh_id(1, "interface") {
                 self.i += 1;
                 let n = self.pontos()?;
                 // `@net.neoforged.fml.common.Mod` é a mesma `@Mod`
                 let n = if n.starts_with(|c: char| c.is_lowercase()) { n.rsplit('.').next().unwrap_or("").to_string() } else { n };
+                let onde = self.i;
+                let args = self.args_da_nota().unwrap_or_default();
+                self.i = onde;
+                self.notas.push(Nota { nome: n.clone(), args });
                 if ["Mod", "SerializedName", "Expose", "JsonAdapter", "Since", "Until"].contains(&n.as_str()) {
                     v.push(format!("@{n}"));
                 }
@@ -457,6 +495,41 @@ impl P {
                 _ => return Ok(v),
             }
         }
+    }
+    /// `(a = 1, b = {"x", @C})`, ou `("x")`. O que não interessa ao tradutor vira `Outro`.
+    fn args_da_nota(&mut self) -> R<Vec<(String, Vec<Valor>)>> {
+        let mut v = vec![];
+        if !self.op("(") {
+            return Ok(v);
+        }
+        while !self.op(")") {
+            let n = if self.eh_op(1, "=") { self.nome()? } else { "value".into() };
+            self.op("=");
+            let mut l = vec![];
+            if self.op("{") {
+                while !self.op("}") {
+                    l.push(self.valor_da_nota()?);
+                    self.op(",");
+                }
+            } else {
+                l.push(self.valor_da_nota()?);
+            }
+            v.push((n, l));
+            self.op(",");
+        }
+        Ok(v)
+    }
+    fn valor_da_nota(&mut self) -> R<Valor> {
+        if self.op("@") {
+            let nome = self.pontos()?;
+            let nome = nome.rsplit('.').next().unwrap_or("").to_string();
+            return self.desce(|p| Ok(Valor::Nota(Nota { nome, args: p.args_da_nota()? })));
+        }
+        Ok(match self.expr()? {
+            E::Txt(t) => Valor::Txt(t),
+            E::ClasseDe(t) => Valor::Classe(t.nome),
+            _ => Valor::Outro,
+        })
     }
     fn pula(&mut self, a: &str, b: &str) -> R<()> {
         let mut n = 0;
@@ -541,6 +614,7 @@ impl P {
         self.desce(|p| p.classe_(m))
     }
     fn classe_(&mut self, m: &[String]) -> R<Option<Classe>> {
+        let mixin = self.notas.iter().find(|n| n.nome == "Mixin").map(|n| Box::new(Mixin { alvos: [n.valores("value"), n.valores("targets")].concat(), ..Default::default() }));
         let especie = if self.eh_id(0, "class") {
             Especie::Classe
         } else if self.eh_id(0, "interface") {
@@ -576,7 +650,7 @@ impl P {
             }
             self.quer(">")?;
         }
-        let mut c = Classe { nome, especie, generica, parametros, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
+        let mut c = Classe { nome, especie, generica, parametros, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod"), mixin };
         if especie == Especie::Record {
             c.partes = self.params()?.0;
         }
@@ -664,6 +738,20 @@ impl P {
     }
     fn membro(&mut self, c: &mut Classe) -> R<()> {
         let m = self.mods()?;
+        let notas = if c.mixin.is_some() { self.notas.clone() } else { vec![] };
+        let antes = (c.metodos.len(), c.campos.len());
+        self.membro_(c, m)?;
+        if let Some(x) = &mut c.mixin {
+            x.metodos.resize(c.metodos.len(), vec![]);
+            if c.metodos.len() > antes.0 {
+                x.metodos[antes.0] = notas;
+            } else if notas.iter().any(|n| n.nome == "Shadow") {
+                x.sombras.extend(c.campos[antes.1..].iter().map(|f| f.nome.clone()));
+            }
+        }
+        Ok(())
+    }
+    fn membro_(&mut self, c: &mut Classe, m: Vec<String>) -> R<()> {
         let tem = |x: &str| m.iter().any(|y| y == x);
         if self.eh_op(0, "{") {
             if !tem("static") {
@@ -970,7 +1058,7 @@ impl P {
     /// Os métodos que uma constante de enum tem só para ela: `AZUL { int v() { return 2; } }`.
     fn metodos_da_constante(&mut self) -> Option<Vec<Metodo>> {
         self.i += 1;
-        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false };
+        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false, mixin: None };
         while !self.op("}") {
             if !self.op(";") {
                 self.membro(&mut c).ok()?;
@@ -982,7 +1070,7 @@ impl P {
     /// `new X() { ... }` com um método só, sem campos e sem falar dele mesmo, é o mesmo que uma função. Quem
     /// recebe a função é que confere se `X` é uma interface de um método só.
     fn vira_lambda(&mut self) -> Option<E> {
-        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false };
+        let mut c = Classe { nome: String::new(), especie: Especie::Classe, generica: false, parametros: vec![], mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, campos_antes: 0, abstrata: false, interna: false, entrada: false, mixin: None };
         while !self.eh_op(0, "}") {
             if !self.op(";") {
                 self.membro(&mut c).ok()?;

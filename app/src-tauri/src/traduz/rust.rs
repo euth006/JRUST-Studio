@@ -210,7 +210,7 @@ fn cobra_so(n: &str) -> String {
 /// Nome de módulo. Alguns o projeto gerado já usa.
 fn modulo(n: &str) -> String {
     let s = cobra_so(n);
-    if ["lib", "main", "apoio", "jogo", "pacotes", "horizon", "r#mod"].contains(&s.as_str()) { format!("{}_", s.trim_start_matches("r#")) } else { s }
+    if ["lib", "main", "apoio", "jogo", "pacotes", "horizon", "bonecos", "horizon_bonecos", "r#mod"].contains(&s.as_str()) { format!("{}_", s.trim_start_matches("r#")) } else { s }
 }
 /// Nome em Rust de uma variável: `fooBar` e `foo_bar` dariam o mesmo, e uma taparia a outra.
 fn funcoes_do_apoio() -> &'static HashSet<&'static str> {
@@ -1727,6 +1727,17 @@ impl Projeto {
         }
         algum.then_some(o + "Ok(())")
     }
+    /// O método estático `n` da classe `fqn`, como um `J<()>`, se ele e quem ele chama foram convertidos.
+    pub fn chamada_fixa(&self, prontas: &[Option<Pronta>], fqn: &str, n: &str, args: &str) -> R<String> {
+        let i = self.cs.iter().position(|x| x.fqn == fqn).ok_or("a classe sumiu")?;
+        let p = prontas[i].as_ref().ok_or_else(|| self.sem.get(&i).cloned().unwrap_or_default())?;
+        let m = self.cs[i].c.metodos.iter().position(|x| x.nome == n).ok_or("o método sumiu")?;
+        if let Some(x) = p.metodos.iter().find(|x| x.chave == format!("{i}#{m}")).and_then(|x| x.motivo.clone()) {
+            return Err(x);
+        }
+        let c = format!("{}::{}::{}({args})", self.cs[i].modulo, self.cs[i].rust, self.metodo_rust(i, m));
+        Ok(if self.lancam.contains(&format!("{i}#{m}")) { c } else { format!("Ok({c})") })
+    }
     /// `new Classe().metodo()`, como um `J<()>`.
     fn comeco(&self, i: usize, n: &str) -> Option<String> {
         let ms = || self.cs[i].c.metodos.iter().enumerate();
@@ -2064,6 +2075,7 @@ fn do_jogo(fqn: &str) -> Option<&'static str> {
     Some(match fqn.strip_prefix("net.minecraft.").or(fqn.strip_prefix("net.neoforged."))? {
         "client.Minecraft" => "Jogo",
         "client.gui.Gui" => "Gui",
+        "client.gui.Hud" => "Hud",
         "client.gui.Font" => "Fonte",
         "client.gui.GuiGraphicsExtractor" => "Pincel",
         "client.gui.screens.Screen" => "Tela",
@@ -2891,6 +2903,8 @@ impl<'a> Gera<'a> {
                     L("Jogo", _) if n == "font" => v("Fonte", L("Fonte", vec![])),
                     L("Jogo", _) if n == "gui" => v("Gui", L("Gui", vec![])),
                     L("Jogo", _) if n == "level" => v("Jogo.mundo()", L("Mundo", vec![]).com_opt()),
+                    L("Gui" | "Hud" | "Tela", _) if n == "minecraft" => v("Jogo", L("Jogo", vec![])),
+                    L("Tela", _) if n == "width" || n == "height" => v(format!("valor_de(&{}.base().{n})", x.c), I32),
                     L("Gui", _) if n == "hud" => v("()", L("Hud", vec![])),
                     t => return Err(format!("não sei ler {n} de {}", self.p.nome(t))),
                 }
@@ -4219,6 +4233,8 @@ impl<'a> Gera<'a> {
             ("Jogo", "getTextureManager", []) => v("()", l("Texturas")),
             ("Texturas", "register", [a, b]) => v(format!("textura({}, {})", self.como(a, &l("Id"))?, self.como(b, &l("Textura"))?), Nada),
             ("Texturas", "registerProvider", [a, b]) => v(format!("textura({}, {})", self.como(a, &l("Id"))?, self.como(b, &l("Textura"))?), Nada),
+            ("Pincel", "guiWidth", []) => v("tamanho_da_janela().0", I32),
+            ("Pincel", "guiHeight", []) => v("tamanho_da_janela().1", I32),
             ("Pincel", "mouseX", []) => v(format!("{c}.quadro().1"), I32),
             ("Pincel", "mouseY", []) => v(format!("{c}.quadro().2"), I32),
             ("Pincel", "partialTicks", []) => v(format!("{c}.quadro().3"), F32),
