@@ -155,7 +155,9 @@ fn monta(id: &str, p: &rust::Projeto, prontas: &[Option<rust::Pronta>]) -> (BTre
             let mut us: Vec<String> = prontas.iter().enumerate().filter(|(j, _)| p.cs[*j].modulo == c.modulo).filter_map(|(_, x)| x.as_ref()).flat_map(|x| x.usa.iter()).filter(|j| p.cs[**j].modulo != c.modulo && !p.sem.contains_key(j)).flat_map(|j| p.nomes(*j).into_iter().map(|n| format!("use crate::{}::{n};\n", p.cs[*j].modulo))).collect();
             us.sort();
             us.dedup();
-            arqs.insert(a.clone(), format!("use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));
+            // código de outra pessoa leva junto o aviso de licença dela
+            let aviso = MODELOS.iter().filter(|m| c.modelo && c.modulo == format!("bibliotecas::{}", m.0)).find_map(|m| m.2.split_inclusive("*/").next().filter(|x| x.starts_with("/*"))).map(|x| format!("{x}\n")).unwrap_or_default();
+            arqs.insert(a.clone(), format!("{aviso}use crate::apoio::*;\n{}{}{}use std::cell::RefCell;\nuse std::rc::Rc;\n", if p.jogo.get() { "use crate::jogo::*;\n" } else { "" }, if p.pacotes.get() { "use crate::pacotes::*;\n" } else { "" }, us.concat()));
             let mut m = c.modulo.as_str();
             loop {
                 let (pai, f) = m.rsplit_once("::").unwrap_or(("", m));

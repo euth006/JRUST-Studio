@@ -3,6 +3,7 @@
 
 use super::java::*;
 use super::R;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +131,14 @@ pub struct Projeto {
     /// O mod guarda algo como `Object`.
     objeto: std::cell::Cell<bool>,
     mudou: bool,
+    /// O que `acha` e `metodo_rust` já responderam sobre cada classe. Só existe depois que as classes não mudam mais.
+    lembra: Vec<RefCell<Lembra>>,
+}
+
+#[derive(Default)]
+struct Lembra {
+    achadas: HashMap<String, Option<usize>>,
+    metodos: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -356,6 +365,7 @@ impl Projeto {
                 p.sem.insert(i, m);
             }
         }
+        p.lembra = p.cs.iter().map(|_| RefCell::default()).collect();
         p
     }
     /// Junta as classes de fora que o mod usa e que o JRUST conhece.
@@ -855,6 +865,15 @@ impl Projeto {
 
     /// Classe do mod com esse nome, vista de dentro da classe `de`.
     fn acha(&self, de: usize, nome: &str) -> Option<usize> {
+        let Some(l) = self.lembra.get(de) else { return self.procura(de, nome) };
+        if let Some(r) = l.borrow().achadas.get(nome) {
+            return *r;
+        }
+        let r = self.procura(de, nome);
+        l.borrow_mut().achadas.insert(nome.into(), r);
+        r
+    }
+    fn procura(&self, de: usize, nome: &str) -> Option<usize> {
         if nome.contains('.') && nome.starts_with(|c: char| c.is_lowercase()) {
             return self.cs.iter().position(|x| x.fqn.replace('$', ".") == nome);
         }
@@ -1073,21 +1092,27 @@ impl Projeto {
         if self.nulos.contains(vaga) { t.com_opt() } else { t }
     }
     fn metodo_rust(&self, i: usize, m: usize) -> String {
-        let ms = &self.cs[i].c.metodos;
+        let Some(l) = self.lembra.get(i) else { return self.nomes_dos_metodos(i).swap_remove(m) };
+        // o construtor que o record não escreveu entra depois, no fim
+        if l.borrow().metodos.len() <= m {
+            l.borrow_mut().metodos = self.nomes_dos_metodos(i);
+        }
+        l.borrow().metodos[m].clone()
+    }
+    fn nomes_dos_metodos(&self, i: usize) -> Vec<String> {
         // os nomes que o próprio código gerado chama e os dos campos estáticos
         let mut usados: HashSet<String> = ["texto", "ordem", "clone", "eq", "ne", "hash"].map(String::from).into();
         usados.extend(self.cs[i].c.campos.iter().filter(|x| x.estatico).map(|x| x.nome.clone()));
-        let mut r = String::new();
-        for x in &ms[..=m] {
+        let nome = |x: &Metodo| {
             let b = if x.nome.is_empty() { "novo".into() } else { cobra(&x.nome) };
-            r = b.clone();
-            let mut n = 1;
+            let (mut r, mut n) = (b.clone(), 1);
             while !usados.insert(r.clone()) {
                 n += 1;
                 r = format!("{}_{n}", b.trim_start_matches("r#"));
             }
-        }
-        r
+            r
+        };
+        self.cs[i].c.metodos.iter().map(nome).collect()
     }
     fn params(&self, i: usize, m: usize) -> R<Vec<Ty>> {
         let me = &self.cs[i].c.metodos[m];

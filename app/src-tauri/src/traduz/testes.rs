@@ -132,7 +132,7 @@ fn metodo_que_o_rust_recusa_sai_do_convertido() {
     assert_eq!(n, 2);
     let m = &t.classes[0]["metodos"];
     assert!(m[0]["motivo"].as_str().unwrap().contains("não gostei") && m[1]["depende"] == "C.a", "{m:#}");
-    assert!(t.arquivos["src/c.rs"].contains("não convertido,"));
+    assert!(t.arquivos["src/c.rs"].contains("NÃO CONVERTIDO"));
 }
 
 const MOD: &str = r#"package m;
@@ -862,7 +862,7 @@ fn numero_real_como_chave_compara_pelos_bits() {
 }
 #[test]
 fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
-    for (n, nomes, _) in MODELOS {
+    for (n, nomes, fonte) in MODELOS {
         let java = format!("package m; import {}; class U {{ }}", nomes.split(' ').next().unwrap());
         let a = java::le(&java).unwrap();
         let p = rust::Projeto::novo(vec![a]);
@@ -872,6 +872,8 @@ fn classes_de_fora_escritas_de_novo_convertem_inteiras() {
         let a = &t.arquivos[&format!("src/bibliotecas/{n}.rs")];
         let falta: Vec<&str> = a.lines().filter(|l| l.contains("NÃO CONVERTIDO") || l.contains("não convertido,")).collect();
         assert!(falta.is_empty(), "{n}: {falta:#?}");
+        // a licença de quem escreveu vai junto com o código
+        assert_eq!(fonte.contains("Copyright"), a.contains("Copyright"), "{n}");
         assert_eq!(t.classes.len(), 1);
     }
 }

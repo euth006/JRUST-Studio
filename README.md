@@ -51,11 +51,12 @@ npm run instalador   # gera o instalador
 
 O código do JRUST Studio usa a [licença MIT](LICENSE): você pode usar, mudar e distribuir, desde que mantenha o aviso de autoria.
 
-Ela não cobre o que é de outras pessoas: o Vineflower, com licença própria, e as três cenas de fundo citadas abaixo. Os componentes usados na compilação também seguem as próprias licenças.
+Ela não cobre o que é de outras pessoas: o Vineflower e a parte do JOML, com licenças próprias, e as três cenas de fundo citadas abaixo. Os componentes usados na compilação também seguem as próprias licenças.
 
 ## Créditos
 
 - [Vineflower](https://github.com/Vineflower/vineflower) reconstrói o código Java, com licença Apache 2.0.
+- [JOML](https://github.com/JOML-CI/JOML) faz as contas de vetores e matrizes nos mods convertidos. O JRUST leva uma parte dele, com licença MIT, © Richard Greenlees e JOML; o aviso completo está em `app/src-tauri/src/traduz/modelos/joml.java`.
 - As três cenas de fundo (Estrada ao entardecer, Lago da manhã e Costa verde) vêm de artes de terceiros usadas como referência. Se você é o autor, abra uma issue para receber o crédito ou pedir a remoção.
 
 Este não é um produto oficial do Minecraft e não tem aprovação nem ligação com a Mojang ou a Microsoft.
