@@ -85,6 +85,8 @@ struct Estado {
     em_tela: Vec<Rc<dyn Fn(EvTela) -> J<()>>>,
     em_tique: Vec<Rc<dyn Fn(EvTique) -> J<()>>>,
     em_teclas: Vec<Rc<dyn Fn(EvTeclas) -> J<()>>>,
+    em_cabeca: Vec<Rc<dyn Fn() -> J<()>>>,
+    em_hud: Vec<Rc<dyn Fn(Pincel) -> J<()>>>,
     cliques: u32,
     texturas: Vec<(Id, i32, i32, Vec<u8>)>,
     avisos: Vec<(String, String)>,
@@ -105,7 +107,7 @@ struct Estado {
 thread_local! {
     static JOGO: RefCell<Estado> = RefCell::new(Estado {
         motor: Rc::new(SemJogo), tela: None, tamanho: (0, 0), trocou: false, fila: vec![], erros: vec![], atalhos: vec![],
-        em_tela: vec![], em_tique: vec![], em_teclas: vec![], cliques: 0,
+        em_tela: vec![], em_tique: vec![], em_teclas: vec![], em_cabeca: vec![], em_hud: vec![], cliques: 0,
         texturas: vec![], avisos: vec![], clicada: None, presa: None, ultimo: None, teclado: false, ponteiro: [0; 2], ancora: [0; 2], falas: vec![],
     });
 }
@@ -1043,6 +1045,24 @@ pub fn tique() {
     for f in com(|e| e.em_tique.clone()) {
         roda(f(EvTique));
     }
+    // o Horizon chama antes do tique: o fim de um e o começo do outro caem juntos, nesta ordem
+    for f in com(|e| e.em_cabeca.clone()) {
+        roda(f());
+    }
+}
+/// O que o mod desenha por cima do HUD.
+pub fn desenha_hud(a: f32) -> Vec<Traco> {
+    let g = Pincel::default();
+    // o HUD não segue o mouse
+    g.aponta(i32::MIN, i32::MIN, a);
+    for f in com(|e| e.em_hud.clone()) {
+        roda(f(g.clone()));
+    }
+    g.tracos()
+}
+/// `GuiGraphicsExtractor.guiWidth` e `guiHeight`.
+pub fn tamanho_da_janela() -> (i32, i32) {
+    com(|e| e.tamanho)
 }
 /// `ContainerEventHandler.mouseClicked`: o clique vai para a primeira peça embaixo do ponteiro.
 /// Devolve ela e se ela fez algo com ele.
@@ -1713,6 +1733,14 @@ impl Eventos {
     }
     pub fn em_tique(&self, f: Rc<dyn Fn(EvTique) -> J<()>>) {
         com(|e| e.em_tique.push(f));
+    }
+    /// Um mixin no começo de `Minecraft.tick`.
+    pub fn em_cabeca(&self, f: Rc<dyn Fn() -> J<()>>) {
+        com(|e| e.em_cabeca.push(f));
+    }
+    /// Um mixin no fim de `Hud.extractRenderState`.
+    pub fn em_hud(&self, f: Rc<dyn Fn(Pincel) -> J<()>>) {
+        com(|e| e.em_hud.push(f));
     }
     pub fn em_teclas(&self, f: Rc<dyn Fn(EvTeclas) -> J<()>>) {
         com(|e| e.em_teclas.push(f));
