@@ -4,6 +4,7 @@
 
 use crate::apoio::*;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::rc::Rc;
@@ -49,18 +50,38 @@ impl Bits<'_> {
         self.n -= q;
         r
     }
-    fn simbolo(&mut self, t: &[u16]) -> J<u16> {
+    fn simbolo(&mut self, t: &Tabela) -> J<u16> {
         self.enche()?;
-        let x = t[(self.a & 0x7fff) as usize];
-        if x == 0 {
-            return zip_ruim("invalid code");
+        let x = t.curtos[(self.a & 511) as usize];
+        if x != 0 {
+            self.tira((x & 15) as u32);
+            return Ok(x >> 4);
         }
-        self.tira((x & 15) as u32);
-        Ok(x >> 4)
+        // códigos com mais de 9 bits, um bit por vez
+        let (mut codigo, mut primeiro, mut antes) = (0, 0, 0);
+        for k in 1..16 {
+            codigo |= (self.a >> (k - 1) & 1) as u32;
+            let q = t.quantos[k as usize];
+            if codigo < primeiro + q {
+                self.tira(k);
+                return Ok(t.simbolos[(antes + codigo - primeiro) as usize]);
+            }
+            antes += q;
+            primeiro = (primeiro + q) << 1;
+            codigo <<= 1;
+        }
+        zip_ruim("invalid code")
     }
 }
-/// Tabela de 15 bits: símbolo e tamanho do código que começa ali.
-fn tabela(t: &[u8], um_so: bool) -> J<Vec<u16>> {
+/// Os códigos de um bloco. Montar custa pouco, porque um arquivo pode ter muitos blocos pequenos.
+struct Tabela {
+    /// Símbolo e tamanho do código de até 9 bits que começa ali; 0 quando é mais comprido.
+    curtos: [u16; 512],
+    /// Quantos códigos há de cada tamanho, e os símbolos na ordem deles.
+    quantos: [u32; 16],
+    simbolos: Vec<u16>,
+}
+fn tabela(t: &[u8], um_so: bool) -> J<Tabela> {
     let mut q = [0u32; 16];
     t.iter().for_each(|x| q[*x as usize] += 1);
     q[0] = 0;
@@ -69,28 +90,38 @@ fn tabela(t: &[u8], um_so: bool) -> J<Vec<u16>> {
     if usado > 1 << 15 || (usado < 1 << 15 && !(codigos == 0 || um_so && codigos == 1 && q[1] == 1)) {
         return zip_ruim("invalid code lengths set");
     }
-    let mut prox = [0u32; 16];
+    let (mut prox, mut lugar) = ([0u32; 16], [0u32; 16]);
     for k in 1..15 {
         prox[k + 1] = (prox[k] + q[k]) << 1;
+        lugar[k + 1] = lugar[k] + q[k];
     }
-    let mut v = vec![0u16; 1 << 15];
+    let mut v = Tabela { curtos: [0; 512], quantos: q, simbolos: vec![0; codigos as usize] };
     for (s, k) in t.iter().enumerate().filter(|x| *x.1 > 0) {
-        let k = *k as u32;
-        let c = prox[k as usize].reverse_bits() >> (32 - k);
-        prox[k as usize] += 1;
-        (c..1 << 15).step_by(1 << k).for_each(|i| v[i as usize] = (s as u16) << 4 | k as u16);
+        let k = *k as usize;
+        v.simbolos[lugar[k] as usize] = s as u16;
+        lugar[k] += 1;
+        if k <= 9 {
+            let c = prox[k].reverse_bits() >> (32 - k);
+            (c..512).step_by(1 << k).for_each(|i| v.curtos[i as usize] = (s as u16) << 4 | k as u16);
+        }
+        prox[k] += 1;
     }
     Ok(v)
 }
 /// Abre dados em deflate. Devolve o conteúdo e quantos bytes de `d` foram usados.
 pub fn infla(d: &[u8]) -> J<(Vec<u8>, usize)> {
+    infla_ate(d, usize::MAX)
+}
+/// O mesmo, mas para logo depois de `max` bytes: quem chama não usa o resto.
+pub fn infla_ate(d: &[u8], max: usize) -> J<(Vec<u8>, usize)> {
     const TAM: [(u16, u8); 29] = [(3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0), (11, 1), (13, 1), (15, 1), (17, 1), (19, 2), (23, 2), (27, 2), (31, 2), (35, 3), (43, 3), (51, 3), (59, 3), (67, 4), (83, 4), (99, 4), (115, 4), (131, 5), (163, 5), (195, 5), (227, 5), (258, 0)];
     let mut b = Bits { d, i: 0, a: 0, n: 0 };
     let mut o: Vec<u8> = vec![];
-    loop {
+    let mut fixas = None;
+    while o.len() <= max {
         b.enche()?;
         let fim = b.tira(1) == 1;
-        let (lit, dist) = match b.tira(2) {
+        let t = match b.tira(2) {
             0 => {
                 b.tira(b.n % 8);
                 b.enche()?;
@@ -107,9 +138,11 @@ pub fn infla(d: &[u8]) -> J<(Vec<u8>, usize)> {
                 }
                 continue;
             }
+            1 if fixas.is_some() => fixas.clone().unwrap(),
             1 => {
                 let t: Vec<u8> = (0..288).map(|i| match i { 0..=143 => 8, 144..=255 => 9, 256..=279 => 7, _ => 8 }).collect();
-                (tabela(&t, false)?, tabela(&[5; 32], false)?)
+                fixas = Some(Rc::new((tabela(&t, false)?, tabela(&[5; 32], false)?)));
+                fixas.clone().unwrap()
             }
             2 => {
                 let (l, q, c) = (b.tira(5) as usize + 257, b.tira(5) as usize + 1, b.tira(4) as usize + 4);
@@ -142,12 +175,13 @@ pub fn infla(d: &[u8]) -> J<(Vec<u8>, usize)> {
                 if v[256] == 0 {
                     return zip_ruim("invalid code -- missing end-of-block");
                 }
-                (tabela(&v[..l], true)?, tabela(&v[l..], true)?)
+                Rc::new((tabela(&v[..l], true)?, tabela(&v[l..], true)?))
             }
             _ => return zip_ruim("invalid block type"),
         };
-        loop {
-            let s = b.simbolo(&lit)?;
+        let (lit, dist) = &*t;
+        while o.len() <= max {
+            let s = b.simbolo(lit)?;
             if s < 256 {
                 o.push(s as u8);
                 continue;
@@ -157,7 +191,7 @@ pub fn infla(d: &[u8]) -> J<(Vec<u8>, usize)> {
             }
             let Some((t, e)) = TAM.get(s as usize - 257) else { return zip_ruim("invalid literal/length code") };
             let t = *t as usize + b.tira(*e as u32) as usize;
-            let s = b.simbolo(&dist)? as u32;
+            let s = b.simbolo(dist)? as u32;
             if s > 29 {
                 return zip_ruim("invalid distance code");
             }
@@ -495,13 +529,19 @@ impl Texto for Valor {
             Valor::Real(n) => n.texto(),
             Valor::Bool(b) => b.to_string(),
             Valor::Lista(v) => format!("[{}]", v.iter().map(|x| x.texto()).collect::<Vec<_>>().join(", ")),
-            Valor::Config(c) => format!("SimpleCommentedConfig:{{{}}}", c.0.borrow().iter().map(|(k, v)| format!("{k}={}", v.texto())).collect::<Vec<_>>().join(", ")),
+            Valor::Config(c) => format!("SimpleCommentedConfig:{{{}}}", c.0.borrow().v.iter().map(|(k, v)| format!("{k}={}", v.texto())).collect::<Vec<_>>().join(", ")),
         }
     }
 }
 /// `Config` e `UnmodifiableConfig`, do night-config.
 #[derive(Clone, Debug, Default)]
-pub struct Config(Rc<RefCell<Vec<(String, Valor)>>>);
+pub struct Config(Rc<RefCell<Pares>>);
+/// Os pares na ordem do arquivo, e onde está cada nome.
+#[derive(Debug, Default)]
+struct Pares {
+    v: Vec<(String, Valor)>,
+    onde: HashMap<String, usize>,
+}
 impl PartialEq for Config {
     fn eq(&self, o: &Self) -> bool {
         Rc::ptr_eq(&self.0, &o.0)
@@ -509,7 +549,8 @@ impl PartialEq for Config {
 }
 impl Config {
     fn um(&self, k: &str) -> Option<Valor> {
-        self.0.borrow().iter().find(|x| x.0 == k).map(|x| x.1.clone())
+        let p = self.0.borrow();
+        p.onde.get(k).map(|i| p.v[*i].1.clone())
     }
     /// `get(List)`: cada parte do caminho é um nome inteiro.
     pub fn em(&self, k: &[String]) -> Option<Valor> {
@@ -521,10 +562,26 @@ impl Config {
         self.em(&k.split('.').map(String::from).collect::<Vec<_>>())
     }
     pub fn pares(&self) -> Vec<(String, Valor)> {
-        self.0.borrow().clone()
+        self.0.borrow().v.clone()
     }
+    /// Quem chama já viu que o nome é novo.
     fn poe(&self, k: String, v: Valor) {
-        self.0.borrow_mut().push((k, v));
+        let mut p = self.0.borrow_mut();
+        let n = p.v.len();
+        p.onde.insert(k.clone(), n);
+        p.v.push((k, v));
+    }
+    /// Mais uma tabela na lista `k`. Devolve se `k` é mesmo uma lista de tabelas.
+    fn junta(&self, k: &str, c: &Config) -> bool {
+        let mut p = self.0.borrow_mut();
+        let Some(i) = p.onde.get(k).copied() else { return false };
+        match &mut p.v[i].1 {
+            Valor::Lista(v) if matches!(v.last(), Some(Valor::Config(_))) => {
+                Rc::make_mut(v).push(Valor::Config(c.clone()));
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -535,7 +592,7 @@ pub fn le_toml(t: &str) -> J<Config> {
     let raiz = Config::default();
     let mut aqui = raiz.clone();
     // as tabelas que já apareceram entre colchetes: repetir é erro
-    let mut vistas: Vec<Config> = vec![];
+    let mut vistas = HashSet::new();
     loop {
         p.pula(true);
         match p.ve() {
@@ -543,6 +600,7 @@ pub fn le_toml(t: &str) -> J<Config> {
             Some('[') => {
                 p.i += 1;
                 let varias = p.se('[');
+                p.nivel = 0;
                 let k = p.chaves()?;
                 p.quer(']')?;
                 if varias {
@@ -564,20 +622,21 @@ pub fn le_toml(t: &str) -> J<Config> {
                     };
                 }
                 aqui = Config::default();
+                if varias && c.junta(u, &aqui) {
+                    continue;
+                }
                 match (varias, c.um(u)) {
                     (false, None) => c.poe(u.clone(), Valor::Config(aqui.clone())),
-                    (false, Some(Valor::Config(x))) if !vistas.contains(&x) => aqui = x,
+                    (false, Some(Valor::Config(x))) if !vistas.contains(&Rc::as_ptr(&x.0)) => aqui = x,
                     (true, None) => c.poe(u.clone(), Valor::Lista(Rc::new(vec![Valor::Config(aqui.clone())]))),
-                    (true, Some(Valor::Lista(v))) if matches!(v.last(), Some(Valor::Config(_))) => {
-                        let v = Rc::new(v.iter().cloned().chain([Valor::Config(aqui.clone())]).collect());
-                        c.0.borrow_mut().iter_mut().filter(|x| x.0 == *u).for_each(|x| x.1 = Valor::Lista(Rc::clone(&v)));
-                    }
                     _ => return p.erro(format!("Entry {u} already defined")),
                 }
-                vistas.push(aqui.clone());
+                vistas.insert(Rc::as_ptr(&aqui.0));
             }
             Some(_) => {
+                let n = p.nivel;
                 p.par(&aqui)?;
+                p.nivel = n;
                 p.fim_da_linha()?;
             }
         }
@@ -610,6 +669,7 @@ fn data_boa(t: &str) -> bool {
 struct Toml {
     c: Vec<char>,
     i: usize,
+    /// Quantas tabelas e listas há em volta, contando as partes dos nomes com ponto.
     nivel: usize,
 }
 impl Toml {
@@ -650,9 +710,15 @@ impl Toml {
             Some(c) => self.erro(format!("Invalid character '{c}' after the value")),
         }
     }
+    fn desce(&mut self) -> J<()> {
+        self.nivel += 1;
+        if self.nivel > 500 { erro("java.lang.StackOverflowError", "TOML") } else { Ok(()) }
+    }
+    /// As partes de um nome. Cada uma fica um nível abaixo da outra.
     fn chaves(&mut self) -> J<Vec<String>> {
         let mut v = vec![];
         loop {
+            self.desce()?;
             self.pula(false);
             v.push(match self.ve() {
                 Some(a @ ('"' | '\'')) => {
@@ -712,13 +778,11 @@ impl Toml {
                 self.frase(a).map(Valor::Texto)
             }
             '[' | '{' => {
-                self.nivel += 1;
-                if self.nivel > 500 {
-                    return erro("java.lang.StackOverflowError", "TOML");
-                }
+                let n = self.nivel;
+                self.desce()?;
                 self.i += 1;
                 let r = if a == '[' { self.vetor() } else { self.tabela() };
-                self.nivel -= 1;
+                self.nivel = n;
                 r
             }
             _ => {
@@ -800,7 +864,9 @@ impl Toml {
             return Ok(Valor::Config(c));
         }
         loop {
+            let n = self.nivel;
             self.par(&c)?;
+            self.nivel = n;
             self.pula(false);
             if self.se('}') {
                 return Ok(Valor::Config(c));
@@ -1327,13 +1393,19 @@ impl Imagem {
         if tipo == 3 && cores.len() < 3 {
             return None;
         }
-        let d = infla(dados.get(2..)?).ok()?.0;
         let passo = (canais * bits as usize).div_ceil(8);
+        let partes: &[[usize; 4]] = if tranca == 1 { &[[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] } else { &[[0, 0, 1, 1]] };
+        let lado = |[x0, y0, dx, dy]: &[usize; 4]| (l.saturating_sub(*x0).div_ceil(*dx), a.saturating_sub(*y0).div_ceil(*dy));
+        // o tamanho certo dos dados, antes de abrir e de guardar lugar para os pontos
+        let certo: usize = partes.iter().map(lado).filter(|(pl, _)| *pl > 0).map(|(pl, pa)| pa * (1 + (pl * canais * bits as usize).div_ceil(8))).sum();
+        let d = infla_ate(dados.get(2..)?, certo).ok()?.0;
+        if d.len() < certo {
+            return None;
+        }
         let mut o = vec![0u8; l * a * 4];
         let mut p = 0;
-        let partes: &[[usize; 4]] = if tranca == 1 { &[[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] } else { &[[0, 0, 1, 1]] };
-        for [x0, y0, dx, dy] in partes {
-            let (pl, pa) = (l.saturating_sub(*x0).div_ceil(*dx), a.saturating_sub(*y0).div_ceil(*dy));
+        for q in partes {
+            let ([x0, y0, dx, dy], (pl, pa)) = (q, lado(q));
             if pl == 0 || pa == 0 {
                 continue;
             }

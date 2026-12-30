@@ -1,0 +1,10 @@
+limite ab ab
+depois abz
+na mesma tela um | Xmeu bem
+no vazio false
+depois do vazio Yola meu bem
+palavra Zbem
+tres ok
+dois
+um ok
+erros java.lang.IllegalStateException: x

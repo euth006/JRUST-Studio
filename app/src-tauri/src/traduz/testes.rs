@@ -790,6 +790,17 @@ fn lista_que_rola_e_campo_de_texto() {
     assert_eq!([estado(&c, "m.Rolo"), estado(&c, "m.Busca")], ["toda"; 2], "{c:#?}");
 }
 #[test]
+fn campos_cliques_e_trabalhos_como_no_minecraft() {
+    let (s, _) = roda("campos", &[("m.Meu", MOD), ("m.Botao", BOTAO), ("m.Cor", COR), ("m.Fundo", FUNDO), ("m.Lista", LISTA)], include_str!("casos/campos.rs"));
+    // conferido lendo MouseHandler e EditBox da 26.4.1; a ordem dos trabalhos, no Java 21
+    assert_eq!(s, include_str!("casos/campos.txt").replace('\r', ""));
+}
+#[test]
+fn arquivos_grandes_nao_travam_a_leitura() {
+    let (s, _) = roda("arquivos", &[("m.Leitor", include_str!("casos/Leitor.java"))], include_str!("casos/arquivos.rs"));
+    assert_eq!(s, include_str!("casos/arquivos.txt").replace('\r', ""));
+}
+#[test]
 fn contas_mapas_filas_e_funcoes_da_biblioteca() {
     let (s, c) = roda("biblioteca", &[("m.Contas", include_str!("casos/Contas.java"))], "teste::contas::Contas::main(Vetor::de(vec![])).unwrap();");
     // contas.txt é o que o Java 21 escreve
