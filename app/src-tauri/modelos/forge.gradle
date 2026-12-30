@@ -1,0 +1,37 @@
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '[7.0.17,8)'
+}
+
+// a versão do mod fica só no mods.toml
+version = (file('src/main/resources/META-INF/mods.toml').getText('UTF-8') =~ /(?m)^\s*version\s*=\s*"([^"]+)"/)[0][1]
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(@@JAVA@@)
+
+minecraft {
+@@MAPPINGS@@    runs {
+        configureEach {
+            workingDir = layout.projectDirectory.dir('run')
+        }
+        register('client')
+        register('server') {
+            args '--nogui'
+        }
+    }
+}
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+    mavenCentral()
+}
+
+dependencies {
+    // a versão do Forge fica no gradle.properties
+    implementation minecraft.dependency("net.minecraftforge:forge:${project.forge_version}")
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}

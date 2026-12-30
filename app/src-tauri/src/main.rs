@@ -5,6 +5,7 @@ mod compila;
 mod converte;
 mod github;
 mod jogo;
+mod modelo;
 mod plugin;
 mod projeto;
 mod salvar;
@@ -137,6 +138,8 @@ fn main() {
             projeto::pr_busca,
             plugin::pl_instala,
             plugin::pl_lista,
+            plugin::pl_prontos,
+            plugin::pl_pronto,
             plugin::pl_liga,
             plugin::pl_parados,
             plugin::pl_para,

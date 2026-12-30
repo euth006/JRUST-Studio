@@ -1,0 +1,7 @@
+[campo da base, base   mei,, campo do meio mei, meio campo do meio mei,  ponta , campo da base, base  ponta ,, campo do meio ponta, meio campo do meio ponta, ponta]
+meio4base:mei 9 4 meio7[ponta10000000000]ponta:base:ponta 10000000000 2
+um, dois 1, truefalsetruefalse
+true false false false
+a;2#2.5;c;true;7; 5
+true true false 3
+cast

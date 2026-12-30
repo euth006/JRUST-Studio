@@ -1,0 +1,8 @@
+-0.0 [menos] 1
+0.0 [mais] 1
+0.25 [a] 1
+1.5 [b, c] 2
+1.75
+true false 1 true
+[-1.0, 0.0, 3.5] true false 3 3.5
+{2.0=dois, 1.0=um} nada true um 1

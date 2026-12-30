@@ -1,0 +1,64 @@
+# Cria um projeto novo de cada loader e compila de verdade, com os sites dos loaders.
+# Fica fora dos testes normais porque baixa o Minecraft e depende de sites que podem cair.
+name: Projetos novos
+
+on:
+  pull_request:
+    paths:
+      - 'app/src-tauri/modelos/**'
+      - 'app/src-tauri/src/modelo.rs'
+      - '.github/workflows/modelos.yml'
+      - '.github/testes/novo.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modelos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compilar:
+    name: ${{ matrix.loader }} ${{ matrix.mc }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { loader: fab, mc: '26.3' }
+          - { loader: fab, mc: '1.21.1' }
+          - { loader: neo, mc: '26.3' }
+          - { loader: neo, mc: '1.21.1' }
+          - { loader: forge, mc: '26.3' }
+          - { loader: forge, mc: '1.21.1' }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Só o Java 21: o 25, que o Minecraft 26 pede, tem de ser baixado pelo próprio projeto.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Guardar a compilação das dependências
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+          shared-key: modelos
+
+      - name: Montar a interface
+        working-directory: app
+        run: npm run interface
+
+      - name: Preencher o formulário Novo projeto
+        shell: bash
+        run: node .github/testes/novo.mjs ${{ matrix.loader }} ${{ matrix.mc }} "$RUNNER_TEMP/novo.json"
+
+      - name: Criar e compilar
+        shell: bash
+        working-directory: app/src-tauri
+        run: JRUST_NOVO="$RUNNER_TEMP/novo.json" cargo test --locked projeto_novo_compila_de_verdade -- --ignored --nocapture

@@ -1,0 +1,187 @@
+// Testes dos plugins que vêm com o JRUST. Rodam o programa do plugin como o app roda: evento na entrada, ações na saída.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+
+const fonte = join(import.meta.dirname, 'src-tauri/plugins');
+const { leZip, classe, simbolos } = createRequire(import.meta.url)(join(fonte, 'comum/pacote.js'));
+
+const nova = () => mkdtempSync(join(tmpdir(), 'jrust-pl-'));
+/** Monta a pasta do plugin do mesmo jeito que o app: os arquivos dele mais o pacote.js. */
+function instala(id) {
+  const p = nova();
+  cpSync(join(fonte, id), p, { recursive: true });
+  cpSync(join(fonte, 'comum/pacote.js'), join(p, 'pacote.js'));
+  return p;
+}
+function roda(plugin, evento, projeto, raiz = nova()) {
+  const env = { ...process.env, JRUST_PASTA: raiz };
+  delete env.JRUST_PROJETO;
+  if (projeto) env.JRUST_PROJETO = projeto;
+  const r = spawnSync(process.execPath, ['main.js'], { cwd: plugin, input: JSON.stringify({ evento }) + '\n', env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return { raiz, acoes: r.stdout.trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) };
+}
+const tela = r => r.acoes.find(a => a.tipo == 'tela').html;
+
+/** Um projeto como o JRUST deixa no disco: classes só no pacote, o resto também na pasta. */
+function projeto(java, soltos = {}, nome = 'Mod <b>x') {
+  const t = nova(), src = join(t, 'src'), out = join(t, 'out'), p = join(t, process.platform == 'win32' ? 'Mod' : nome);
+  for (const [n, c] of Object.entries(java)) { mkdirSync(join(src, n, '..'), { recursive: true }); writeFileSync(join(src, n), c); }
+  mkdirSync(out);
+  execFileSync('javac', ['--release', '17', '-d', out, ...Object.keys(java).map(n => join(src, n))]);
+  mkdirSync(join(p, '.jrust'), { recursive: true });
+  for (const [n, c] of Object.entries(soltos)) for (const b of [out, p]) { mkdirSync(join(b, n, '..'), { recursive: true }); writeFileSync(join(b, n), c); }
+  execFileSync('jar', ['cf', join(p, '.jrust/original.jar'), '-C', out, '.']);
+  writeFileSync(join(p, '.jrust/projeto.json'), JSON.stringify({ pacote: 'original.jar', sha: '', extraidos: Object.keys(soltos) }));
+  return p;
+}
+const exemplo = () => projeto({
+  'ex/Conta.java': 'package ex; public class Conta { public static int soma(int a, int b) { return a + b; } }',
+  'ex/Sorte.java': 'package ex; public class Sorte { int x = new java.util.Random(7).nextInt(9); String u = "https://exemplo.com/a?<i>"; Class<?> c() throws Exception { return Class.forName("ex.Conta"); } }',
+  'ex/Nativa.java': 'package ex; public class Nativa { public static native int le_a(String s, int[] v); static { System.loadLibrary("n"); } }',
+}, { 'fabric.mod.json': '{"id":"ex"}', 'natives/n.dll': 'não é uma dll' });
+
+test('o leitor de zip devolve os arquivos do pacote', () => {
+  const z = leZip(readFileSync(join(exemplo(), '.jrust/original.jar')));
+  assert.equal(z.find(e => e.n == 'fabric.mod.json').le().toString(), '{"id":"ex"}');
+  assert.ok(z.some(e => e.n == 'ex/Conta.class'));
+  assert.throws(() => leZip(Buffer.from('isto não é um zip')), /defeito/);
+});
+
+test('o leitor de classe acha nomes, textos, chamadas e métodos nativos', () => {
+  const z = leZip(readFileSync(join(exemplo(), '.jrust/original.jar')));
+  const n = classe(z.find(e => e.n == 'ex/Nativa.class').le());
+  assert.deepEqual([n.nome, n.java, n.nativos], ['ex/Nativa', 17, [['le_a', '(Ljava/lang/String;[I)I']]]);
+  assert.ok(n.refs.includes('java/lang/System.loadLibrary'));
+  assert.ok(classe(z.find(e => e.n == 'ex/Sorte.class').le()).textos.includes('https://exemplo.com/a?<i>'));
+  assert.throws(() => classe(Buffer.from('nada')), /classe/);
+});
+
+test('uma interface não entra em "Comece por estas"', () => {
+  const p = projeto({ 'ex/Contrato.java': 'package ex; public interface Contrato { int x(); }', 'ex/Conta.java': 'package ex; public class Conta { int d(int a) { return a * 2; } }' });
+  const h = tela(roda(instala('jar-to-rust'), 'analisar', p)).split('Comece por estas')[1];
+  assert.ok(h.includes('ex.Conta') && !h.includes('ex.Contrato'));
+});
+
+test('conta a dependência que só aparece no tipo de um campo ou de um método', () => {
+  const p = projeto({ 'ex/Base.java': 'package ex; public class Base { int d(int a) { return a * 2; } }', 'ex/Campo.java': 'package ex; public class Campo { Base b; int d(int a) { return a * 3; } }', 'ex/Metodo.java': 'package ex; public class Metodo { Base[] d(Base a) { return null; } }' });
+  const h = tela(roda(instala('jar-to-rust'), 'analisar', p)).split('Comece por estas')[1];
+  assert.equal(h.match(/1 classe do mod/g).length, 2);
+  assert.equal(h.match(/nenhuma outra do mod/g).length, 1);
+});
+
+test('avisa quando a ficha do projeto não abre, em vez de dizer que não há classes', () => {
+  const p = exemplo();
+  writeFileSync(join(p, '.jrust/projeto.json'), '{');
+  const h = tela(roda(instala('jar-to-rust'), 'analisar', p));
+  assert.match(h, /projeto\.json não abre/);
+});
+
+test('analisar de novo não troca os relatórios anteriores', () => {
+  const p = exemplo(), raiz = nova();
+  for (const pl of [instala('jar-to-rust'), comRea(instala('rea'), `console.log(JSON.stringify({normalized_result:{exports:[],imports:[]}}))`)]) {
+    roda(pl, 'analisar', p, raiz);
+    const g = join(raiz, 'Gerados'), n = readdirSync(g).at(-1), a = existsSync(join(g, n, 'exports-1.json')) ? join(g, n, 'exports-1.json') : join(g, n);
+    writeFileSync(a, 'minha anotação');
+    roda(pl, 'analisar', p, raiz);
+    assert.equal(readFileSync(a, 'utf8'), 'minha anotação');
+  }
+  assert.equal(readdirSync(join(raiz, 'Gerados')).length, 4);
+});
+
+test('os símbolos seguem a regra de nomes do JNI', () => {
+  assert.deepEqual(simbolos('ex/Nativa', 'le_a', '(Ljava/lang/String;[I)I'), ['Java_ex_Nativa_le_1a', 'Java_ex_Nativa_le_1a__Ljava_lang_String_2_3I']);
+  assert.equal(simbolos('a/Ação', 'x', '()V')[0], 'Java_a_A_000e7_000e3o_x');
+});
+
+test('jar-to-rust sem mod aberto pede um mod e não inventa análise', () => {
+  const pl = instala('jar-to-rust');
+  assert.match(tela(roda(pl, 'abrir')), /data-pev="analisar"/);
+  const r = roda(pl, 'analisar');
+  assert.match(tela(r), /Abra um mod/);
+  assert.ok(!existsSync(join(r.raiz, 'Gerados')));
+});
+
+test('jar-to-rust analisa o mod, escapa o que vem dele e salva o relatório', () => {
+  const p = exemplo(), r = roda(instala('jar-to-rust'), 'analisar', p), h = tela(r);
+  assert.match(h, /3 classes/);
+  assert.match(h, /Java 17/);
+  assert.match(h, /java\.util\.Random/);
+  assert.match(h, /Reflexão/);
+  assert.match(h, /Código nativo/);
+  assert.match(h, /ex\.Conta/);
+  assert.ok(h.includes('https://exemplo.com/a?&lt;i&gt;') && !h.includes('a?<i>') && !h.includes('<b>x'));
+  const md = readdirSync(join(r.raiz, 'Gerados'));
+  assert.equal(md.length, 1);
+  assert.match(readFileSync(join(r.raiz, 'Gerados', md[0]), 'utf8'), /java\.util\.Random/);
+});
+
+test('jar-to-rust diz que não há classes quando o projeto só tem código-fonte', () => {
+  const t = nova();
+  writeFileSync(join(t, 'A.java'), 'class A {}');
+  assert.match(tela(roda(instala('jar-to-rust'), 'analisar', t)), /não tem classes compiladas/);
+});
+
+test('REA não baixa nada sozinha: abre a tela com o botão e avisa se pedirem análise antes', () => {
+  const pl = instala('rea');
+  assert.match(tela(roda(pl, 'abrir')), /data-pev="baixar"/);
+  const r = roda(pl, 'analisar', exemplo());
+  assert.match(tela(r), /data-pev="baixar"/);
+  assert.ok(!existsSync(join(pl, 'dados')) && !existsSync(join(r.raiz, 'Gerados')));
+});
+
+/** Uma REA de mentira, só para o caminho do plugin: responde como a 7.2.0 respondeu nos testes com o programa real. */
+function comRea(pl, corpo) {
+  const d = join(pl, 'dados/rea-7.2.0/node_modules/rea-agents');
+  mkdirSync(join(d, 'scripts'), { recursive: true });
+  writeFileSync(join(d, 'package.json'), '{"version":"7.2.0"}');
+  writeFileSync(join(d, 'scripts/rea.mjs'), corpo);
+  return pl;
+}
+
+test('REA liga o método nativo à biblioteca e salva a evidência', () => {
+  const pl = comRea(instala('rea'), `const [c]=process.argv.slice(2);
+const r=c=='inspect-native-exports'?{artifact:{sha256:'aa'},architecture:'amd64',exports:[{name:'Java_ex_Nativa_le_1a',address:'0x10'},{name:'Java_ex_Sumiu_x',address:'0x20'}]}:{imports:[{name:'WS2_32.dll',functions:[]}]};
+console.log(JSON.stringify({normalized_result:r}));`);
+  const r = roda(pl, 'analisar', exemplo()), h = tela(r);
+  assert.match(h, /natives\/n\.dll/);
+  assert.match(h, /1 de 1/);
+  assert.match(h, /WS2_32\.dll/);
+  assert.match(h, /1 export.* sem classe/);
+  const g = join(r.raiz, 'Gerados', readdirSync(join(r.raiz, 'Gerados'))[0]);
+  assert.match(readFileSync(join(g, 'jni.tsv'), 'utf8'), /natives\/n\.dll\tex\.Nativa\tle_a\t.*\tJava_ex_Nativa_le_1a\t0x10/);
+  assert.equal(readdirSync(g).filter(f => f.endsWith('.json')).length, 2);
+  assert.deepEqual(readdirSync(join(pl, 'dados')), ['rea-7.2.0']);
+});
+
+test('REA mostra o motivo quando a biblioteca não pôde ser lida, sem contar como ligada', () => {
+  const pl = comRea(instala('rea'), `console.log(JSON.stringify({code:'unsupported_target',message:'Only PE and ELF'}));process.exit(1)`);
+  const h = tela(roda(pl, 'analisar', exemplo()));
+  assert.match(h, /não leu/);
+  assert.match(h, /Only PE and ELF/);
+  assert.doesNotMatch(h, /1 de 1/);
+});
+
+test('REA diz que não tem o que acrescentar a um mod sem bibliotecas nativas', () => {
+  const r = roda(comRea(instala('rea'), 'process.exit(9)'), 'analisar', projeto({ 'A.java': 'class A {}' }));
+  assert.match(tela(r), /não tem bibliotecas nativas/);
+  assert.ok(!existsSync(join(r.raiz, 'Gerados')));
+});
+
+// Baixa a REA de verdade (cerca de 240 MB em disco). Rode com JRUST_REA_REAL=1 e JRUST_JAR=um .jar com bibliotecas nativas.
+test('REA real', { skip: !process.env.JRUST_REA_REAL }, () => {
+  const pl = instala('rea'), p = nova();
+  assert.match(tela(roda(pl, 'baixar')), /data-pev="analisar"/);
+  mkdirSync(join(p, '.jrust'));
+  cpSync(process.env.JRUST_JAR, join(p, '.jrust/original.jar'));
+  writeFileSync(join(p, '.jrust/projeto.json'), '{"pacote":"original.jar","extraidos":[]}');
+  const r = roda(pl, 'analisar', p), g = join(r.raiz, 'Gerados');
+  console.log(readFileSync(join(g, readdirSync(g)[0], 'relatorio.md'), 'utf8'));
+  assert.match(tela(r), /\d+ de \d+/);
+  rmSync(pl, { recursive: true });
+});

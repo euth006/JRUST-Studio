@@ -1,0 +1,22 @@
+plugins {
+    id '@@LOOM@@' version '1.20.2'
+}
+
+// a versão do mod fica só no fabric.mod.json
+version = new groovy.json.JsonSlurper().parse(file('src/main/resources/fabric.mod.json')).version
+
+dependencies {
+    // as versões ficam no gradle.properties
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+@@MAPPINGS@@    @@IMPL@@ "net.fabricmc:fabric-loader:${project.loader_version}"
+    @@IMPL@@ "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
+
+java {
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = @@JAVA@@
+}

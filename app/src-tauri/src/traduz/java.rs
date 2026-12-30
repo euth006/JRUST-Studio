@@ -19,6 +19,8 @@ pub enum E {
     Bool(bool),
     Nulo,
     Este,
+    /// `Fora.this`, numa classe interna.
+    EsteDe(String),
     Nome(String),
     Campo(Box<E>, String),
     Chama(Option<Box<E>>, String, Vec<E>),
@@ -93,6 +95,8 @@ pub struct Campo {
     pub valor: Option<E>,
     pub estatico: bool,
     pub fim: bool,
+    /// O Gson não o guarda com o próprio nome: é `transient` ou tem anotação.
+    pub fora_do_json: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +107,9 @@ pub struct Metodo {
     pub volta: TipoJ,
     pub params: Vec<(TipoJ, String)>,
     pub estatico: bool,
+    pub privado: bool,
+    /// O último parâmetro é `T...`.
+    pub varia: bool,
     pub corpo: Option<Vec<S>>,
 }
 
@@ -114,12 +121,24 @@ pub struct Classe {
     pub mae: Option<TipoJ>,
     pub interfaces: Vec<TipoJ>,
     pub partes: Vec<(TipoJ, String)>,
-    /// Constantes do enum: nome e se ela tem argumentos ou corpo.
-    pub constantes: Vec<(String, bool)>,
+    pub constantes: Vec<Constante>,
     pub campos: Vec<Campo>,
     pub metodos: Vec<Metodo>,
     pub internas: Vec<Classe>,
     pub bloco_estatico: bool,
+    pub abstrata: bool,
+    /// Classe de dentro sem `static`: guarda o objeto de fora.
+    pub interna: bool,
+    /// Tem a anotação `@Mod`: é por ela que o jogo começa o mod.
+    pub entrada: bool,
+}
+
+/// Constante de um enum.
+#[derive(Clone, Debug)]
+pub struct Constante {
+    pub nome: String,
+    pub args: Vec<E>,
+    pub corpo: bool,
 }
 
 #[derive(Debug)]
@@ -232,7 +251,7 @@ fn fichas(t: &str) -> R<Vec<(T, usize)>> {
 }
 
 const MODS: &[&str] = &["public", "protected", "private", "static", "final", "abstract", "native", "synchronized", "transient", "volatile", "strictfp", "default", "sealed", "non"];
-const PRIMS: &[&str] = &["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"];
+pub const PRIMS: &[&str] = &["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"];
 
 /// Um dentro do outro. Cada nível gasta pilha, aqui e em `rust.rs`.
 const NIVEIS: usize = 1000;
@@ -350,13 +369,16 @@ impl P {
         Ok(n)
     }
 
-    /// Pula anotações e devolve os modificadores.
+    /// Pula anotações e devolve os modificadores. Das anotações, só `@Mod` interessa.
     fn mods(&mut self) -> R<Vec<String>> {
         let mut v = vec![];
         loop {
             if self.eh_op(0, "@") && !self.eh_id(1, "interface") {
                 self.i += 1;
-                self.pontos()?;
+                let n = self.pontos()?;
+                if ["Mod", "SerializedName", "Expose", "JsonAdapter", "Since", "Until"].contains(&n.as_str()) {
+                    v.push(format!("@{n}"));
+                }
                 if self.eh_op(0, "(") {
                     self.pula("(", ")")?;
                 }
@@ -406,7 +428,7 @@ impl P {
         }
         let mut nome = self.nome()?;
         let mut args = self.args_tipo()?;
-        while self.eh_op(0, ".") && (matches!(self.ve_em(1), T::Id(_)) || self.eh_op(1, "@")) {
+        while self.eh_op(0, ".") && !self.eh_id(1, "class") && (matches!(self.ve_em(1), T::Id(_)) || self.eh_op(1, "@")) {
             self.i += 1;
             // A.@Nullable B
             self.mods()?;
@@ -416,15 +438,16 @@ impl P {
         if self.eh_op(0, "@") {
             self.mods()?;
         }
-        Ok(TipoJ { nome, args, dims: self.dims() })
+        Ok(TipoJ { nome, args, dims: self.dims()? })
     }
-    fn dims(&mut self) -> usize {
+    fn dims(&mut self) -> R<usize> {
         let mut n = 0;
         while self.eh_op(0, "[") && self.eh_op(1, "]") {
             self.i += 2;
             n += 1;
         }
-        n
+        // o limite do Java
+        if n > 255 { self.erro("vetor com mais de 255 dimensões") } else { Ok(n) }
     }
     fn args_tipo(&mut self) -> R<Vec<TipoJ>> {
         let mut v = vec![];
@@ -454,10 +477,10 @@ impl P {
         }
     }
 
-    fn classe(&mut self, _m: &[String]) -> R<Option<Classe>> {
-        self.desce(Self::classe_)
+    fn classe(&mut self, m: &[String]) -> R<Option<Classe>> {
+        self.desce(|p| p.classe_(m))
     }
-    fn classe_(&mut self) -> R<Option<Classe>> {
+    fn classe_(&mut self, m: &[String]) -> R<Option<Classe>> {
         let especie = if self.eh_id(0, "class") {
             Especie::Classe
         } else if self.eh_id(0, "interface") {
@@ -477,9 +500,9 @@ impl P {
         if generica {
             self.pula("<", ">")?;
         }
-        let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false };
+        let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
         if especie == Especie::Record {
-            c.partes = self.params()?;
+            c.partes = self.params()?.0;
         }
         if self.id("extends") {
             if especie == Especie::Interface { c.interfaces = self.tipos()? } else { c.mae = Some(self.tipo()?) }
@@ -495,14 +518,12 @@ impl P {
             while matches!(self.ve(), T::Id(_)) || self.eh_op(0, "@") {
                 self.mods()?;
                 let n = self.nome()?;
-                let extra = self.eh_op(0, "(") || self.eh_op(0, "{");
-                if self.eh_op(0, "(") {
-                    self.pula("(", ")")?;
-                }
-                if self.eh_op(0, "{") {
+                let args = if self.eh_op(0, "(") { self.args()? } else { vec![] };
+                let corpo = self.eh_op(0, "{");
+                if corpo {
                     self.pula("{", "}")?;
                 }
-                c.constantes.push((n, extra));
+                c.constantes.push(Constante { nome: n, args, corpo });
                 if !self.op(",") {
                     break;
                 }
@@ -526,22 +547,23 @@ impl P {
         }
         Ok(v)
     }
-    fn params(&mut self) -> R<Vec<(TipoJ, String)>> {
+    fn params(&mut self) -> R<(Vec<(TipoJ, String)>, bool)> {
         self.quer("(")?;
-        let mut v = vec![];
+        let (mut v, mut varia) = (vec![], false);
         while !self.op(")") {
             let mut t = self.tipo()?;
             if self.op("...") {
+                varia = true;
                 t.dims += 1;
             }
             let n = self.nome()?;
-            t.dims += self.dims();
+            t.dims += self.dims()?;
             v.push((t, n));
             if !self.eh_op(0, ")") {
                 self.quer(",")?;
             }
         }
-        Ok(v)
+        Ok((v, varia))
     }
     fn membro(&mut self, c: &mut Classe) -> R<()> {
         let m = self.mods()?;
@@ -553,7 +575,8 @@ impl P {
             c.bloco_estatico = true;
             return self.pula("{", "}");
         }
-        if let Some(i) = self.classe(&m)? {
+        if let Some(mut i) = self.classe(&m)? {
+            i.interna &= c.especie != Especie::Interface;
             c.internas.push(i);
             return Ok(());
         }
@@ -566,7 +589,7 @@ impl P {
             self.i += 1;
             // construtor compacto do record: os campos recebem os parâmetros no fim
             let compacto = self.eh_op(0, "{");
-            let params = if compacto { c.partes.clone() } else { self.params()? };
+            let (params, varia) = if compacto { (c.partes.clone(), false) } else { self.params()? };
             if self.id("throws") {
                 self.tipos()?;
             }
@@ -574,26 +597,26 @@ impl P {
             if compacto {
                 corpo.extend(params.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))));
             }
-            c.metodos.push(Metodo { nome: String::new(), generico, volta: vazio, params, estatico: false, corpo: Some(corpo) });
+            c.metodos.push(Metodo { nome: String::new(), generico, volta: vazio, params, estatico: false, privado: tem("private"), varia, corpo: Some(corpo) });
             return Ok(());
         }
         let tipo = self.tipo()?;
         let nome = self.nome()?;
         if self.eh_op(0, "(") {
-            let params = self.params()?;
+            let (params, varia) = self.params()?;
             if self.id("throws") {
                 self.tipos()?;
             }
             let corpo = if self.op(";") { None } else { Some(self.bloco()?) };
-            c.metodos.push(Metodo { nome, generico, volta: tipo, params, estatico: tem("static"), corpo });
+            c.metodos.push(Metodo { nome, generico, volta: tipo, params, estatico: tem("static"), privado: tem("private"), varia, corpo });
             return Ok(());
         }
         let (mut nome, i) = (nome, c.especie == Especie::Interface);
         loop {
             let mut t = tipo.clone();
-            t.dims += self.dims();
+            t.dims += self.dims()?;
             let valor = if self.op("=") { Some(self.valor(&t)?) } else { None };
-            c.campos.push(Campo { nome, tipo: t, valor, estatico: tem("static") || i, fim: tem("final") || i });
+            c.campos.push(Campo { nome, tipo: t, valor, estatico: tem("static") || i, fim: tem("final") || i, fora_do_json: tem("transient") || m.iter().any(|x| x.starts_with('@')) });
             if !self.op(",") {
                 break;
             }
@@ -645,7 +668,7 @@ impl P {
         loop {
             let n = self.nome()?;
             let mut u = t.clone();
-            u.dims += self.dims();
+            u.dims += self.dims()?;
             let e = if self.op("=") { Some(self.valor(&u)?) } else { None };
             v.push(S::Local(u, n, e));
             if !self.op(",") {
@@ -768,9 +791,14 @@ impl P {
                 S::Escolhe(e, self.casos()?)
             }
             "synchronized" if self.eh_op(0, "(") => {
-                self.entre()?;
-                self.bloco()?;
-                S::Fora("synchronized".into())
+                // o mod convertido roda numa linha só: a tranca nunca está ocupada
+                match self.entre()? {
+                    E::Nome(_) | E::Este | E::ClasseDe(_) | E::Campo(..) => S::Bloco(self.bloco()?),
+                    _ => {
+                        self.bloco()?;
+                        S::Fora("synchronized num objeto que acabou de ser calculado".into())
+                    }
+                }
             }
             "assert" => {
                 // o jogo roda com as conferências desligadas: a condição nem é calculada
@@ -1008,7 +1036,8 @@ impl P {
                 e = if self.eh_op(0, "(") {
                     E::Chama(Some(Box::new(e)), n, self.args()?)
                 } else if n == "this" {
-                    E::Este
+                    let (E::Nome(f) | E::Campo(_, f)) = e else { return self.erro("this de algo que não é uma classe") };
+                    E::EsteDe(f)
                 } else {
                     E::Campo(Box::new(e), n)
                 };
@@ -1092,7 +1121,7 @@ impl P {
                             d.push(self.expr()?);
                             self.quer("]")?;
                         }
-                        t.dims = self.dims();
+                        t.dims = self.dims()?;
                         if d.is_empty() {
                             t.dims -= 1;
                             return Ok(E::NovoVetor(t, d, Some(self.chaves()?)));

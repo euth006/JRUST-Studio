@@ -1,0 +1,2 @@
+# Os scripts dos projetos novos entram no app byte a byte: o gradlew para de funcionar com fim de linha do Windows.
+app/src-tauri/modelos/** -text

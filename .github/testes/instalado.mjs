@@ -1,6 +1,6 @@
 // Usa a janela do app instalado: abre um mod, converte para Rust, compila um projeto e guarda as telas.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const espera = ms => new Promise(r => setTimeout(r, ms));
@@ -40,6 +40,10 @@ const tela = async nome => {
 };
 await cdp('Runtime.enable');
 await ate('a interface carregou', `typeof GHI == 'function' && typeof V == 'object'`);
+
+// vídeos e fotos ficam em arquivos ao lado da página, e a segurança do app precisa deixar abrir
+await ate('o vídeo da entrada abriu', `$$('#lgv video').length==2&&$$('#lgv video').every(v=>v.readyState>=2)`);
+for (const f of ['estrada', 'lago', 'costa', 'padrao']) confere(await js(`poeFundo('${f}')`), 'o fundo ' + f + ' abre');
 
 // a versão que a tela mostra
 await js(`go('ajustes')`);
@@ -117,6 +121,21 @@ confere(c.codigo == 0, 'o projeto corrigido compilou');
 await js(`document.querySelector('#dlg')?.close?.(); go('modr')`);
 await espera(800);
 await tela('projeto');
+
+// as notas ficam na pasta de cada projeto e não passam de um para o outro
+await js(`go('notas'); $('#ntx').value='nota do projeto Cargo'; $('#ntx').dispatchEvent(new Event('input',{bubbles:true}))`);
+const outro = await js(`GHI('pr_lista').then(l=>{PR.l=l;return l.projetos.find(p=>p.id!=PR.a.id).id})`);
+await js(`void abreP(achaP(${JSON.stringify(outro)}))`);
+await ate('o outro projeto abriu', `PR.a?.id==${JSON.stringify(outro)}&&dados?.id==PR.a.id`);
+confere(JSON.parse(readFileSync(join(pasta, '.jrust/notas.json'), 'utf8')).n[0].x == 'nota do projeto Cargo', 'trocar de projeto gravou a nota na pasta');
+confere(await js(`!NT.some(x=>x.x.includes('Cargo'))`), 'a nota não apareceu no outro projeto');
+
+// os plugins que vêm com o app
+await js(`tab.plu=1; go('plugins')`);
+confere(await js(`$$('[data-prn]').length`) == 2, 'os dois plugins prontos aparecem');
+await js(`$('[data-prn="jar-to-rust"]').click()`);
+await ate('o jar-to-rust foi instalado desligado', `PLR.some(p=>p.id=='jar-to-rust'&&!p.on)`);
+await tela('plugins');
 
 confere(!falhas.length, 'nenhum erro na interface ' + falhas.join('\n'));
 ws.close();

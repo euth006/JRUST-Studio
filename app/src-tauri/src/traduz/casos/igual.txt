@@ -1,0 +1,6 @@
+true false false false true false true
+Ana tem 3 de true; x; molde ruim: %s %s; molde ruim: %d%%; 1.01|    7|b   |00042|7; molde ruim: %q
+k(%s tem %d de %s) '' false
+2 truefalse 223 2
+true false
+0 a,1 a-b-2 x+y+z+3 0 6

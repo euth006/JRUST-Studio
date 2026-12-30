@@ -1,5 +1,5 @@
 //! Leva o conteúdo de um mod Java para um pacote do Horizon (.hmod): recursos, dados e blocos e itens simples.
-//! Código Java nunca entra no pacote nem é lido aqui. O que ficou de fora sai no relatório, com o motivo.
+//! Código Java nunca entra no pacote nem é lido aqui; o Rust que saiu dele entra por `com_codigo`. O que ficou de fora sai no relatório, com o motivo.
 
 use crate::github::R;
 use serde_json::Value;
@@ -30,6 +30,36 @@ impl Saida {
     }
 }
 
+/// A versão do Horizon para a qual o código é compilado, e a do Minecraft que ela roda.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Alvo {
+    pub jogo: String,
+    horizon: String,
+    mixins: String,
+}
+impl Alvo {
+    /// A mais nova quando este JRUST foi feito. Só vale sem internet.
+    pub fn de_reserva() -> Alvo {
+        Alvo { jogo: "26.4.1".into(), horizon: "fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6".into(), mixins: "4b21053b491513f3991272cca1898e39889de06c".into() }
+    }
+    /// Lê o `sdk.json` que o Horizon publica com cada versão.
+    pub fn le(v: &Value) -> Option<Alvo> {
+        let hash = |v: &Value| v.as_str().filter(|x| x.len() == 40 && x.bytes().all(|b| b.is_ascii_hexdigit())).map(String::from);
+        let jogo = v["build"]["game"].as_str().filter(|x| !x.is_empty() && x.len() < 40 && x.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)))?;
+        Some(Alvo { jogo: jogo.into(), horizon: hash(&v["build"]["commit"])?, mixins: hash(&v["mixins"]["rev"])? })
+    }
+}
+/// Junta ao pacote o código em Rust e diz para qual versão ele é.
+pub(crate) fn com_codigo(s: &mut Saida, codigo: BTreeMap<String, String>, a: &Alvo) -> R<()> {
+    let m = s.arquivos.get("horizon-mod.toml").and_then(|b| std::str::from_utf8(b).ok()).ok_or("Sem horizon-mod.toml")?;
+    let mut m: toml::Table = toml::from_str(m).map_err(|e| e.to_string())?;
+    let n: toml::Table = [("game", &a.jogo), ("horizon", &a.horizon), ("mixins", &a.mixins)].into_iter().map(|(k, x)| (k.to_string(), x.as_str().into())).collect();
+    m.insert("native".into(), n.into());
+    s.arquivos.insert("horizon-mod.toml".into(), toml::to_string(&m).map_err(|e| e.to_string())?.into_bytes());
+    s.arquivos.extend(codigo.into_iter().map(|(n, t)| (n, t.into_bytes())));
+    Ok(())
+}
+
 /// Limites do Horizon para o conteúdo de um mod.
 pub(crate) const MAX_ARQ: u64 = 16 << 20;
 pub(crate) const MAX_TUDO: usize = 512 << 20;
@@ -52,7 +82,7 @@ fn executavel(c: &str, b: &[u8]) -> bool {
 }
 
 /// O mod foi feito para uma versão do jogo com os formatos de dados atuais?
-fn dados_atuais(mc: &str) -> bool {
+pub(crate) fn dados_atuais(mc: &str) -> bool {
     let ini = mc.trim_start_matches(|c: char| !c.is_ascii_digit());
     let mut n = ini.split(|c: char| !c.is_ascii_digit()).map(|x| x.parse::<u32>().unwrap_or(0));
     (n.next().unwrap_or(0), n.next().unwrap_or(0)) >= DADOS_DE
@@ -327,6 +357,21 @@ mod testes {
         assert_eq!(m["authors"], toml::Value::from(vec!["Ana", "Beto"]));
         assert_eq!(m["capabilities"], toml::Value::from(vec!["registries"]));
         assert_eq!((m["ported_from"]["id"].as_str(), m["ported_from"]["url"].as_str()), (Some("rubi"), Some("https://exemplo.com/rubi")));
+    }
+
+    #[test]
+    fn codigo_entra_com_a_versao_do_horizon_no_manifesto() {
+        let v = json!({ "build": { "commit": "a".repeat(40), "game": "26.5" }, "mixins": { "rev": "b".repeat(40) } });
+        let a = Alvo::le(&v).unwrap();
+        let mut s = faz("[26.3]", &[("assets/rubi/lang/en_us.json", "{}")]);
+        com_codigo(&mut s, [("src/lib.rs".to_string(), "// oi".to_string())].into(), &a).unwrap();
+        let m = manifesto(&s);
+        assert_eq!((m["native"]["game"].as_str(), m["native"]["horizon"].as_str(), m["native"]["mixins"].as_str()), (Some("26.5"), Some(&*"a".repeat(40)), Some(&*"b".repeat(40))));
+        assert_eq!((m["id"].as_str(), s.arquivos["src/lib.rs"].as_slice()), (Some("rubi"), &b"// oi"[..]));
+        // resposta estranha não vira versão
+        for ruim in [json!({}), json!({ "build": { "commit": "x", "game": "26.5" }, "mixins": { "rev": "b".repeat(40) } }), json!({ "build": { "commit": "a".repeat(40), "game": "26\n5" }, "mixins": { "rev": "b".repeat(40) } })] {
+            assert_eq!(Alvo::le(&ruim), None);
+        }
     }
 
     #[test]

@@ -1,0 +1,135 @@
+C 5 2 45 14 -6250336
+C 6 3 44 13 -16777216
+T busca|9 4 -65536 true
+K 5 20 115 70
+TF ana|6500 22000 2000 -1 true
+TF bia|6500 37000 2000 -3 true
+TF caio|6500 52000 2000 -3 true
+TF davi|6500 67000 2000 -3 true
+S
+C 109 20 115 52 -2
+T falhou0.0|60 2 -1 true
+--
+true
+C 5 2 45 14 -6250336
+C 6 3 44 13 -16777216
+T busca|9 4 -65536 true
+K 5 20 115 70
+TF bia|6500 15000 2000 -3 true
+TF caio|6500 30000 2000 -3 true
+TF davi|6500 45000 2000 -3 true
+TF eva|6500 60000 2000 -3 true
+S
+C 109 25 115 57 -1
+T falhou22.5|60 2 -1 true
+--
+C 5 2 45 14 -6250336
+C 6 3 44 13 -16777216
+T busca|9 4 -65536 true
+K 5 20 115 70
+TF bia|6500 15000 2000 -3 true
+TF caio|6500 30000 2000 -3 true
+TF davi|6500 45000 2000 -3 true
+TF eva|6500 60000 2000 -3 true
+S
+C 109 25 115 57 -2
+T caio1false22.5|60 2 -1 true
+--
+C 5 2 45 14 -6250336
+C 6 3 44 13 -16777216
+T busca|9 4 -65536 true
+K 5 20 115 70
+TF eva|6500 19000 2000 -3 true
+TF fabio|6500 34000 2000 -3 true
+TF gabi|6500 49000 2000 -3 true
+TF hugo|6500 64000 2000 -3 true
+S
+C 109 35 115 67 -2
+T caio1false63.61111111111111|60 2 -1 true
+--
+C 5 2 45 14 -6250336
+C 6 3 44 13 -16777216
+T busca|9 4 -65536 true
+K 5 20 115 70
+TF eva|6500 19000 2000 -3 true
+TF fabio|6500 34000 2000 -3 true
+TF gabi|6500 49000 2000 -3 true
+TF hugo|6500 64000 2000 -3 true
+S
+C 109 35 115 67 -2
+T caio1false63.61111111111111|60 2 -1 true
+--
+C 5 2 45 14 -1
+C 6 3 44 13 -16777216
+T ab io|9 4 -2039584 true
+T _|40 4 -2039584 true
+K 5 20 115 70
+S
+T caio1false0.0|60 2 -1 true
+--
+C 5 2 45 14 -1
+C 6 3 44 13 -16777216
+T ab |9 4 -2039584 true
+T _|28 4 -2039584 true
+K 5 20 115 70
+S
+T caio1false0.0|60 2 -1 true
+--
+C 5 2 45 14 -1
+C 6 3 44 13 -16777216
+T ab|9 4 -2039584 true
+T  |21 4 -2039584 true
+C 21 3 26 14 -2147483393
+C 21 3 22 14 -2039584
+K 5 20 115 70
+S
+T caio1false0.0|60 2 -1 true
+--
+C 5 2 45 14 -1
+C 6 3 44 13 -16777216
+T ab|9 4 -2039584 true
+K 5 20 115 70
+S
+T caio1false0.0|60 2 -1 true
+--
+C 5 2 45 14 -1
+C 6 3 44 13 -16777216
+T a|9 4 -2039584 true
+E
+K 5 20 115 70
+TF ana|6500 22000 2000 -3 true
+TF bia|6500 37000 2000 -3 true
+TF caio|6500 52000 2000 -3 true
+TF davi|6500 67000 2000 -3 true
+S
+C 109 20 115 52 -2
+T caio1false0.0|60 2 -1 true
+--
+C 5 2 45 14 -1
+C 6 3 44 13 -16777216
+T efghi|9 4 -2039584 true
+K 5 20 115 70
+S
+T caio1false0.0|60 2 -1 true
+--
+C 5 2 45 14 -1
+C 6 3 44 13 -16777216
+T |9 4 -2039584 true
+T abcde|9 4 -2039584 true
+K 5 20 115 70
+S
+T caio1false0.0|60 2 -1 true
+--
+false
+C 5 2 45 14 -6250336
+C 6 3 44 13 -16777216
+T busca|9 4 -65536 true
+K 5 20 115 70
+TF ana|6500 22000 2000 -3 true
+TF bia|6500 37000 2000 -3 true
+TF caio|6500 52000 2000 -3 true
+TF davi|6500 67000 2000 -3 true
+S
+C 109 20 115 52 -2
+T caio1false0.0|60 2 -1 true
+--

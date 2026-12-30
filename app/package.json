@@ -6,7 +6,9 @@
   "scripts": {
     "interface": "node monta-interface.mjs",
     "abrir": "npm run interface && tauri dev",
-    "instalador": "npm run interface && tauri build"
+    "instalador": "npm run interface && tauri build",
+    "telas:montar": "node monta-telas.mjs",
+    "telas": "node --test telas.test.mjs"
   },
   "devDependencies": { "@tauri-apps/cli": "^2.13.1" }
 }

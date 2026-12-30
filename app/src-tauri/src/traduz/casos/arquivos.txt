@@ -1,0 +1,12 @@
+listas 60000 a tempo
+chaves Ok(60000) a tempo
+tabelas Ok(60000) a tempo
+repetida Err("com.electronwill.nightconfig.core.io.ParsingException: Entry a already defined")
+fundo bom Ok(1)
+fundo demais true true true
+no limite true true
+blocos 0 a tempo
+certa [7, 7, 7, 255, 9, 9, 9, 255]
+sobra pouco true
+sobra muito true true
+falta false
