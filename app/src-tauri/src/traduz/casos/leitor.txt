@@ -1,0 +1,18 @@
+um/Ana, Zé/falta;doistrue,trêsnada,dois/ninguém/falta;179|p/ 0;p/q.txt 3;|1.2.3|3x2|true
+erro
+{
+  "nomes": [
+    "b",
+    "a\u003cé"
+  ],
+  "liga": false
+}
+{
+  "nomes": [
+    "um"
+  ],
+  "liga": true
+}nulojson ruimjson ruim{
+  "nomes": [],
+  "liga": true
+}

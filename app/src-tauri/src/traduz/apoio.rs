@@ -44,6 +44,16 @@ const MAES: &[(&str, &str)] = &[
     ("java.io.UncheckedIOException", "java.lang.RuntimeException"),
     ("java.io.IOException", "java.lang.Exception"),
     ("java.io.FileNotFoundException", "java.io.IOException"),
+    ("java.io.EOFException", "java.io.IOException"),
+    ("java.util.zip.ZipException", "java.io.IOException"),
+    ("java.lang.ClassCastException", "java.lang.RuntimeException"),
+    ("java.util.concurrent.CompletionException", "java.lang.RuntimeException"),
+    ("java.lang.Error", "java.lang.Throwable"),
+    ("java.lang.StackOverflowError", "java.lang.Error"),
+    ("java.lang.OutOfMemoryError", "java.lang.Error"),
+    ("com.google.gson.JsonParseException", "java.lang.RuntimeException"),
+    ("com.google.gson.JsonSyntaxException", "com.google.gson.JsonParseException"),
+    ("com.electronwill.nightconfig.core.io.ParsingException", "java.lang.RuntimeException"),
     ("java.nio.charset.CharacterCodingException", "java.io.IOException"),
     ("java.nio.charset.MalformedInputException", "java.nio.charset.CharacterCodingException"),
     ("java.nio.file.FileSystemException", "java.io.IOException"),
@@ -84,6 +94,11 @@ impl Ex {
 pub fn nulo() -> Ex {
     Ex::nova("java.lang.NullPointerException", None)
 }
+/// Trecho do mod que o tradutor não soube levar. Nenhum `catch` do Java segura.
+pub const NAO_CONVERTIDO: &str = "jrust.NaoConvertido";
+pub fn nao_convertido(motivo: &str) -> Ex {
+    Ex::nova(NAO_CONVERTIDO, Some(motivo.into()))
+}
 fn indice(i: i32, n: usize) -> Ex {
     Ex::nova("java.lang.ArrayIndexOutOfBoundsException", Some(format!("Index {i} out of bounds for length {n}")))
 }
@@ -104,6 +119,30 @@ pub fn valor_de<T: Clone>(c: &RefCell<T>) -> T {
 /// `orElse`: o outro valor é calculado sempre, e depois do primeiro.
 pub fn ou<T>(x: Option<T>, outro: T) -> T {
     x.unwrap_or(outro)
+}
+/// A pasta do Java do computador, ou texto vazio quando não há uma.
+pub fn java_home() -> String {
+    std::env::var("JAVA_HOME").unwrap_or_default()
+}
+pub fn latin1(b: Vec<u8>) -> String {
+    b.into_iter().map(char::from).collect()
+}
+/// Uma exceção e as causas dela, uma por linha, para o registro.
+pub fn pilha(e: &Option<Ex>) -> String {
+    let (mut o, mut e) = (String::new(), e.as_ref());
+    let mut antes = "\n";
+    while let Some(x) = e {
+        o += &format!("{antes}{}", x.texto());
+        (antes, e) = ("\nCaused by: ", x.causa.as_deref());
+    }
+    o
+}
+/// `==` entre objetos: olha se é o mesmo, e não se é igual.
+pub fn mesmo<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 /// `Thread.sleep`.
 pub fn dorme(ms: i64) -> J<()> {
@@ -144,6 +183,42 @@ impl Texto for u16 {
     fn texto(&self) -> String {
         String::from_utf16_lossy(&[*self])
     }
+}
+/// `String.CASE_INSENSITIVE_ORDER`.
+pub fn sem_caixa(a: &str, b: &str) -> Ordering {
+    let um = |c: char| {
+        // troca de letra só quando dá uma letra só, como no Java
+        let c = Some(c.to_uppercase()).filter(|x| x.len() == 1).and_then(|mut x| x.next()).unwrap_or(c);
+        Some(c.to_lowercase()).filter(|x| x.len() == 1).and_then(|mut x| x.next()).unwrap_or(c)
+    };
+    a.chars().map(um).cmp(b.chars().map(um))
+}
+/// `%.nf` do `String.format`: arredonda os algarismos que o Java mostra, com 5 para cima.
+pub fn decimal(v: f64, n: usize) -> String {
+    if !v.is_finite() {
+        return v.texto();
+    }
+    let t = format!("{:e}", v.abs());
+    let (m, e) = t.split_once('e').unwrap_or((&t, "0"));
+    let mut d: Vec<u8> = m.bytes().filter(|c| *c != b'.').collect();
+    let k = e.parse::<i64>().unwrap_or(0) + 1 + n as i64;
+    let sobe = k >= 0 && d.get(k as usize).is_some_and(|c| *c >= b'5');
+    d.resize(k.max(0) as usize, b'0');
+    if sobe {
+        match d.iter().rposition(|c| *c != b'9') {
+            Some(i) => {
+                d[i] += 1;
+                d[i + 1..].fill(b'0');
+            }
+            None => {
+                d.fill(b'0');
+                d.insert(0, b'1');
+            }
+        }
+    }
+    let s = format!("{:0>1$}", String::from_utf8_lossy(&d), n + 1);
+    let (a, b) = s.split_at(s.len() - n);
+    format!("{}{a}{}{b}", if v.is_sign_negative() { "-" } else { "" }, if n > 0 { "." } else { "" })
 }
 fn real(t: String, v: f64) -> String {
     if v.is_nan() {
@@ -209,6 +284,18 @@ pub fn divide_i64(a: i64, b: i64) -> J<i64> {
 }
 pub fn resto_i64(a: i64, b: i64) -> J<i64> {
     if b == 0 { Err(Ex::nova("java.lang.ArithmeticException", Some("/ by zero".into()))) } else { Ok(a.wrapping_rem(b)) }
+}
+/// `Math.clamp` de números inteiros.
+pub fn limita(v: i64, a: i32, b: i32) -> J<i32> {
+    if a > b {
+        return Err(Ex::nova("java.lang.IllegalArgumentException", Some(format!("{a} > {b}"))));
+    }
+    Ok(v.clamp(a as i64, b as i64) as i32)
+}
+/// `Math.round`: o meio sempre sobe.
+pub fn arredonda(x: f64) -> i64 {
+    let f = x.floor();
+    (if x - f >= 0.5 { f + 1.0 } else { f }) as i64
 }
 pub fn le_numero<T: std::str::FromStr>(s: &str) -> J<T> {
     // o Java aceita "+5", e o Rust também; os dois recusam espaços
@@ -721,8 +808,35 @@ impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
     pub fn tam(&self) -> i32 {
         self.v.borrow().0.len() as i32
     }
+    pub fn pares(&self) -> Vec<(K, V)> {
+        let s = self.v.borrow();
+        s.0.iter().filter_map(|k| Some((k.clone(), s.1.get(k)?.clone()))).collect()
+    }
+    pub fn limpa(&self) -> J<()> {
+        self.solto()?;
+        *self.v.borrow_mut() = (vec![], HashMap::new());
+        Ok(())
+    }
     pub fn chaves(&self) -> Conjunto<K> {
         Conjunto::fixo(self.v.borrow().0.clone())
+    }
+}
+
+/// Números que `sum` soma, dando a volta como no Java.
+pub trait Somavel: Sized {
+    const ZERO: Self;
+    fn mais(self, o: Self) -> Self;
+}
+impl Somavel for i32 {
+    const ZERO: i32 = 0;
+    fn mais(self, o: i32) -> i32 {
+        self.wrapping_add(o)
+    }
+}
+impl Somavel for i64 {
+    const ZERO: i64 = 0;
+    fn mais(self, o: i64) -> i64 {
+        self.wrapping_add(o)
     }
 }
 
@@ -765,6 +879,12 @@ impl<'a, T: Clone + 'a> Fluxo<'a, T> {
     pub fn primeiro(mut self) -> J<Option<T>> {
         self.0.next().transpose()
     }
+    pub fn soma(self) -> J<T>
+    where
+        T: Somavel,
+    {
+        Ok(self.itens()?.into_iter().fold(T::ZERO, T::mais))
+    }
     pub fn conta(self) -> J<i64> {
         self.itens().map(|v| v.len() as i64)
     }
@@ -781,6 +901,14 @@ impl<'a, T: Clone + 'a> Fluxo<'a, T> {
         let mut v = self.itens()?;
         v.sort_by(T::ordem);
         Ok(Self::de(v))
+    }
+    pub fn ordena_por(self, mut f: impl FnMut(&T, &T) -> J<Ordering>) -> J<Self> {
+        let (mut v, mut erro) = (self.itens()?, None);
+        v.sort_by(|a, b| f(a, b).unwrap_or_else(|e| {
+            erro.get_or_insert(e);
+            Ordering::Equal
+        }));
+        erro.map_or(Ok(Self::de(v)), Err)
     }
     pub fn unicos(self) -> Self
     where
@@ -897,7 +1025,7 @@ impl Texto for Caminho {
     }
 }
 
-fn io(e: std::io::Error, p: &Caminho) -> Ex {
+pub fn io(e: std::io::Error, p: &Caminho) -> Ex {
     let c = match e.kind() {
         ErrorKind::NotFound => "java.nio.file.NoSuchFileException",
         ErrorKind::AlreadyExists => "java.nio.file.FileAlreadyExistsException",
@@ -1062,6 +1190,10 @@ struct Dentro {
 #[derive(Clone)]
 pub struct Entrada(Rc<RefCell<Dentro>>);
 impl Entrada {
+    /// `ByteArrayInputStream`.
+    pub fn de(v: Vec<u8>) -> Entrada {
+        Entrada(Rc::new(RefCell::new(Dentro { de: Box::new(std::io::Cursor::new(v)), soma: None })))
+    }
     pub fn com_soma(self, s: Soma) -> Entrada {
         Entrada(Rc::new(RefCell::new(Dentro { de: Box::new(self), soma: Some(s) })))
     }

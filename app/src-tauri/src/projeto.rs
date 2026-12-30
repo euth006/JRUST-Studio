@@ -509,14 +509,23 @@ impl Raiz {
     }
 
     /// Cria um .hmod com o que dá para levar do mod Java. Sem conteúdo para levar, não cria arquivo e só devolve o relatório.
-    fn hmod(&self, id: &str) -> R<Value> {
+    /// Com `codigo`, o pacote leva também o Rust que o tradutor gerou.
+    fn hmod(&self, id: &str, codigo: Option<(&traduz::Traduzido, &converte::Alvo)>) -> R<Value> {
         let q = self.quem(id);
         if q["loader"] == "Horizon" {
             return Err("Este mod já é do Horizon".into());
         }
-        let s = converte::converte(&q, &self.conteudo(id, converte::MAX_TUDO as u64)?)?;
+        let mut s = converte::converte(&q, &self.conteudo(id, converte::MAX_TUDO as u64)?)?;
+        let recursos = s.arquivos.keys().filter(|c| !c.starts_with("data/") && *c != "horizon-mod.toml").count();
+        let mut jogo = None;
+        if let Some((t, a)) = codigo {
+            if let Some(c) = t.para_horizon(&s.id, q["nome"].as_str().filter(|n| !n.is_empty()).unwrap_or(&s.id)) {
+                converte::com_codigo(&mut s, c, a)?;
+                jogo = Some(&a.jogo);
+            }
+        }
         let mut arquivo = None;
-        if s.tem_conteudo() {
+        if s.tem_conteudo() || jogo.is_some() {
             let pasta = self.0.join("Gerados");
             fs::create_dir_all(&pasta).map_err(e2s)?;
             let sai = (1..).map(|n| pasta.join(if n == 1 { format!("{}.hmod", s.id) } else { format!("{} {n}.hmod", s.id) })).find(|c| !c.exists()).ok_or("Sem nome livre")?;
@@ -531,7 +540,7 @@ impl Raiz {
         Ok(json!({
             "arquivo": arquivo.as_ref().map(|a| a.to_string_lossy()), "nome": arquivo.as_ref().and_then(|a| a.file_name()).map(|n| n.to_string_lossy()),
             "id": s.id, "blocos": s.blocos.len(), "itens": s.itens.len(), "dados": s.dados,
-            "recursos": s.arquivos.keys().filter(|c| !c.starts_with("data/") && *c != "horizon-mod.toml").count(),
+            "recursos": recursos, "jogo": jogo,
             "fora": s.fora.iter().take(500).collect::<Vec<_>>(), "nfora": s.fora.len(),
             "classes": s.classes.iter().take(500).collect::<Vec<_>>(), "nclasses": s.classes.len(), "avisos": s.avisos, "licenca": q["licenca"]
         }))
@@ -1031,7 +1040,7 @@ pub async fn pr_gera(id: String, raiz: State<'_, Raiz>) -> R<Value> {
 #[tauri::command]
 pub async fn pr_hmod(id: String, raiz: State<'_, Raiz>) -> R<Value> {
     let r = raiz.inner().clone();
-    fora(move || r.hmod(&id)).await
+    fora(move || r.hmod(&id, None)).await
 }
 
 /// Campos e métodos de uma classe, com o javap do JDK instalado.
@@ -1326,7 +1335,15 @@ fn confere_rust(cargo: &Path, pasta: &Path) -> R<Vec<(String, usize, String)>> {
     Ok(erros)
 }
 
-/// Converte o código do mod para um projeto Rust novo, em `Gerados`.
+/// A versão mais nova do Horizon, e do Minecraft que ela roda.
+fn alvo() -> converte::Alvo {
+    let u = "https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json";
+    let v = crate::github::agente(15).get(u).call().ok().filter(|r| r.status().as_u16() == 200).and_then(|mut r| r.body_mut().read_json::<Value>().ok());
+    v.and_then(|v| converte::Alvo::le(&v)).unwrap_or_else(converte::Alvo::de_reserva)
+}
+
+/// Converte o código do mod para um projeto Rust novo, em `Gerados`. Quando dá para começar o mod
+/// pelo código convertido, sai também um .hmod com ele.
 fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     if r.quem(id)["loader"] == "Horizon" {
         return Err("Este mod já é do Horizon".into());
@@ -1342,12 +1359,12 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     let g = r.0.join("Gerados");
     fs::create_dir_all(&g).map_err(e2s)?;
     let pasta = pasta_nova(&g, &nome)?;
-    let res = traduz::traduz(&nome, &fontes, &mut |arqs| {
+    let res = traduz::traduz(&nome, &fontes, converte::dados_atuais(q["mc"].as_str().unwrap_or("")), &mut |arqs| {
         let _ = fs::remove_dir_all(pasta.join("src"));
         traduz::grava(&pasta, arqs)?;
         confere_rust(&cargo, &pasta)
     });
-    let t = match res {
+    let mut t = match res {
         Ok(t) => t,
         Err(e) => {
             // a pasta é nova, criada agora por esta conversão
@@ -1359,9 +1376,16 @@ fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
     if let Ok(mut f) = sem_janela(std::process::Command::new(&cargo).args(["fmt", "--quiet"]).current_dir(&pasta).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())).spawn() {
         let _ = espera_fim(&mut f, 60);
     }
+    // o pacote leva o código já arrumado pelo rustfmt
+    for (n, c) in &mut t.arquivos {
+        if let Ok(x) = fs::read_to_string(pasta.join(n)) {
+            *c = x;
+        }
+    }
+    let hmod = t.tem_entrada().then(|| r.hmod(id, Some((&t, &alvo()))).unwrap_or_else(|e| json!({ "erro": e })));
     let codigo: BTreeMap<&str, String> = t.classes.iter().filter_map(|c| c["arquivo"].as_str()).filter_map(|a| Some((a, fs::read_to_string(pasta.join(a)).ok()?))).collect();
     let conta = |e: &str| t.classes.iter().filter(|c| c["estado"] == e).count();
-    Ok(json!({ "pasta": pasta.to_string_lossy(), "nome": pasta.file_name().map(|n| n.to_string_lossy()), "codigo": codigo, "toda": conta("toda"), "parte": conta("parte"), "nada": conta("nada"), "classes": t.classes }))
+    Ok(json!({ "pasta": pasta.to_string_lossy(), "nome": pasta.file_name().map(|n| n.to_string_lossy()), "codigo": codigo, "toda": conta("toda"), "parte": conta("parte"), "nada": conta("nada"), "classes": t.classes, "hmod": hmod }))
 }
 
 #[tauri::command]
@@ -1610,20 +1634,20 @@ mod testes {
         // o que foi editado no projeto vale mais que o do pacote
         let k = r.bytes(&id, "assets/rubi/lang/en_us.json").unwrap().1;
         r.grava(&id, "assets/rubi/lang/en_us.json", b"{\"a\":\"b\"}", k.as_deref(), true).unwrap();
-        let g = r.hmod(&id).unwrap();
+        let g = r.hmod(&id, None).unwrap();
         let a = g["arquivo"].as_str().unwrap();
         assert_eq!((g["nome"].as_str(), g["blocos"].as_u64(), g["nclasses"].as_u64(), g["recursos"].as_u64()), (Some("rubi.hmod"), Some(1), Some(1), Some(2)));
         assert_eq!(le(a, "assets/rubi/lang/en_us.json").unwrap(), b"{\"a\":\"b\"}");
         assert!(le(a, "rubi/Rubi.class").is_none() && le(a, "data/rubi/horizon/block/pedra.json").is_some());
-        assert_eq!(r.hmod(&id).unwrap()["nome"], "rubi 2.hmod");
+        assert_eq!(r.hmod(&id, None).unwrap()["nome"], "rubi 2.hmod");
         let h = r.abre(Path::new(a)).unwrap();
         assert_eq!((r.quem(&h)["loader"].as_str(), r.quem(&h)["id"].as_str()), (Some("Horizon"), Some("rubi")));
-        assert!(r.hmod(&h).is_err());
+        assert!(r.hmod(&h, None).is_err());
         // só código: relatório, sem arquivo
         let j = b.join("tela.jar");
         pacote(&j, &[("META-INF/neoforge.mods.toml", toml("tela").as_bytes()), ("tela/Tela.class", b"x")]);
         let id = r.abre(&j).unwrap();
-        let g = r.hmod(&id).unwrap();
+        let g = r.hmod(&id, None).unwrap();
         assert_eq!((g["arquivo"].is_null(), g["nclasses"].as_u64()), (true, Some(1)));
         assert_eq!(fs::read_dir(b.join("raiz/Gerados")).unwrap().count(), 2);
         fs::remove_dir_all(b).unwrap();
@@ -1635,7 +1659,7 @@ mod testes {
         let j = b.join("rubi.jar");
         pacote(&j, &[("META-INF/neoforge.mods.toml", b"license=\"MIT\"\n[[mods]]\nmodId=\"rubi\"\nversion=\"1.2\"\n[[dependencies.rubi]]\nmodId=\"minecraft\"\nversionRange=\"[26.3]\"\n"), ("assets/rubi/blockstates/pedra.json", br#"{"variants":{"":{"model":"rubi:block/pedra"}}}"#), ("data/rubi/horizon/block/pedra.json", br#"{"template":"minecraft:dirt"}"#), ("data/rubi/horizon/item/a.json", b"{}"), ("data/rubi/horizon/item/b.json", b"{}")]);
         let r = Raiz(b.join("raiz"));
-        let g = r.hmod(&r.abre(&j).unwrap()).unwrap();
+        let g = r.hmod(&r.abre(&j).unwrap(), None).unwrap();
         let a = g["arquivo"].as_str().unwrap();
         assert_eq!((g["dados"].as_u64(), g["recursos"].as_u64()), (Some(3), Some(1)), "{g:#}");
         // o que o autor escreveu vale mais que a declaração que o JRUST faria
@@ -1831,6 +1855,7 @@ mod testes {
         let id = r.abre(&b.join("conta.jar")).unwrap();
         let g = em_rust(&r, &id, &vf).unwrap();
         assert_eq!((g["toda"].as_u64(), g["nada"].as_u64()), (Some(3), Some(1)), "{g:#}");
+        assert!(g["hmod"].is_null(), "sem classe @Mod não há como o jogo começar o mod");
         assert!(g["classes"][3]["motivo"].as_str().unwrap().contains("JPanel"), "{g:#}");
         let p = PathBuf::from(g["pasta"].as_str().unwrap());
         assert!(fs::read_to_string(p.join("src/conta.rs")).unwrap().contains("pub fn faz(") && !p.join("target").exists());

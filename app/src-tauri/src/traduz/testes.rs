@@ -15,7 +15,7 @@ fn cargo(p: &Path, args: &[&str]) -> std::process::Output {
 fn roda(n: &str, java: &[(&str, &str)], uso: &str) -> (String, Vec<Value>) {
     let p = pasta(n);
     let fontes: Vec<_> = java.iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
-    let t = traduz("teste", &fontes, &mut |a| {
+    let t = traduz("teste", &fontes, true, &mut |a| {
         let _ = std::fs::remove_dir_all(p.join("src"));
         grava(&p, a)?;
         let o = cargo(&p, &["check", "--message-format=json", "--quiet"]);
@@ -98,12 +98,12 @@ public class B {
    public int soma(int a) { n += a; return n; }
    public void tela() { Minecraft.getInstance().stop(); }
    public void usa() { tela(); }
-   static String[] vetor(java.util.List<String> l) { return l.toArray(String[]::new); }
+   static String[] vetor(java.util.List<String> l) { return l.toArray(new String[0]); }
    B.@Nullable E nota(@Nullable String @Nullable [] x) { return null; }
    public static final class E extends java.io.IOException { E(String s) { super("ops " + s); } }
    static void erra() throws E { throw new E("x"); }
 }"#;
-    let tela = "package m; import net.minecraft.client.gui.screens.Screen; public class T extends Screen { T() { super(null); } }";
+    let tela = "package m; import net.minecraft.world.entity.Mob; public class T extends Mob { T() { super(null); } }";
     let (s, c) = roda("parte", &[("m.B", java), ("m.T", tela), ("m.Q", "package m; class Q { ??? }"), ("m.G", "package m; class G { T tela; int n() { return 1; } }")], "let b = teste::b::B::novo(); b.soma(2); println!(\"{}\", b.soma(3)); let e = teste::b::B::erra().unwrap_err(); println!(\"{} {}\", e.texto(), e.eh(\"java.io.IOException\"));");
     assert_eq!(s, "6\nm.B$E: ops x true\n");
     assert_eq!([estado(&c, "m.B"), estado(&c, "m.T"), estado(&c, "m.Q")], ["parte", "nada", "nada"]);
@@ -122,7 +122,7 @@ public class B {
 fn metodo_que_o_rust_recusa_sai_do_convertido() {
     let f = vec![("m.C".to_string(), Ok("package m; class C { static int a() { return 1; } static int b() { return a(); } }".to_string()))];
     let mut n = 0;
-    let t = traduz("teste", &f, &mut |a| {
+    let t = traduz("teste", &f, true, &mut |a| {
         n += 1;
         let s = &a["src/c.rs"];
         let l = s.lines().position(|l| l.contains("return 1;"));
@@ -135,9 +135,190 @@ fn metodo_que_o_rust_recusa_sai_do_convertido() {
     assert!(t.arquivos["src/c.rs"].contains("NÃO CONVERTIDO"));
 }
 
+const MOD: &str = r#"package m;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.KeyMapping.Category;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent.Init.Post;
+import net.neoforged.neoforge.common.NeoForge;
+@Mod("m")
+public final class Meu {
+   private static final Category CAT = new Category(Identifier.fromNamespaceAndPath("m", "main"));
+   private static final KeyMapping ABRE = new KeyMapping("key.m.abre", 14, CAT);
+   public Meu(IEventBus bus) {
+      bus.addListener(e -> { e.registerCategory(CAT); e.register(ABRE); });
+      NeoForge.EVENT_BUS.addListener(this::aoAbrir);
+      NeoForge.EVENT_BUS.addListener(this::aoTique);
+   }
+   private void aoAbrir(Post e) {
+      Screen s = e.getScreen();
+      if (s instanceof TitleScreen) {
+         e.addListener(new Botao(6, 8, Cor.ROSA, Component.translatable("m.abre"), () -> Minecraft.getInstance().gui.setScreen(new Lista(s))));
+         e.addListener(new Botao(6, 40, Cor.AZUL, Component.literal("falta"), () -> new java.util.Scanner("x").close()));
+      }
+   }
+   private void aoTique(ClientTickEvent.Post e) {
+      while (ABRE.consumeClick()) { Minecraft.getInstance().gui.setScreen(new Lista(Minecraft.getInstance().gui.screen())); }
+   }
+}
+"#;
+const BOTAO: &str = r#"package m;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.input.InputWithModifiers;
+import net.minecraft.network.chat.Component;
+class Botao extends AbstractButton {
+   private final Cor cor;
+   private final Runnable faz;
+   Botao(int x, int y, Cor cor, Component t, Runnable faz) { super(x, y, 60, 20, t); this.cor = cor; this.faz = faz; }
+   public void onPress(InputWithModifiers i) { this.faz.run(); }
+   protected void extractContents(GuiGraphicsExtractor g, int mx, int my, float a) {
+      g.fill(this.getX(), this.getY(), this.getX() + this.getWidth(), this.getY() + this.getHeight(), this.isHovered() ? -1 : this.cor.rgb);
+      g.text(Minecraft.getInstance().font, this.getMessage(), this.getX() + 2, this.getY() + 6, -1, false);
+   }
+   protected void updateWidgetNarration(NarrationElementOutput o) { this.defaultButtonNarrationText(o); }
+}
+"#;
+const COR: &str = "package m; enum Cor { ROSA(-65281, \"a|b\"), AZUL(-16776961, \"c\"); final int rgb; final String[] partes; Cor(int rgb, String t) { this.rgb = rgb; this.partes = t.split(\"\\\\|\"); } int quantas() { return this.partes.length; } }";
+const FUNDO: &str = r#"package m;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+abstract class Fundo extends Screen {
+   protected int aberturas;
+   Fundo(Component t) { super(t); }
+   protected void init() { this.aberturas++; }
+   public void extractBackground(GuiGraphicsExtractor g, int mx, int my, float a) { this.extractBlurredBackground(g); }
+}
+"#;
+const LISTA: &str = r#"package m;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+class Lista extends Fundo {
+   private final Screen pai;
+   private int rolou = 5;
+   Lista(Screen pai) { super(Component.literal("Lista")); this.pai = pai; }
+   protected void init() { super.init(); this.addRenderableWidget(new Botao(this.width - 60, 0, Cor.AZUL, Component.literal("Sair"), this::onClose)); }
+   public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float a) {
+      super.extractRenderState(g, mx, my, a);
+      g.enableScissor(0, 0, this.width, 50);
+      g.text(this.font, this.title.getString() + this.aberturas + "/" + this.rolou, 1, 2, -1);
+      g.disableScissor();
+   }
+   public boolean mouseScrolled(double x, double y, double dx, double dy) { this.rolou = Math.clamp(this.rolou - (int)Math.round(dy * 2.5), 0, 9); return true; }
+   public void onClose() { this.minecraft.gui.setScreen(this.pai); }
+}
+"#;
+
+#[test]
+fn mod_com_botao_tecla_e_tela_funciona_sem_o_jogo() {
+    let uso = r#"
+    use teste::jogo::{self, Gui, Traco};
+    use teste::cor::Cor;
+    fn comeca(e: jogo::Eventos) -> J<()> { teste::meu::Meu::novo(e); Ok(()) }
+    let teclas = jogo::liga(comeca);
+    println!("tecla {} {} {:?}", teclas[0].nome, teclas[0].tecla, teclas[0].categoria);
+    println!("enum {} {} {}", Cor::ROSA.quantas(), Cor::AZUL.quantas(), Cor::ROSA.dados().partes.itens().join("+"));
+    jogo::janela(200, 100);
+    jogo::tela_do_jogo(Some("title"));
+    jogo::tela_pronta();
+    let ver = |x, y| for t in jogo::desenha(&Gui.tela().unwrap(), x, y, 0.0) { println!("  {t:?}") };
+    ver(10, 10);
+    println!("fora {} dentro {}", jogo::clica(150.0, 50.0, 0, 0), jogo::clica(10.0, 10.0, 0, 0));
+    println!("trocou {}", jogo::troca_pedida());
+    ver(0, 0);
+    println!("rola {}", jogo::rola(1.0, 1.0, 0.0, -1.0));
+    jogo::janela(300, 100);
+    ver(299, 0);
+    jogo::tecla("key.keyboard.escape", 0);
+    println!("voltou {:?}", Gui.tela().unwrap().nativa());
+    jogo::tela_pronta();
+    jogo::clica(10.0, 45.0, 0, 0);
+    for e in jogo::erros() { println!("erro {}", e.texto()); }
+    teclas[0].clica();
+    jogo::tique();
+    println!("abriu {}", Gui.tela().unwrap().nativa().is_none());
+"#;
+    let (s, c) = roda("tela", &[("m.Meu", MOD), ("m.Botao", BOTAO), ("m.Cor", COR), ("m.Fundo", FUNDO), ("m.Lista", LISTA)], uso);
+    assert_eq!(
+        s,
+        r#"tecla key.m.abre key.keyboard.k Id("m", "main")
+enum 2 1 a+b
+  Caixa([6, 8, 66, 28], -1)
+  Texto("m.abre", [8, 14], -1, false)
+  Mao
+  Caixa([6, 40, 66, 60], -16776961)
+  Texto("falta", [8, 46], -1, false)
+fora false dentro true
+trocou true
+  Borra
+  Caixa([140, 0, 200, 20], -16776961)
+  Texto("Sair", [142, 6], -1, false)
+  Corta([0, 0, 200, 50])
+  Texto("Lista1/5", [1, 2], -1, true)
+  Solta
+rola true
+  Borra
+  Caixa([240, 0, 300, 20], -1)
+  Texto("Sair", [242, 6], -1, false)
+  Mao
+  Corta([0, 0, 300, 50])
+  Texto("Lista2/7", [1, 2], -1, true)
+  Solta
+voltou Some("title")
+erro jrust.NaoConvertido: usa new java.util.Scanner
+abriu true
+"#
+    );
+    assert_eq!((estado(&c, "m.Lista"), estado(&c, "m.Cor"), estado(&c, "m.Meu")), ("toda", "toda", "parte"));
+    let m = c.iter().find(|x| x["nome"] == "m.Meu").unwrap()["metodos"].as_array().unwrap().iter().find(|m| m["nome"] == "aoAbrir").unwrap();
+    assert_eq!(m["motivo"], "em parte: usa new java.util.Scanner");
+}
+
+/// Traduz sem compilar.
+fn so_traduz(java: &[(&str, &str)], atual: bool) -> Traduzido {
+    let f: Vec<_> = java.iter().map(|(n, t)| (n.to_string(), Ok(t.to_string()))).collect();
+    traduz("teste", &f, atual, &mut |_| Ok(vec![])).unwrap()
+}
+
+#[test]
+fn so_vai_para_o_horizon_quem_tem_por_onde_comecar() {
+    let todos = [("m.Meu", MOD), ("m.Botao", BOTAO), ("m.Cor", COR), ("m.Fundo", FUNDO), ("m.Lista", LISTA)];
+    let t = so_traduz(&todos, true);
+    let a = t.para_horizon("m", "Meu \"mod\"").unwrap();
+    assert!(a["src/lib.rs"].contains("mod_api::horizon_mod") && a["src/lib.rs"].contains(r#"const NOME: &str = "Meu \"mod\"";"#) && a["src/lib.rs"].contains("meu::Meu::novo(eventos)"));
+    assert!(a["Cargo.toml"].contains("horizon-mod-api") && a.contains_key("src/horizon.rs"));
+    // o projeto que a pessoa abre continua compilando sem o Horizon
+    assert!(!t.arquivos["Cargo.toml"].contains("horizon-mod-api") && !t.arquivos.contains_key("src/horizon.rs"));
+    assert!(!so_traduz(&todos[1..], true).tem_entrada());
+    // antes da 26.3 o número 14 era outra tecla
+    let velho = so_traduz(&todos, false);
+    assert!(velho.classes.iter().find(|c| c["nome"] == "m.Meu").unwrap().to_string().contains("tecla de antes do Minecraft 26.3"));
+}
+
+#[test]
+fn lista_nova_nao_perde_o_que_recebe() {
+    let ruim = "package m; import java.util.ArrayList; import java.util.List; class A { List<String> f() { return new ArrayList<>(new java.util.zip.ZipFile(\"x\").nada()); } static int g() { List<List<String>> l = new ArrayList<>(List.of(new ArrayList<>())); return l.size(); } }";
+    let (s, c) = roda("lista", &[("m.A", ruim)], r#"println!("{}", teste::a::A::g());"#);
+    assert_eq!(s, "1\n");
+    assert!(c[0]["metodos"].as_array().unwrap().iter().any(|m| m["nome"] == "f" && m["ok"] == false), "{c:?}");
+}
+
 /// Traduz uma classe sem chamar o Rust. Devolve o estado e o motivo.
 fn le_so(java: String) -> (String, String) {
-    let t = traduz("teste", &[("m.F".into(), Ok(java))], &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, &mut |_| Ok(vec![])).unwrap();
     (t.classes[0]["estado"].as_str().unwrap().into(), t.classes[0]["motivo"].to_string())
 }
 fn com_expr(e: &str) -> String {
@@ -341,7 +522,7 @@ public class D {
    static boolean caixas(Integer a, Integer b) { return a == b; }
    static int le(List<String> l) { int t = 0; for (String s : l.subList(0, 1)) { t += s.length(); } return t + l.subList(0, 1).size() + new ArrayList<>(l.subList(0, 1)).size(); }
 }"#;
-    let t = traduz("teste", &[("m.D".into(), Ok(java.into()))], &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.D".into(), Ok(java.into()))], true, &mut |_| Ok(vec![])).unwrap();
     let bons: Vec<&str> = t.classes[0]["metodos"].as_array().unwrap().iter().filter(|m| m["ok"] == true).map(|m| m["nome"].as_str().unwrap()).collect();
     assert_eq!(bons, ["novo", "conta", "soma", "solta", "mesma", "passa", "le", "construtor"]);
 }
@@ -361,7 +542,7 @@ Runnable q = () -> { }; int z = switch (a) { case 1, 2 -> 3; default -> { yield 
     }
     // cada List.of é lido duas vezes: sem limite, 60 níveis não terminariam
     let java = format!("package m; import java.util.List; class F {{ static void f() {{ var x = {}1{}; }} }}", "List.of(".repeat(60), ")".repeat(60));
-    let t = traduz("teste", &[("m.F".into(), Ok(java))], &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[("m.F".into(), Ok(java))], true, &mut |_| Ok(vec![])).unwrap();
     assert!(t.classes[0]["metodos"][0]["motivo"].as_str().unwrap().contains("contas demais"), "{:#?}", t.classes);
 }
 
@@ -369,7 +550,7 @@ Runnable q = () -> { }; int z = switch (a) { case 1, 2 -> 3; default -> { yield 
 fn todas_as_classes_do_arquivo_entram() {
     let f = |n: &str, t: &str| (n.to_string(), Ok(t.to_string()));
     let ab = "package m; public class A { static int a() { return B.b(); } } class B { static int b() { return 2; } } interface C { int c(); }";
-    let t = traduz("teste", &[f("m.A", ab), f("m.B", "package m; class B { static int outra() { return 3; } }")], &mut |_| Ok(vec![])).unwrap();
+    let t = traduz("teste", &[f("m.A", ab), f("m.B", "package m; class B { static int outra() { return 3; } }")], true, &mut |_| Ok(vec![])).unwrap();
     let nomes: Vec<&str> = t.classes.iter().map(|c| c["nome"].as_str().unwrap()).collect();
     assert_eq!(nomes, ["m.A", "m.B", "m.C"]);
     assert!(t.classes.iter().all(|c| c["estado"] == "toda"), "{:#?}", t.classes);
@@ -404,4 +585,206 @@ fn trim_so_tira_ate_o_espaco_comum() {
     let (s, c) = roda("trim", &[("m.A", java)], r#"println!("{:?}", teste::a::A::nome(" \t\u{0}oi eu\n ".to_string())); println!("{:?}", teste::a::A::nome("\u{2003}x\u{a0}".to_string()));"#);
     assert_eq!(estado(&c, "m.A"), "toda", "{c:#?}");
     assert_eq!(s, "\"oi eu!\"\n\"\\u{2003}x\\u{a0}!\"\n");
+}
+
+const REGRAS: &str = r#"package m;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Supplier;
+
+public final class R {
+   private static R unico;
+   static int vezes;
+   static String nota = "n";
+   private final List<String> ditos = new ArrayList<>();
+   private final Linha linha;
+   private final String fim;
+
+   R() {
+      this.ditos.add("a");
+      this.linha = new Linha(3);
+      this.fim = this.junta();
+      vezes++;
+   }
+
+   static R pega() {
+      if (unico == null) {
+         unico = new R();
+      }
+
+      return unico;
+   }
+
+   String junta() {
+      return this.ditos + "/" + this.linha.soma();
+   }
+
+   String mostra() {
+      return this.fim;
+   }
+
+   static void zera() {
+      unico = null;
+      nota += "z";
+   }
+
+   static int le(String s) throws IOException {
+      if (s.isEmpty()) {
+         throw new Vazio("nada");
+      } else {
+         return Integer.parseInt(s);
+      }
+   }
+
+   static String tenta(String s) {
+      int n;
+      String como;
+      try {
+         n = le(s);
+         como = "certo";
+      } catch (IOException | RuntimeException e) {
+         como = e instanceof Vazio v ? "vazio " + v.getMessage() : "ruim";
+         n = -1;
+      }
+
+      return como + n;
+   }
+
+   static String ordena(List<String> l) {
+      return String.join(",", l.stream().sorted(Comparator.comparing(String::length).thenComparing(x -> x, String.CASE_INSENSITIVE_ORDER).thenComparing(x -> x)).toList());
+   }
+
+   static String mapa() {
+      Map<String, Integer> m = new LinkedHashMap<>();
+      m.put("x", 1);
+      m.put("y", 2);
+      String r = "";
+
+      for (Map.Entry<String, Integer> e : m.entrySet()) {
+         r = r + e.getKey() + e.getValue();
+      }
+
+      m.clear();
+      return r + m.size();
+   }
+
+   static String nomeia(int n) {
+      String k = switch (n) {
+         case 1 -> "um";
+         case 2 -> null;
+         default -> "muitos";
+      };
+      return k == null ? "-" : k;
+   }
+
+   static String formata(double d) {
+      return String.format(Locale.ROOT, "%.1f|%.2f %s", d, d, "ok");
+   }
+
+   static String vetores(String[] v, byte[] a, byte[] b) {
+      return Arrays.stream(v).filter(x -> x.length() > 1).findFirst().orElse("nenhum") + Arrays.equals(a, b);
+   }
+
+   static String escolhe(int n) {
+      Object var10000;
+      switch (n) {
+         case 0:
+            var10000 = "zero";
+            break;
+         default:
+            var10000 = "outro";
+      }
+
+      String s = (String)var10000;
+      return s;
+   }
+
+   final class Linha {
+      private final int n;
+      private final Supplier<Integer> dobro;
+
+      Linha(int n) {
+         this.n = n;
+         this.dobro = () -> this.n * 2 + R.this.ditos.size();
+      }
+
+      int soma() {
+         R.this.ditos.add("b");
+         return this.dobro.get();
+      }
+   }
+
+   static class Vazio extends IOException {
+      Vazio(String s) {
+         super(s);
+      }
+   }
+}
+"#;
+
+const USA_REGRAS: &str = r#"package m;
+import java.util.List;
+public class U{public static void main(String[] x){
+ R a=R.pega();System.out.println(a.mostra()+" "+(a==R.pega())+" "+R.vezes);R.zera();System.out.println((a==R.pega())+" "+R.vezes+R.nota);
+ System.out.println(R.tenta("12")+" "+R.tenta("")+" "+R.tenta("x"));
+ System.out.println(R.ordena(List.of("b","B","aa","C","Aa","a","é","É")));
+ System.out.println(R.mapa()+" "+R.nomeia(1)+R.nomeia(2)+R.nomeia(3));
+ for(double d:new double[]{0.25,1.005,0.05,-0.04,12345.678,1e10,0,9.96})System.out.println(R.formata(d));
+ System.out.println(R.vetores(new String[]{"a","bb"},new byte[]{1},new byte[]{1})+R.vetores(new String[]{},new byte[]{1},new byte[]{}));
+ System.out.println(R.escolhe(0)+R.escolhe(5));}}
+"#;
+
+#[test]
+fn classes_internas_campos_que_mudam_e_try_com_valor() {
+    let (s, c) = roda(
+        "regras",
+        &[("m.R", REGRAS), ("m.U", USA_REGRAS)],
+        "teste::u::U::main(Vetor::de(vec![])).unwrap();",
+    );
+    // os valores vieram do Java 21 rodando a mesma classe
+    assert_eq!(s, "[a]/8 true 1\nfalse 2nz\ncerto12 vazio nada-1 ruim-1\na,B,b,C,É,é,Aa,aa\nx1y20 um-muitos\n0.3|0.25 ok\n1.0|1.01 ok\n0.1|0.05 ok\n-0.0|-0.04 ok\n12345.7|12345.68 ok\n10000000000.0|10000000000.00 ok\n0.0|0.00 ok\n10.0|9.96 ok\nbbtruenenhumfalse\nzerooutro\n");
+    assert_eq!([estado(&c, "m.R"), estado(&c, "m.R$Linha"), estado(&c, "m.R$Vazio"), estado(&c, "m.U")], ["toda"; 4], "{c:#?}");
+}
+
+/// Uma ficha `.toml`, um `.jar` dentro do outro, um manifesto e um PNG de 3 por 2.
+fn zip_de_teste() -> Vec<u8> {
+    use base64::Engine;
+    use std::io::Write;
+    let faz = |v: &[(&str, &[u8])]| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (n, b) in v {
+            z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(b).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    };
+    let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGNgZGJmgWEGZA4AAwgAPQa5pJUAAAAASUVORK5CYII=").unwrap();
+    let ficha = "# ficha\n[[mods]]\nmodId = \"um\"\nautores = [\"Ana\", \"Zé\"]\n[[mods]]\nmodId = \"dois\"\nautores = \"  \"\n[[dependencies.um]]\nmodId = \"dois\"\nobriga = true\n[[dependencies.um]]\nmodId = 'três'\n";
+    faz(&[("a.toml", ficha.as_bytes()), ("d.jar", &faz(&[("p/", b""), ("p/q.txt", b"abc")])), ("M.MF", b"Manifest-Version: 1.0\r\nImplementation-Version: 1.2\r\n .3\r\n\r\n"), ("i.png", &png)])
+}
+#[test]
+fn zip_toml_json_manifesto_e_png_como_no_java() {
+    let d = pasta("leitor-dados");
+    std::fs::write(d.join("x.zip"), zip_de_teste()).unwrap();
+    std::fs::write(d.join("y.zip"), "nada").unwrap();
+    let (s, c) = roda("leitor", &[("m.Leitor", include_str!("casos/Leitor.java"))], &format!("teste::leitor::Leitor::main(Vetor::de(vec![{:?}.to_string()])).unwrap();", d.to_string_lossy()));
+    std::fs::remove_dir_all(d).unwrap();
+    // leitor.txt é o que o Java 21 escreve, com o night-config 3.8.3 e o Gson 2.14
+    assert_eq!(s, include_str!("casos/leitor.txt").replace('\r', ""));
+    assert_eq!(estado(&c, "m.Leitor"), "toda", "{c:#?}");
+}
+#[test]
+fn lista_que_rola_e_campo_de_texto() {
+    let (s, c) = roda("busca", &[("m.Rolo", include_str!("casos/Rolo.java")), ("m.Busca", include_str!("casos/Busca.java"))], include_str!("casos/busca.rs"));
+    // busca.txt veio do mesmo código em Java, com uma imitação das telas do Minecraft também em Java
+    assert_eq!(s, include_str!("casos/busca.txt").replace('\r', ""));
+    assert_eq!([estado(&c, "m.Rolo"), estado(&c, "m.Busca")], ["toda"; 2], "{c:#?}");
 }
