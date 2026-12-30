@@ -48,3 +48,38 @@ jobs:
       - name: Rodar os testes
         working-directory: app/src-tauri
         run: cargo test --locked
+
+  telas:
+    name: Testes de tela
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Guardar a compilação das dependências
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+
+      - name: Montar a cópia de teste do app
+        working-directory: app
+        run: npm ci && npm run interface && npm run telas:montar
+
+      - name: Usar o app como uma pessoa
+        working-directory: app
+        timeout-minutes: 20
+        run: npm run telas
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: telas-dos-testes
+          path: app/telas/
+          if-no-files-found: ignore

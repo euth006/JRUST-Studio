@@ -47,6 +47,12 @@ npm run abrir        # abre em desenvolvimento
 npm run instalador   # gera o instalador
 ```
 
+Os testes de tela abrem uma cópia do programa e usam a janela com mouse e teclado. Rodam a cada mudança no GitHub, e no seu PC assim (pede também o JDK 21):
+
+```sh
+npm run interface && npm run telas:montar && npm run telas
+```
+
 `previa.html` é a interface inteira; `app/monta-interface.mjs` a copia para dentro do programa. O lado Rust fica em `app/src-tauri/src`. O que falta fazer está nas [issues](https://github.com/euth006/JRUST-Studio/issues).
 
 ## Licença
