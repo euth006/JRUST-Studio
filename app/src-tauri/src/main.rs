@@ -7,6 +7,7 @@ mod github;
 mod jogo;
 mod plugin;
 mod projeto;
+mod traduz;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
@@ -99,6 +100,7 @@ fn main() {
             projeto::pr_exemplo,
             projeto::pr_gera,
             projeto::pr_hmod,
+            projeto::pr_rust,
             projeto::pr_classe,
             projeto::pr_java,
             projeto::pr_mapa,

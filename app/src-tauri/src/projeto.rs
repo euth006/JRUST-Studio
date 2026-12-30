@@ -1,13 +1,13 @@
 //! Abre pacotes de mod (.jar, .hmod e outros zips) em uma pasta de trabalho.
 //! O pacote original só é lido: fica uma cópia dele no projeto, e gerar cria sempre um arquivo novo.
 
-use crate::converte;
+use crate::{converte, traduz};
 use crate::github::{fora, R};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -1201,6 +1201,144 @@ fn ligacoes(r: &Raiz, id: &str) -> R<Vec<(String, String, u32)>> {
     Ok(soma.into_iter().map(|((a, b), n)| (a, b, n)).collect())
 }
 
+/// Espera um programa terminar. Passado o tempo, encerra e devolve `false`.
+fn espera_fim(f: &mut std::process::Child, segundos: u64) -> R<bool> {
+    let ini = std::time::Instant::now();
+    while f.try_wait().map_err(e2s)?.is_none() {
+        if ini.elapsed().as_secs() > segundos {
+            let _ = f.kill();
+            let _ = f.wait();
+            return Ok(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    Ok(true)
+}
+
+/// Java de todas as classes de fora do mod: o que está no projeto ou, sem ele, o reconstruído.
+fn java_do_mod(r: &Raiz, id: &str, vf: &Path) -> R<Vec<(String, R<String>)>> {
+    let nomes: Vec<String> = r.itens(id)?.iter().filter_map(|i| i["c"].as_str().map(String::from)).collect();
+    let simples = |n: &str| !n.ends_with("package-info") && !n.ends_with("module-info");
+    let fontes: Vec<&String> = nomes.iter().filter(|c| c.ends_with(".java") && simples(c.trim_end_matches(".java"))).collect();
+    if !fontes.is_empty() {
+        return Ok(fontes.into_iter().map(|c| {
+            let n = c.split_once("/java/").map_or(c.as_str(), |x| x.1).trim_end_matches(".java").replace('/', ".");
+            (n, r.bytes(id, c).and_then(|b| String::from_utf8(b.0).map_err(|_| "o arquivo não está em UTF-8".into())))
+        }).collect());
+    }
+    let classes: Vec<&str> = nomes.iter().filter_map(|c| c.strip_suffix(".class")).filter(|c| simples(c) && !c.starts_with("META-INF/")).collect();
+    let tem: HashSet<&str> = classes.iter().copied().collect();
+    let mae = |c: &str| c.match_indices('$').map(|(i, _)| &c[..i]).find(|m| !m.ends_with('/') && tem.contains(m)).map(String::from);
+    let de_fora: Vec<&str> = classes.iter().copied().filter(|c| mae(c).is_none()).collect();
+    if de_fora.is_empty() {
+        return Err("Este mod não tem classes Java".into());
+    }
+    if classes.len() > 5000 {
+        return Err("Este mod tem mais de 5.000 classes. É demais para converter de uma vez".into());
+    }
+    let j = do_java("java").ok_or("Para ler o código do mod, instale o Java 17 ou mais novo")?;
+    let vf = vf.to_string_lossy();
+    let vf = Path::new(vf.trim_start_matches(r"\\?\"));
+    if !vf.is_file() {
+        return Err("O Vineflower não veio nesta instalação. Instale o JRUST de novo".into());
+    }
+    let t = temporaria("mod");
+    let res = (|| {
+        fs::create_dir_all(t.join("in")).map_err(e2s)?;
+        // nomes nossos, pelo mesmo motivo de `fonte_java`
+        let num: HashMap<&str, usize> = de_fora.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+        for (k, c) in classes.iter().enumerate() {
+            let n = mae(c).map_or_else(|| num[c].to_string(), |m| format!("{}_{k}", num[m.as_str()]));
+            fs::write(t.join(format!("in/{n}.class")), r.bytes(id, &format!("{c}.class"))?.0).map_err(e2s)?;
+        }
+        let mut c = std::process::Command::new(j);
+        c.args(["-Xmx1g", "-Dfile.encoding=UTF-8", "-jar"]).arg(vf).args(["--silent", "--folder"]);
+        c.arg(t.join("in")).arg(t.join("out")).current_dir(&t).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+        c.stderr(File::create(t.join("erro.txt")).map_err(e2s)?);
+        let mut f = sem_janela(&mut c).spawn().map_err(|_| "Não consegui abrir o Java")?;
+        if !espera_fim(&mut f, 300)? {
+            return Err("O mod demorou mais de 5 minutos para ser lido".to_string());
+        }
+        if fs::read_to_string(t.join("erro.txt")).unwrap_or_default().contains("UnsupportedClassVersion") {
+            return Err("Seu Java é antigo. Instale o Java 17 ou mais novo".into());
+        }
+        Ok(de_fora.iter().enumerate().map(|(i, c)| (c.replace('/', "."), fs::read_to_string(t.join(format!("out/{i}.java"))).map_err(|_| "o Vineflower não reconstruiu a classe".to_string()))).collect())
+    })();
+    let _ = fs::remove_dir_all(&t);
+    res
+}
+fn temporaria(x: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    std::env::temp_dir().join(format!("jrust-{x}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Confere o projeto com o `cargo check`. Nada do mod é executado.
+fn confere_rust(cargo: &Path, pasta: &Path) -> R<Vec<(String, usize, String)>> {
+    let (o, e) = (pasta.join("target/jrust-saida.txt"), pasta.join("target/jrust-erro.txt"));
+    fs::create_dir_all(pasta.join("target")).map_err(e2s)?;
+    let mut c = std::process::Command::new(cargo);
+    c.args(["check", "--quiet", "--offline", "--message-format=json"]).current_dir(pasta).env("CARGO_TARGET_DIR", pasta.join("target")).stdin(std::process::Stdio::null());
+    c.stdout(File::create(&o).map_err(e2s)?).stderr(File::create(&e).map_err(e2s)?);
+    let mut f = sem_janela(&mut c).spawn().map_err(|_| "Não consegui abrir o Cargo")?;
+    if !espera_fim(&mut f, 300)? {
+        return Err("O Rust demorou mais de 5 minutos para conferir o código".into());
+    }
+    let erros = traduz::erros_do_cargo(&fs::read_to_string(&o).map_err(e2s)?);
+    if erros.is_empty() && !f.wait().map_err(e2s)?.success() {
+        return Err(format!("O Cargo não conferiu o código: {}", fs::read_to_string(&e).unwrap_or_default().trim()));
+    }
+    Ok(erros)
+}
+
+/// Converte o código do mod para um projeto Rust novo, em `Gerados`.
+fn em_rust(r: &Raiz, id: &str, vf: &Path) -> R<Value> {
+    if r.quem(id)["loader"] == "Horizon" {
+        return Err("Este mod já é do Horizon".into());
+    }
+    let cargo = acha("cargo").ok_or("Para conferir o código convertido, instale o Rust, em rustup.rs")?;
+    let fontes = java_do_mod(r, id, vf)?;
+    let q = r.quem(id);
+    let mut nome: String = q["id"].as_str().filter(|x| !x.is_empty()).unwrap_or("mod").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    if !nome.starts_with(|c: char| c.is_ascii_lowercase()) {
+        nome.insert_str(0, "mod_");
+    }
+    nome += "_rust";
+    let g = r.0.join("Gerados");
+    fs::create_dir_all(&g).map_err(e2s)?;
+    let pasta = (1..).map(|n| g.join(if n == 1 { nome.clone() } else { format!("{nome} {n}") })).find(|p| !p.exists()).ok_or("Sem nome livre")?;
+    let res = traduz::traduz(&nome, &fontes, &mut |arqs| {
+        let _ = fs::remove_dir_all(pasta.join("src"));
+        traduz::grava(&pasta, arqs)?;
+        confere_rust(&cargo, &pasta)
+    });
+    let t = match res {
+        Ok(t) => t,
+        Err(e) => {
+            // a pasta é nova, criada agora por esta conversão
+            let _ = fs::remove_dir_all(&pasta);
+            return Err(e);
+        }
+    };
+    let _ = fs::remove_dir_all(pasta.join("target"));
+    if let Ok(mut f) = sem_janela(std::process::Command::new(&cargo).args(["fmt", "--quiet"]).current_dir(&pasta).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())).spawn() {
+        let _ = espera_fim(&mut f, 60);
+    }
+    let codigo: BTreeMap<&str, String> = t.classes.iter().filter_map(|c| c["arquivo"].as_str()).filter_map(|a| Some((a, fs::read_to_string(pasta.join(a)).ok()?))).collect();
+    let conta = |e: &str| t.classes.iter().filter(|c| c["estado"] == e).count();
+    Ok(json!({ "pasta": pasta.to_string_lossy(), "nome": pasta.file_name().map(|n| n.to_string_lossy()), "codigo": codigo, "toda": conta("toda"), "parte": conta("parte"), "nada": conta("nada"), "classes": t.classes }))
+}
+
+#[tauri::command]
+pub async fn pr_rust(id: String, app: AppHandle, raiz: State<'_, Raiz>) -> R<Value> {
+    let r = raiz.inner().clone();
+    let vf = app.path().resolve("vineflower/vineflower.jar", tauri::path::BaseDirectory::Resource).map_err(e2s)?;
+    fora(move || {
+        static UM: Mutex<()> = Mutex::new(());
+        let _um = UM.try_lock().map_err(|_| "Já há uma conversão em andamento")?;
+        em_rust(&r, &id, &vf)
+    }).await
+}
+
 /// Código Java reconstruído de uma classe, com as classes internas dela. Nada do mod é executado.
 #[tauri::command]
 pub async fn pr_java(id: String, caminho: String, app: AppHandle, raiz: State<'_, Raiz>) -> R<String> {
@@ -1561,6 +1699,40 @@ mod testes {
         assert!(fonte_java(&r, &id, "x/ruim.class", &vf).is_err());
         assert!(fonte_java(&r, &id, "x/Falta.class", &vf).is_err());
         fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn converte_o_codigo_do_jar_em_rust_que_compila() {
+        let (Some(jc), Some(_), Some(_)) = (acha("javac"), do_java("java"), acha("cargo")) else { return };
+        let vf = Path::new(env!("CARGO_MANIFEST_DIR")).join("terceiros/vineflower/vineflower.jar");
+        let b = base("rust");
+        fs::create_dir_all(b.join("m")).unwrap();
+        fs::write(b.join("m/Conta.java"), "package m; import java.util.*; public final class Conta { enum Modo { SOMA, DOBRO } record Par(String nome, int valor) {} static int faz(Modo m, List<Par> l) { int t = 0; for (Par p : l) { t += m == Modo.DOBRO ? p.valor() * 2 : p.valor(); } return t; } }").unwrap();
+        fs::write(b.join("m/Tela.java"), "package m; public class Tela extends javax.swing.JPanel { int n() { return 1; } }").unwrap();
+        assert!(std::process::Command::new(jc).current_dir(&b).args(["m/Conta.java", "m/Tela.java"]).status().unwrap().success());
+        let cs: Vec<(String, Vec<u8>)> = ["m/Conta", "m/Conta$Modo", "m/Conta$Par", "m/Tela"].iter().map(|n| (format!("{n}.class"), fs::read(b.join(format!("{n}.class"))).unwrap())).collect();
+        pacote(&b.join("conta.jar"), &cs.iter().map(|(n, c)| (n.as_str(), c.as_slice())).collect::<Vec<_>>());
+        let r = Raiz(b.join("raiz com espaço"));
+        let id = r.abre(&b.join("conta.jar")).unwrap();
+        let g = em_rust(&r, &id, &vf).unwrap();
+        assert_eq!((g["toda"].as_u64(), g["nada"].as_u64()), (Some(3), Some(1)), "{g:#}");
+        assert!(g["classes"][3]["motivo"].as_str().unwrap().contains("JPanel"), "{g:#}");
+        let p = PathBuf::from(g["pasta"].as_str().unwrap());
+        assert!(fs::read_to_string(p.join("src/conta.rs")).unwrap().contains("pub fn faz(") && !p.join("target").exists());
+        assert!(g["codigo"][g["classes"][0]["arquivo"].as_str().unwrap()].as_str().unwrap().contains("pub fn faz("));
+        // converter de novo não toca no que a pessoa já editou
+        assert_ne!(em_rust(&r, &id, &vf).unwrap()["pasta"], g["pasta"]);
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    /// Converte um mod de verdade: JRUST_JAR=caminho cargo test -- --ignored converte_um_mod --nocapture
+    #[test]
+    #[ignore = "precisa de um .jar em JRUST_JAR"]
+    fn converte_um_mod_de_verdade() {
+        let vf = Path::new(env!("CARGO_MANIFEST_DIR")).join("terceiros/vineflower/vineflower.jar");
+        let r = Raiz(base("mod-de-verdade"));
+        let id = r.abre(Path::new(&std::env::var("JRUST_JAR").unwrap())).unwrap();
+        println!("{}", em_rust(&r, &id, &vf).unwrap());
     }
 
     #[test]
