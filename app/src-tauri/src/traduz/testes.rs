@@ -134,3 +134,65 @@ fn metodo_que_o_rust_recusa_sai_do_convertido() {
     assert!(m[0]["motivo"].as_str().unwrap().contains("não gostei") && m[1]["depende"] == "C.a", "{m:#}");
     assert!(t.arquivos["src/c.rs"].contains("NÃO CONVERTIDO"));
 }
+
+/// Traduz uma classe sem chamar o Rust. Devolve o estado e o motivo.
+fn le_so(java: String) -> (String, String) {
+    let t = traduz("teste", &[("m.F".into(), Ok(java))], &mut |_| Ok(vec![])).unwrap();
+    (t.classes[0]["estado"].as_str().unwrap().into(), t.classes[0]["motivo"].to_string())
+}
+fn com_expr(e: &str) -> String {
+    format!("package m; class F {{ static int f(int a) {{ return {e}; }} }}")
+}
+
+#[test]
+fn codigo_fundo_demais_vira_aviso() {
+    let n = 100_000;
+    let em = |a: &str, meio: &str, b: &str| format!("{}{meio}{}", a.repeat(n), b.repeat(n));
+    let corpo = |c: String| format!("package m; class F {{ static void f(int a) {{ {c} }} }}");
+    for (nome, java) in [
+        ("parênteses", com_expr(&em("(", "a", ")"))),
+        ("não", com_expr(&em("!", "a", ""))),
+        ("cast", com_expr(&em("(int)", "a", ""))),
+        ("soma", com_expr(&em("a+", "a", ""))),
+        ("chamadas", com_expr(&em("", "a", ".b()"))),
+        ("índices", com_expr(&em("", "a", "[0]"))),
+        ("depois", com_expr(&em("", "a", "++"))),
+        ("escolhas", com_expr(&em("a?a:", "a", ""))),
+        ("lambdas", com_expr(&em("a->", "a", ""))),
+        ("argumentos", com_expr(&em("f(", "a", ")"))),
+        // cada nível abre um parêntese e continua com uma conta comprida
+        ("misturado", com_expr(&format!("{}a{}", "(".repeat(900), format!("{})", "+a".repeat(900)).repeat(900)))),
+        ("atribui", corpo(em("a=", "a", ";").replacen(&";".repeat(n), ";", 1))),
+        ("blocos", corpo(em("{", "", "}"))),
+        ("ifs", corpo(em("if(a>0)", ";", ""))),
+        ("rótulos", corpo(em("x:", ";", ""))),
+        ("elses", corpo(em("if(a>0){}else ", "{}", ""))),
+        ("tipos", format!("package m; class F {{ {} x; }}", em("L<", "L", ">"))),
+        ("curingas", format!("package m; class F {{ L<{} L> x; }}", "? extends ".repeat(n))),
+        ("classes", format!("package m; {}", em("class F {", "", "}"))),
+    ] {
+        let (estado, motivo) = le_so(java);
+        assert!(estado == "nada" && motivo.contains("níveis demais"), "{nome}: {estado} {motivo}");
+    }
+}
+
+#[test]
+fn codigo_comprido_de_verdade_continua_convertendo() {
+    for java in [
+        com_expr(&format!("{}a{}", "(".repeat(150), ")".repeat(150))),
+        com_expr(&format!("a{}", "+a".repeat(3000))),
+        format!("package m; class F {{ static int f(int a) {{ {}{{ return 0; }} }} }}", (0..300).map(|i| format!("if (a == {i}) {{ return {i}; }} else ")).collect::<String>()),
+        // muitas contas curtas em métodos seguidos não se somam
+        format!("package m; class F {{ {} }}", (0..300).map(|i| format!("static int f{i}(int a) {{ return a{}; }}\n", "+a".repeat(100))).collect::<String>()),
+    ] {
+        let (estado, motivo) = le_so(java);
+        assert_eq!(estado, "toda", "{motivo}");
+    }
+}
+
+#[test]
+fn casts_seguidos_nao_travam_a_leitura() {
+    let t = std::time::Instant::now();
+    assert_eq!(le_so(com_expr(&format!("{}a", "(int)".repeat(22)))).0, "toda");
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}

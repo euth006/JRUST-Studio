@@ -232,13 +232,32 @@ fn fichas(t: &str) -> R<Vec<(T, usize)>> {
 const MODS: &[&str] = &["public", "protected", "private", "static", "final", "abstract", "native", "synchronized", "transient", "volatile", "strictfp", "default", "sealed", "non"];
 const PRIMS: &[&str] = &["int", "long", "boolean", "byte", "char", "short", "float", "double", "void"];
 
+/// Um dentro do outro. Cada nível gasta pilha, aqui e em `rust.rs`.
+const NIVEIS: usize = 1000;
+/// `a.b().c()` e `a + b + c` também fazem uma árvore funda. Vale para a expressão inteira.
+const ELOS: usize = 10_000;
+
 struct P {
     t: Vec<(T, usize)>,
     i: usize,
+    nivel: usize,
+    /// Expressões abertas agora, uma dentro da outra.
+    abertas: usize,
+    elos: usize,
+    /// A linha onde passou do limite.
+    demais: Option<usize>,
 }
 
 pub fn le(t: &str) -> R<Arquivo> {
-    let mut p = P { t: fichas(t)?, i: 0 };
+    let mut p = P { t: fichas(t)?, i: 0, nivel: 0, abertas: 0, elos: 0, demais: None };
+    let a = arquivo(&mut p);
+    match p.demais {
+        Some(l) => Err(format!("linha {l}: código com níveis demais, um dentro do outro")),
+        None => a,
+    }
+}
+
+fn arquivo(p: &mut P) -> R<Arquivo> {
     let mut a = (String::new(), vec![]);
     if p.id("package") {
         a.0 = p.pontos()?;
@@ -264,6 +283,24 @@ impl P {
     fn erro<X>(&self, m: &str) -> R<X> {
         let (t, l) = &self.t[self.i.min(self.t.len() - 1)];
         Err(format!("linha {l}: {m} (veio {t:?})"))
+    }
+    fn limite<X>(&mut self) -> R<X> {
+        let l = self.t[self.i.min(self.t.len() - 1)].1;
+        self.demais.get_or_insert(l);
+        Err("níveis demais".into())
+    }
+    fn desce<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        if self.nivel >= NIVEIS || self.demais.is_some() {
+            return self.limite();
+        }
+        self.nivel += 1;
+        let r = f(self);
+        self.nivel -= 1;
+        r
+    }
+    fn elo(&mut self) -> R<()> {
+        self.elos += 1;
+        if self.elos > ELOS { self.limite() } else { Ok(()) }
     }
     fn op(&mut self, o: &str) -> bool {
         let s = *self.ve() == T::Op(OPS.iter().find(|x| **x == o).copied().unwrap_or(""));
@@ -345,6 +382,9 @@ impl P {
     }
 
     fn tipo(&mut self) -> R<TipoJ> {
+        self.desce(Self::tipo_)
+    }
+    fn tipo_(&mut self) -> R<TipoJ> {
         self.mods()?;
         if self.op("?") {
             if self.id("extends") || self.id("super") {
@@ -403,6 +443,9 @@ impl P {
     }
 
     fn classe(&mut self, _m: &[String]) -> R<Option<Classe>> {
+        self.desce(Self::classe_)
+    }
+    fn classe_(&mut self) -> R<Option<Classe>> {
         let especie = if self.eh_id(0, "class") {
             Especie::Classe
         } else if self.eh_id(0, "interface") {
@@ -598,6 +641,9 @@ impl P {
         }
     }
     fn comando(&mut self, v: &mut Vec<S>) -> R<()> {
+        self.desce(|p| p.comando_(v))
+    }
+    fn comando_(&mut self, v: &mut Vec<S>) -> R<()> {
         if self.eh_op(0, "{") {
             v.push(S::Bloco(self.bloco()?));
             return Ok(());
@@ -807,6 +853,15 @@ impl P {
     }
 
     fn expr(&mut self) -> R<E> {
+        if self.abertas == 0 {
+            self.elos = 0;
+        }
+        self.abertas += 1;
+        let r = self.desce(Self::expr_);
+        self.abertas -= 1;
+        r
+    }
+    fn lambda(&mut self) -> R<Option<E>> {
         if let Some(ps) = self.prova(|p| {
             let mut v = vec![];
             if p.op("(") {
@@ -827,7 +882,13 @@ impl P {
             Ok(p.op("->").then_some(v))
         }) {
             let c = if self.eh_op(0, "{") { S::Bloco(self.bloco()?) } else { S::Rende(self.expr()?) };
-            return Ok(E::Lambda(ps, Box::new(c)));
+            return Ok(Some(E::Lambda(ps, Box::new(c))));
+        }
+        Ok(None)
+    }
+    fn expr_(&mut self) -> R<E> {
+        if let Some(l) = self.lambda()? {
+            return Ok(l);
         }
         let a = self.binaria(0)?;
         if self.op("?") {
@@ -871,6 +932,7 @@ impl P {
             if p <= min {
                 break;
             }
+            self.elo()?;
             self.i += n;
             if o == "instanceof" {
                 self.mods()?;
@@ -888,6 +950,9 @@ impl P {
         Ok(a)
     }
     fn unaria(&mut self) -> R<E> {
+        self.desce(Self::unaria_)
+    }
+    fn unaria_(&mut self) -> R<E> {
         for o in ["++", "--", "!", "~", "+", "-"] {
             if self.op(o) {
                 if o == "-" {
@@ -910,12 +975,13 @@ impl P {
                 let segue = p.op(")") && (prim || matches!(p.ve(), T::Id(x) if x != "instanceof") || matches!(p.ve(), T::Txt(_) | T::Char(_) | T::Num(_)) || p.eh_op(0, "(") || p.eh_op(0, "!") || p.eh_op(0, "~"));
                 Ok(segue.then_some(t))
             }) {
-                let e = if let Some(l) = self.prova(|p| p.expr().map(|e| matches!(e, E::Lambda(..)).then_some(e))) { l } else { self.unaria()? };
+                let e = if let Some(l) = self.lambda()? { l } else { self.unaria()? };
                 return Ok(E::Cast(t, Box::new(e)));
             }
         }
         let mut e = self.primaria()?;
         loop {
+            self.elo()?;
             if self.op(".") {
                 if self.eh_op(0, "<") {
                     self.pula("<", ">")?;
