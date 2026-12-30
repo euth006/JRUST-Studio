@@ -1,0 +1,6 @@
+{
+  "nome": "rust-no-copyright",
+  "linguagem": "Python",
+  "descricao": "Localiza licenças, créditos e APIs em JARs e fontes Rust. Revise nomes, textos e README e gere uma cópia antes de usar o jar-to-rust.",
+  "partes": ["tela"]
+}
