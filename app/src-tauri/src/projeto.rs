@@ -138,7 +138,7 @@ const W1252: [u16; 32] = [
 ];
 
 /// Lê texto em UTF-8, UTF-16 com marca ou Windows-1252 e diz qual era. Binário volta vazio.
-fn le_texto(b: &[u8]) -> Option<(String, &'static str)> {
+pub(crate) fn le_texto(b: &[u8]) -> Option<(String, &'static str)> {
     let largo = |f: fn([u8; 2]) -> u16| {
         let c = b[2..].chunks_exact(2);
         c.remainder().is_empty().then(|| String::from_utf16(&c.map(|x| f([x[0], x[1]])).collect::<Vec<_>>()).ok())?
@@ -211,6 +211,11 @@ fn anda_em(base: &Path, pasta: &Path, fonte: bool, sai: &mut Vec<(String, PathBu
     Ok(())
 }
 
+/// O nome que `abre` dá à cópia do pacote: `original.` e a terminação dele.
+fn nome_de_original(n: &str) -> bool {
+    n.starts_with("original.") && !n.contains(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+}
+
 impl Raiz {
     fn projetos(&self) -> PathBuf {
         self.0.join("Projetos")
@@ -226,7 +231,7 @@ impl Raiz {
 
     fn ficha(&self, id: &str) -> R<(PathBuf, Option<Ficha>)> {
         let p = self.projeto(id)?;
-        let f = fs::read(p.join(NOSSA).join("projeto.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|f: &Ficha| !f.pacote.contains(['/', '\\']));
+        let f = fs::read(p.join(NOSSA).join("projeto.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|f: &Ficha| nome_de_original(&f.pacote));
         Ok((p, f))
     }
 
@@ -464,7 +469,12 @@ impl Raiz {
 
 impl Raiz {
     /// Tudo o que está no projeto, com o pacote aberto uma vez só. Classes entram sem conteúdo: só o nome importa.
-    fn conteudo(&self, id: &str) -> R<converte::Arquivos> {
+    fn conteudo(&self, id: &str, max: u64) -> R<converte::Arquivos> {
+        let mut resta = max;
+        let mut cabe = |b: &[u8]| -> R<()> {
+            resta = resta.checked_sub(b.len() as u64).ok_or("Este mod é grande demais para converter")?;
+            Ok(())
+        };
         let (p, f) = self.ficha(id)?;
         let so_nome = |n: &str| [".class", ".java", ".kt", ".jar"].iter().any(|e| n.ends_with(e));
         let mut m = converte::Arquivos::new();
@@ -481,6 +491,7 @@ impl Raiz {
                 if !so_nome(&n) {
                     e.take(converte::MAX_ARQ + 1).read_to_end(&mut b).map_err(|_| format!("Não consegui ler {n}"))?;
                 }
+                cabe(&b)?;
                 m.insert(n, (b.len() as u64 <= converte::MAX_ARQ).then_some(b));
             }
         }
@@ -491,6 +502,7 @@ impl Raiz {
             if !so_nome(&n) {
                 File::open(&c).and_then(|a| a.take(converte::MAX_ARQ + 1).read_to_end(&mut b)).map_err(|_| format!("Não consegui ler {n}"))?;
             }
+            cabe(&b)?;
             m.insert(n, (b.len() as u64 <= converte::MAX_ARQ).then_some(b));
         }
         Ok(m)
@@ -502,7 +514,7 @@ impl Raiz {
         if q["loader"] == "Horizon" {
             return Err("Este mod já é do Horizon".into());
         }
-        let s = converte::converte(&q, &self.conteudo(id)?)?;
+        let s = converte::converte(&q, &self.conteudo(id, converte::MAX_TUDO as u64)?)?;
         let mut arquivo = None;
         if s.tem_conteudo() {
             let pasta = self.0.join("Gerados");
@@ -1479,6 +1491,45 @@ mod testes {
         }
         assert!(le_texto(b"\x89PNG\r\n\x1a\n\0").is_none());
         assert!(codifica("日", "Windows-1252").is_err());
+    }
+
+    #[test]
+    fn ficha_com_nome_impossivel_nao_vale() {
+        let b = base("ficha");
+        let r = Raiz(b.join("casa"));
+        for (i, (pacote, vale)) in [
+            ("original.jar", true), ("original.jar (1)", true), ("original.disabled", true),
+            ("original.a<b", false), ("original.a\"b", false), ("original.jar:x", false), ("..\\x.jar", false), ("original.a\nb", false), ("outro.jar", false),
+        ].into_iter().enumerate() {
+            let de = b.join(format!("mod{i}"));
+            fs::create_dir_all(de.join(NOSSA)).unwrap();
+            fs::write(de.join(NOSSA).join("projeto.json"), json!({ "pacote": pacote, "sha": "x", "extraidos": [] }).to_string()).unwrap();
+            let id = r.traz_pasta(&de, &format!("mod{i}"), &[]).unwrap();
+            assert_eq!(r.ficha(&id).unwrap().1.is_some(), vale, "{pacote}");
+        }
+        fs::remove_dir_all(b).unwrap();
+    }
+
+    #[test]
+    fn conversao_para_hmod_tem_limite_de_memoria() {
+        let b = base("teto");
+        let (j, r) = (b.join("m.jar"), Raiz(b.join("casa")));
+        pacote(&j, &[("fabric.mod.json", b"{}"), ("assets/m/a.bin", &[0; 600]), ("assets/m/b.bin", &[0; 600]), ("m/A.class", &[0; 5000])]);
+        let id = r.abre(&j).unwrap();
+        // as classes entram só pelo nome e não contam
+        assert_eq!(r.conteudo(&id, 2000).unwrap().len(), 4);
+        assert!(r.conteudo(&id, 1000).unwrap_err().contains("grande demais"));
+        // dentro do pacote também conta
+        let p = r.projeto(&id).unwrap();
+        for n in ["a.bin", "b.bin"] {
+            fs::remove_file(p.join("assets/m").join(n)).unwrap();
+        }
+        let f = p.join(NOSSA).join("projeto.json");
+        let mut v: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
+        v["extraidos"] = json!([]);
+        fs::write(&f, v.to_string()).unwrap();
+        assert!(r.conteudo(&id, 1000).unwrap_err().contains("grande demais"));
+        fs::remove_dir_all(b).unwrap();
     }
 
     #[test]

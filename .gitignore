@@ -20,5 +20,6 @@ previa-v*.html
 *.key
 *.pfx
 *.log
-.claude/
+.claude/*
+!.claude/skills/
 .vscode/

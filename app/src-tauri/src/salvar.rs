@@ -140,18 +140,51 @@ fn existe(pasta: &Path, c: &str) -> bool {
 
 /// Chaves conhecidas dentro de um texto, e senhas preenchidas em arquivos de configuração.
 fn guarda_segredo(c: &str, b: &[u8]) -> bool {
-    let Ok(t) = std::str::from_utf8(b) else { return false };
-    let chave = |p: &str| t.match_indices(p).any(|(i, _)| t[i + p.len()..].bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count() >= 20);
-    if (t.contains("-----BEGIN ") && t.contains("PRIVATE KEY-----")) || ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "mrp_"].iter().any(|p| chave(p)) {
+    // o Bloco de Notas e o PowerShell também gravam em UTF-16 e Windows-1252
+    let Some(t) = crate::projeto::le_texto(b).map(|x| x.0).or_else(|| String::from_utf8(b.to_vec()).ok()) else { return false };
+    let chave = |p: &str, traco: bool| t.match_indices(p).any(|(i, _)| t[i + p.len()..].bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || (traco && *b == b'-')).count() >= 20);
+    if (t.contains("-----BEGIN ") && t.contains("PRIVATE KEY-----")) || ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "mrp_"].iter().any(|p| chave(p, false)) || ["sk-ant-", "sk-proj-", "sk-or-", "nvapi-", "glpat-"].iter().any(|p| chave(p, true)) {
         return true;
     }
     let ext = c.rsplit_once('.').map_or("", |x| x.1).to_ascii_lowercase();
-    ["properties", "ini", "cfg", "toml", "yml", "yaml"].contains(&ext.as_str())
-        && t.lines().filter(|l| !l.trim_start().starts_with(['#', '!', ';'])).filter_map(|l| l.split_once(['=', ':'])).any(|(k, v)| {
-            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().trim_matches(['"', '\'']));
-            // textos de tradução têm espaços; ${...} aponta para fora do arquivo
-            ["token", "password", "passwd", "senha", "secret", "apikey", "api_key", "api-key"].iter().any(|s| k.ends_with(s)) && !v.is_empty() && !v.contains(' ') && !v.starts_with(['$', '%', '{', '['])
-        })
+    match ext.as_str() {
+        "properties" | "ini" | "cfg" | "toml" | "yml" | "yaml" => t.lines().filter(|l| !l.trim_start().starts_with(['#', '!', ';'])).filter_map(|l| l.split_once(['=', ':'])).any(|(k, v)| {
+            let v = v.trim().trim_matches(['"', '\'']);
+            nome_de_senha(k.trim()).is_some() && preenchida(v)
+        }),
+        // em lang ficam as traduções da tela, como "password": "Senha"
+        "json" | "json5" | "gradle" | "kts" => !c.split('/').any(|p| p == "lang") && senha_entre_aspas(&t),
+        _ => false,
+    }
+}
+
+const SENHAS: &[&str] = &["token", "password", "passwd", "senha", "secret", "apikey", "api_key", "api-key"];
+
+fn nome_de_senha(k: &str) -> Option<&'static str> {
+    let k = k.to_ascii_lowercase();
+    SENHAS.iter().find(|s| k.ends_with(**s)).copied()
+}
+/// Textos de tradução têm espaços; `${...}` aponta para fora do arquivo.
+fn preenchida(v: &str) -> bool {
+    !v.is_empty() && !v.contains(' ') && !v.starts_with(['$', '%', '{', '['])
+}
+
+/// `"password": "x"`, `apiKey = 'x'` ou `storePassword "x"`, em qualquer ponto da linha.
+fn senha_entre_aspas(t: &str) -> bool {
+    let nome = |c: char| c.is_ascii_alphanumeric() || ['_', '-', '.'].contains(&c);
+    t.char_indices().filter(|(_, a)| ['"', '\''].contains(a)).any(|(i, a)| {
+        // `i` abre o valor; o nome vem antes dele
+        let v = &t[i + 1..];
+        let Some(v) = v.find([a, '\n']).filter(|f| v[*f..].starts_with(a)).map(|f| &v[..f]) else { return false };
+        let antes = t[..i].trim_end_matches([' ', '\t']);
+        let antes = antes.strip_suffix(['=', ':']).unwrap_or(antes).trim_end_matches([' ', '\t']);
+        let antes = antes.strip_suffix(['"', '\'']).unwrap_or(antes);
+        let k = &antes[antes.rfind(|c| !nome(c)).map_or(0, |f| f + antes[f..].chars().next().map_or(1, char::len_utf8))..];
+        // token e secret também são nomes de itens: "mod:moeda" ou uma palavra curta não é senha
+        let item = v.len() < 16 || v.contains(':');
+        // nome com ponto é chave de tradução
+        !k.contains('.') && preenchida(v) && nome_de_senha(k).is_some_and(|s| !(item && ["token", "secret"].contains(&s)))
+    })
 }
 
 /// Arquivos que costumam ter senhas ou chaves ficam no computador, mesmo sem .gitignore.
@@ -746,6 +779,45 @@ mod testes {
         let v = plano(&f, &p).resumo();
         assert_eq!(v["fora"], json!([".envrc", "a.p8", "chave.txt", "credentials.json", "gradle.properties", "notas.txt"]));
         assert_eq!(v["mudancas"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn reconhece_senhas_em_outros_formatos() {
+        let u16 = |t: &str, be: bool| -> Vec<u8> { std::iter::once(0xfeff).chain(t.encode_utf16()).flat_map(|x| if be { x.to_be_bytes() } else { x.to_le_bytes() }).collect() };
+        let ant = format!("sk-ant-api03-{}", "aB3-".repeat(8));
+        for (c, b) in [
+            ("a.properties", u16("mod=1\npassword=abc123\n", false)),
+            ("a.properties", u16("password=abc123", true)),
+            // Windows-1252, com acento
+            ("a.properties", b"# configura\xe7\xe3o\nsenha=abc123".to_vec()),
+            ("config/banco.json", b"{\"usuario\":\"eu\",\"password\":\"hunter2\"}".to_vec()),
+            ("config/a.json", b"{\n  \"apiKey\" : \"abc123\"\n}".to_vec()),
+            ("config/a.json", b"{\"accessToken\": \"0123456789abcdef0123\"}".to_vec()),
+            ("build.gradle", b"def apiKey = 'abc123'".to_vec()),
+            ("build.gradle", b"signing {\n  storePassword \"abc123\"\n}".to_vec()),
+            ("build.gradle.kts", b"password = \"abc123\"".to_vec()),
+            ("notas.txt", ant.clone().into_bytes()),
+            ("notas.txt", u16(&ant, false)),
+        ] {
+            assert!(guarda_segredo(c, &b), "{c}: {}", String::from_utf8_lossy(&b));
+        }
+    }
+
+    #[test]
+    fn nao_confunde_conteudo_do_mod_com_senha() {
+        for (c, b) in [
+            ("assets/m/lang/pt_br.json", "{\"password\": \"Senha\"}"),
+            ("config/tela.json", "{\"gui.m.password\": \"Senha\"}"),
+            ("data/m/recipe/a.json", "{\"token\": \"m:moeda\", \"secret\": \"porta\"}"),
+            ("a.json", "{\"password\": \"\", \"apiKey\": null, \"token\": \"${TOKEN}\", \"senha\": \"Digite sua senha\"}"),
+            ("build.gradle", "password = System.getenv('SENHA')\ntoken = \"$minhaChave\"\nstorePassword project.property('senha')"),
+            ("build.gradle", "apiKey = findProperty(\"apiKey\") ?: ''"),
+            ("Tela.java", "String password = \"campo\";"),
+            ("notas.txt", "o prefixo é sk-ant- e mais nada"),
+        ] {
+            assert!(!guarda_segredo(c, b.as_bytes()), "{c}: {b}");
+        }
+        assert!(!guarda_segredo("a.class", b"\xca\xfe\0\0password=abc"));
     }
 
     #[test]

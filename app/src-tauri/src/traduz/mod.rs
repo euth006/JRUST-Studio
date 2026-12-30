@@ -13,6 +13,8 @@ pub type R<T> = Result<T, String>;
 const APOIO: &str = include_str!("apoio.rs");
 /// Quantas vezes o Rust pode recusar métodos antes de o tradutor desistir.
 const RODADAS: usize = 12;
+/// Espaço para o código mais fundo que `java.rs` aceita. O Windows só reserva; a memória entra conforme o uso.
+const PILHA: usize = 512 << 20;
 
 pub struct Traduzido {
     /// Caminho dentro do projeto e conteúdo.
@@ -21,10 +23,17 @@ pub struct Traduzido {
 }
 
 /// Confere o projeto gerado. Devolve os erros do Rust: arquivo, linha a partir de 1 e mensagem.
-pub type Confere<'a> = dyn FnMut(&BTreeMap<String, String>) -> R<Vec<(String, usize, String)>> + 'a;
+pub type Confere<'a> = dyn FnMut(&BTreeMap<String, String>) -> R<Vec<(String, usize, String)>> + Send + 'a;
 
 /// `fontes` é o nome de cada classe de fora e o Java dela, ou por que ele não saiu.
 pub fn traduz(id: &str, fontes: &[(String, R<String>)], confere: &mut Confere) -> R<Traduzido> {
+    std::thread::scope(|s| {
+        let t = std::thread::Builder::new().stack_size(PILHA).spawn_scoped(s, || na_pilha_grande(id, fontes, confere)).map_err(|_| "Sem memória para converter")?;
+        t.join().unwrap_or_else(|_| Err("A conversão parou por um erro interno".into()))
+    })
+}
+
+fn na_pilha_grande(id: &str, fontes: &[(String, R<String>)], confere: &mut Confere) -> R<Traduzido> {
     let (mut arqs, mut ruins) = (vec![], vec![]);
     for (n, f) in fontes {
         match f.as_ref().map_err(|e| e.clone()).and_then(|t| java::le(t)) {
