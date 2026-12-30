@@ -103,7 +103,8 @@ before(async () => {
   });
 
   mkdirSync('telas', { recursive: true });
-  app = spawn(join('src-tauri', 'target', 'debug', 'jrust-studio.exe'), { stdio: 'inherit', env: { ...process.env, JRUST_RAIZ: join(base, 'JRUST teste'), WEBVIEW2_USER_DATA_FOLDER: join(base, 'webview') } });
+  // sem internet para o programa: o aviso de versão nova depende do que está publicado e abriria no meio dos testes
+  app = spawn(join('src-tauri', 'target', 'debug', 'jrust-studio.exe'), { stdio: 'inherit', env: { ...process.env, JRUST_RAIZ: join(base, 'JRUST teste'), WEBVIEW2_USER_DATA_FOLDER: join(base, 'webview'), HTTPS_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9' } });
   let alvo;
   for (let i = 0; i < 60 && !alvo; i++) {
     await espera(1000);
