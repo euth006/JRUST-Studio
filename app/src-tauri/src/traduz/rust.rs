@@ -3077,6 +3077,14 @@ impl<'a> Gera<'a> {
         Ok(v(format!("{{ {r} = {c}; {r}.is_some() }}"), Bool))
     }
     fn soma_um(&mut self, a: &E, o: &str, depois: bool) -> R<V> {
+        if let (E::Campo(d, n), false) = (a, pura(a)) {
+            // o objeto é calculado uma vez só
+            let x = self.expr(d, None)?;
+            return self.guardando(|g| {
+                let d = g.guarda(x, None);
+                g.soma_um(&E::Campo(Box::new(d), n.clone()), o, depois)
+            });
+        }
         let antes = self.expr(a, None)?;
         let c = self.atrib(if o == "++" { "+=" } else { "-=" }, a, &E::Int(1))?;
         Ok(if depois { v(format!("{{ let antes = {}; {}; antes }}", antes.c, c.0), antes.t) } else { v(format!("{{ {}; {} }}", c.0, antes.c), antes.t) })

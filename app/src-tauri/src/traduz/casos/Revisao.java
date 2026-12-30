@@ -95,6 +95,15 @@ public class Revisao {
       r.caixa.v = r.troca();
       return y.v + " " + r.caixa.v;
    }
+   static String somaNoCampo() {
+      Revisao r = new Revisao();
+      conta = 0;
+      int a = r.outra().v++;
+      int b = ++r.outra().v;
+      r.outra().v += 4;
+      r.outra().v--;
+      return a + " " + b + " " + r.caixa.v + " " + conta;
+   }
    static String nuloDepoisDoArgumento() {
       int i = 0;
       String s = nada();
@@ -153,6 +162,7 @@ public class Revisao {
       try { System.out.println("numeroRuim " + numeroRuim()); } catch (Throwable e) { System.out.println("numeroRuim erro"); }
       try { System.out.println("guardaNoCampo " + guardaNoCampo()); } catch (Throwable e) { System.out.println("guardaNoCampo erro"); }
       try { System.out.println("guardaNoCampoQueMuda " + guardaNoCampoQueMuda()); } catch (Throwable e) { System.out.println("guardaNoCampoQueMuda erro"); }
+      try { System.out.println("somaNoCampo " + somaNoCampo()); } catch (Throwable e) { System.out.println("somaNoCampo erro"); }
       try { System.out.println("nuloDepoisDoArgumento " + nuloDepoisDoArgumento()); } catch (Throwable e) { System.out.println("nuloDepoisDoArgumento erro"); }
       try { System.out.println("indiceAntesDoNulo " + indiceAntesDoNulo()); } catch (Throwable e) { System.out.println("indiceAntesDoNulo erro"); }
       try { System.out.println("formatoComSobra " + formatoComSobra()); } catch (Throwable e) { System.out.println("formatoComSobra erro"); }
