@@ -173,7 +173,9 @@ test('converte o Java do mod para Rust', async () => {
   await vejo('Código convertido para Rust', 400, '#dlg');
   await clica('#dlg [data-dx]', 'Fechar');
   await vejo('Classe convertida', 10, '#main');
-  await vejo('fn soma', 10, '#crr');
+  const rust = await js(`document.querySelector('#crr').innerText`);
+  assert.match(rust, /fn soma/);
+  assert.doesNotMatch(rust, /todo!/, 'a tela mostra o rascunho, não o código convertido');
 });
 
 test('compila um projeto, aponta o erro e compila depois da correção', async () => {
