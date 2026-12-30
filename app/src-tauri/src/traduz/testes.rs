@@ -577,3 +577,170 @@ fn nomes_que_o_projeto_rust_ja_usa() {
     assert!(c.iter().all(|c| c["estado"] == "toda"), "{c:#?}");
     assert_eq!(s, "654123 789\n");
 }
+
+const REGRAS: &str = r#"package m;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Supplier;
+
+public final class R {
+   private static R unico;
+   static int vezes;
+   static String nota = "n";
+   private final List<String> ditos = new ArrayList<>();
+   private final Linha linha;
+   private final String fim;
+
+   R() {
+      this.ditos.add("a");
+      this.linha = new Linha(3);
+      this.fim = this.junta();
+      vezes++;
+   }
+
+   static R pega() {
+      if (unico == null) {
+         unico = new R();
+      }
+
+      return unico;
+   }
+
+   String junta() {
+      return this.ditos + "/" + this.linha.soma();
+   }
+
+   String mostra() {
+      return this.fim;
+   }
+
+   static void zera() {
+      unico = null;
+      nota += "z";
+   }
+
+   static int le(String s) throws IOException {
+      if (s.isEmpty()) {
+         throw new Vazio("nada");
+      } else {
+         return Integer.parseInt(s);
+      }
+   }
+
+   static String tenta(String s) {
+      int n;
+      String como;
+      try {
+         n = le(s);
+         como = "certo";
+      } catch (IOException | RuntimeException e) {
+         como = e instanceof Vazio v ? "vazio " + v.getMessage() : "ruim";
+         n = -1;
+      }
+
+      return como + n;
+   }
+
+   static String ordena(List<String> l) {
+      return String.join(",", l.stream().sorted(Comparator.comparing(String::length).thenComparing(x -> x, String.CASE_INSENSITIVE_ORDER).thenComparing(x -> x)).toList());
+   }
+
+   static String mapa() {
+      Map<String, Integer> m = new LinkedHashMap<>();
+      m.put("x", 1);
+      m.put("y", 2);
+      String r = "";
+
+      for (Map.Entry<String, Integer> e : m.entrySet()) {
+         r = r + e.getKey() + e.getValue();
+      }
+
+      m.clear();
+      return r + m.size();
+   }
+
+   static String nomeia(int n) {
+      String k = switch (n) {
+         case 1 -> "um";
+         case 2 -> null;
+         default -> "muitos";
+      };
+      return k == null ? "-" : k;
+   }
+
+   static String formata(double d) {
+      return String.format(Locale.ROOT, "%.1f|%.2f %s", d, d, "ok");
+   }
+
+   static String vetores(String[] v, byte[] a, byte[] b) {
+      return Arrays.stream(v).filter(x -> x.length() > 1).findFirst().orElse("nenhum") + Arrays.equals(a, b);
+   }
+
+   static String escolhe(int n) {
+      Object var10000;
+      switch (n) {
+         case 0:
+            var10000 = "zero";
+            break;
+         default:
+            var10000 = "outro";
+      }
+
+      String s = (String)var10000;
+      return s;
+   }
+
+   final class Linha {
+      private final int n;
+      private final Supplier<Integer> dobro;
+
+      Linha(int n) {
+         this.n = n;
+         this.dobro = () -> this.n * 2 + R.this.ditos.size();
+      }
+
+      int soma() {
+         R.this.ditos.add("b");
+         return this.dobro.get();
+      }
+   }
+
+   static class Vazio extends IOException {
+      Vazio(String s) {
+         super(s);
+      }
+   }
+}
+"#;
+
+const USA_REGRAS: &str = r#"package m;
+import java.util.List;
+public class U{public static void main(String[] x){
+ R a=R.pega();System.out.println(a.mostra()+" "+(a==R.pega())+" "+R.vezes);R.zera();System.out.println((a==R.pega())+" "+R.vezes+R.nota);
+ System.out.println(R.tenta("12")+" "+R.tenta("")+" "+R.tenta("x"));
+ System.out.println(R.ordena(List.of("b","B","aa","C","Aa","a","é","É")));
+ System.out.println(R.mapa()+" "+R.nomeia(1)+R.nomeia(2)+R.nomeia(3));
+ for(double d:new double[]{0.25,1.005,0.05,-0.04,12345.678,1e10,0,9.96})System.out.println(R.formata(d));
+ System.out.println(R.vetores(new String[]{"a","bb"},new byte[]{1},new byte[]{1})+R.vetores(new String[]{},new byte[]{1},new byte[]{}));
+ System.out.println(R.escolhe(0)+R.escolhe(5));}}
+"#;
+
+#[test]
+fn classes_internas_campos_que_mudam_e_try_com_valor() {
+    let (s, c) = roda(
+        "regras",
+        &[("m.R", REGRAS), ("m.U", USA_REGRAS)],
+        "teste::u::U::main(Vetor::de(vec![])).unwrap();",
+    );
+    // os valores vieram do Java 21 rodando a mesma classe
+    assert_eq!(s, "[a]/8 true 1\nfalse 2nz\ncerto12 vazio nada-1 ruim-1\na,B,b,C,É,é,Aa,aa\nx1y20 um-muitos\n0.3|0.25 ok\n1.0|1.01 ok\n0.1|0.05 ok\n-0.0|-0.04 ok\n12345.7|12345.68 ok\n10000000000.0|10000000000.00 ok\n0.0|0.00 ok\n10.0|9.96 ok\nbbtruenenhumfalse\nzerooutro\n");
+    assert_eq!([estado(&c, "m.R"), estado(&c, "m.R$Linha"), estado(&c, "m.R$Vazio"), estado(&c, "m.U")], ["toda"; 4], "{c:#?}");
+}

@@ -19,6 +19,8 @@ pub enum E {
     Bool(bool),
     Nulo,
     Este,
+    /// `Fora.this`, numa classe interna.
+    EsteDe(String),
     Nome(String),
     Campo(Box<E>, String),
     Chama(Option<Box<E>>, String, Vec<E>),
@@ -93,6 +95,8 @@ pub struct Campo {
     pub valor: Option<E>,
     pub estatico: bool,
     pub fim: bool,
+    /// O Gson não o guarda com o próprio nome: é `transient` ou tem anotação.
+    pub fora_do_json: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +107,7 @@ pub struct Metodo {
     pub volta: TipoJ,
     pub params: Vec<(TipoJ, String)>,
     pub estatico: bool,
+    pub privado: bool,
     pub corpo: Option<Vec<S>>,
 }
 
@@ -120,6 +125,8 @@ pub struct Classe {
     pub internas: Vec<Classe>,
     pub bloco_estatico: bool,
     pub abstrata: bool,
+    /// Classe de dentro sem `static`: guarda o objeto de fora.
+    pub interna: bool,
     /// Tem a anotação `@Mod`: é por ela que o jogo começa o mod.
     pub entrada: bool,
 }
@@ -366,8 +373,9 @@ impl P {
         loop {
             if self.eh_op(0, "@") && !self.eh_id(1, "interface") {
                 self.i += 1;
-                if self.pontos()? == "Mod" {
-                    v.push("@Mod".into());
+                let n = self.pontos()?;
+                if ["Mod", "SerializedName", "Expose", "JsonAdapter", "Since", "Until"].contains(&n.as_str()) {
+                    v.push(format!("@{n}"));
                 }
                 if self.eh_op(0, "(") {
                     self.pula("(", ")")?;
@@ -489,7 +497,7 @@ impl P {
         if generica {
             self.pula("<", ">")?;
         }
-        let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), entrada: m.iter().any(|x| x == "@Mod") };
+        let mut c = Classe { nome, especie, generica, mae: None, interfaces: vec![], partes: vec![], constantes: vec![], campos: vec![], metodos: vec![], internas: vec![], bloco_estatico: false, abstrata: m.iter().any(|x| x == "abstract"), interna: especie == Especie::Classe && !m.iter().any(|x| x == "static"), entrada: m.iter().any(|x| x == "@Mod") };
         if especie == Especie::Record {
             c.partes = self.params()?;
         }
@@ -563,7 +571,8 @@ impl P {
             c.bloco_estatico = true;
             return self.pula("{", "}");
         }
-        if let Some(i) = self.classe(&m)? {
+        if let Some(mut i) = self.classe(&m)? {
+            i.interna &= c.especie != Especie::Interface;
             c.internas.push(i);
             return Ok(());
         }
@@ -584,7 +593,7 @@ impl P {
             if compacto {
                 corpo.extend(params.iter().map(|(_, n)| S::Expr(E::Atrib("=".into(), Box::new(E::Campo(Box::new(E::Este), n.clone())), Box::new(E::Nome(n.clone()))))));
             }
-            c.metodos.push(Metodo { nome: String::new(), generico, volta: vazio, params, estatico: false, corpo: Some(corpo) });
+            c.metodos.push(Metodo { nome: String::new(), generico, volta: vazio, params, estatico: false, privado: tem("private"), corpo: Some(corpo) });
             return Ok(());
         }
         let tipo = self.tipo()?;
@@ -595,7 +604,7 @@ impl P {
                 self.tipos()?;
             }
             let corpo = if self.op(";") { None } else { Some(self.bloco()?) };
-            c.metodos.push(Metodo { nome, generico, volta: tipo, params, estatico: tem("static"), corpo });
+            c.metodos.push(Metodo { nome, generico, volta: tipo, params, estatico: tem("static"), privado: tem("private"), corpo });
             return Ok(());
         }
         let (mut nome, i) = (nome, c.especie == Especie::Interface);
@@ -603,7 +612,7 @@ impl P {
             let mut t = tipo.clone();
             t.dims += self.dims();
             let valor = if self.op("=") { Some(self.valor(&t)?) } else { None };
-            c.campos.push(Campo { nome, tipo: t, valor, estatico: tem("static") || i, fim: tem("final") || i });
+            c.campos.push(Campo { nome, tipo: t, valor, estatico: tem("static") || i, fim: tem("final") || i, fora_do_json: tem("transient") || m.iter().any(|x| x.starts_with('@')) });
             if !self.op(",") {
                 break;
             }
@@ -1018,7 +1027,8 @@ impl P {
                 e = if self.eh_op(0, "(") {
                     E::Chama(Some(Box::new(e)), n, self.args()?)
                 } else if n == "this" {
-                    E::Este
+                    let (E::Nome(f) | E::Campo(_, f)) = e else { return self.erro("this de algo que não é uma classe") };
+                    E::EsteDe(f)
                 } else {
                     E::Campo(Box::new(e), n)
                 };

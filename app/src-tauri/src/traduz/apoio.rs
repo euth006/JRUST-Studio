@@ -44,6 +44,16 @@ const MAES: &[(&str, &str)] = &[
     ("java.io.UncheckedIOException", "java.lang.RuntimeException"),
     ("java.io.IOException", "java.lang.Exception"),
     ("java.io.FileNotFoundException", "java.io.IOException"),
+    ("java.io.EOFException", "java.io.IOException"),
+    ("java.util.zip.ZipException", "java.io.IOException"),
+    ("java.lang.ClassCastException", "java.lang.RuntimeException"),
+    ("java.util.concurrent.CompletionException", "java.lang.RuntimeException"),
+    ("java.lang.Error", "java.lang.Throwable"),
+    ("java.lang.StackOverflowError", "java.lang.Error"),
+    ("java.lang.OutOfMemoryError", "java.lang.Error"),
+    ("com.google.gson.JsonParseException", "java.lang.RuntimeException"),
+    ("com.google.gson.JsonSyntaxException", "com.google.gson.JsonParseException"),
+    ("com.electronwill.nightconfig.core.io.ParsingException", "java.lang.RuntimeException"),
     ("java.nio.charset.CharacterCodingException", "java.io.IOException"),
     ("java.nio.charset.MalformedInputException", "java.nio.charset.CharacterCodingException"),
     ("java.nio.file.FileSystemException", "java.io.IOException"),
@@ -110,6 +120,13 @@ pub fn valor_de<T: Clone>(c: &RefCell<T>) -> T {
 pub fn ou<T>(x: Option<T>, outro: T) -> T {
     x.unwrap_or(outro)
 }
+/// `==` entre objetos: olha se é o mesmo, e não se é igual.
+pub fn mesmo<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
 /// `Thread.sleep`.
 pub fn dorme(ms: i64) -> J<()> {
     match u64::try_from(ms) {
@@ -149,6 +166,42 @@ impl Texto for u16 {
     fn texto(&self) -> String {
         String::from_utf16_lossy(&[*self])
     }
+}
+/// `String.CASE_INSENSITIVE_ORDER`.
+pub fn sem_caixa(a: &str, b: &str) -> Ordering {
+    let um = |c: char| {
+        // troca de letra só quando dá uma letra só, como no Java
+        let c = Some(c.to_uppercase()).filter(|x| x.len() == 1).and_then(|mut x| x.next()).unwrap_or(c);
+        Some(c.to_lowercase()).filter(|x| x.len() == 1).and_then(|mut x| x.next()).unwrap_or(c)
+    };
+    a.chars().map(um).cmp(b.chars().map(um))
+}
+/// `%.nf` do `String.format`: arredonda os algarismos que o Java mostra, com 5 para cima.
+pub fn decimal(v: f64, n: usize) -> String {
+    if !v.is_finite() {
+        return v.texto();
+    }
+    let t = format!("{:e}", v.abs());
+    let (m, e) = t.split_once('e').unwrap_or((&t, "0"));
+    let mut d: Vec<u8> = m.bytes().filter(|c| *c != b'.').collect();
+    let k = e.parse::<i64>().unwrap_or(0) + 1 + n as i64;
+    let sobe = k >= 0 && d.get(k as usize).is_some_and(|c| *c >= b'5');
+    d.resize(k.max(0) as usize, b'0');
+    if sobe {
+        match d.iter().rposition(|c| *c != b'9') {
+            Some(i) => {
+                d[i] += 1;
+                d[i + 1..].fill(b'0');
+            }
+            None => {
+                d.fill(b'0');
+                d.insert(0, b'1');
+            }
+        }
+    }
+    let s = format!("{:0>1$}", String::from_utf8_lossy(&d), n + 1);
+    let (a, b) = s.split_at(s.len() - n);
+    format!("{}{a}{}{b}", if v.is_sign_negative() { "-" } else { "" }, if n > 0 { "." } else { "" })
 }
 fn real(t: String, v: f64) -> String {
     if v.is_nan() {
@@ -734,6 +787,15 @@ impl<K: Clone + Eq + Hash, V: Clone> Mapa<K, V> {
     pub fn tam(&self) -> i32 {
         self.v.borrow().0.len() as i32
     }
+    pub fn pares(&self) -> Vec<(K, V)> {
+        let s = self.v.borrow();
+        s.0.iter().filter_map(|k| Some((k.clone(), s.1.get(k)?.clone()))).collect()
+    }
+    pub fn limpa(&self) -> J<()> {
+        self.solto()?;
+        *self.v.borrow_mut() = (vec![], HashMap::new());
+        Ok(())
+    }
     pub fn chaves(&self) -> Conjunto<K> {
         Conjunto::fixo(self.v.borrow().0.clone())
     }
@@ -818,6 +880,14 @@ impl<'a, T: Clone + 'a> Fluxo<'a, T> {
         let mut v = self.itens()?;
         v.sort_by(T::ordem);
         Ok(Self::de(v))
+    }
+    pub fn ordena_por(self, mut f: impl FnMut(&T, &T) -> J<Ordering>) -> J<Self> {
+        let (mut v, mut erro) = (self.itens()?, None);
+        v.sort_by(|a, b| f(a, b).unwrap_or_else(|e| {
+            erro.get_or_insert(e);
+            Ordering::Equal
+        }));
+        erro.map_or(Ok(Self::de(v)), Err)
     }
     pub fn unicos(self) -> Self
     where
@@ -934,7 +1004,7 @@ impl Texto for Caminho {
     }
 }
 
-fn io(e: std::io::Error, p: &Caminho) -> Ex {
+pub fn io(e: std::io::Error, p: &Caminho) -> Ex {
     let c = match e.kind() {
         ErrorKind::NotFound => "java.nio.file.NoSuchFileException",
         ErrorKind::AlreadyExists => "java.nio.file.FileAlreadyExistsException",
@@ -1099,6 +1169,10 @@ struct Dentro {
 #[derive(Clone)]
 pub struct Entrada(Rc<RefCell<Dentro>>);
 impl Entrada {
+    /// `ByteArrayInputStream`.
+    pub fn de(v: Vec<u8>) -> Entrada {
+        Entrada(Rc::new(RefCell::new(Dentro { de: Box::new(std::io::Cursor::new(v)), soma: None })))
+    }
     pub fn com_soma(self, s: Soma) -> Entrada {
         Entrada(Rc::new(RefCell::new(Dentro { de: Box::new(self), soma: Some(s) })))
     }
